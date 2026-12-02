@@ -24,7 +24,11 @@ import {
   Wifi,
   Smartphone,
   LogOut,
-  AlertCircle
+  AlertCircle,
+  MousePointer2,
+  Plug,
+  PlugZap,
+  ShieldAlert
 } from 'lucide-react';
 import { api } from '../../utils/api';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -106,9 +110,16 @@ interface ViewerEntry {
 
 interface HostPeerSlot {
   pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
   pendingIce: RTCIceCandidateInit[];
   viewer: ViewerEntry;
+  offerTimer: number | null;
+  disconnectTimer: number | null;
+  iceRestartCount: number;
 }
+
+const DEFAULT_AGENT_PORT = '19876';
+const DEFAULT_AGENT_TOKEN = 'dcm_remote_2026';
 
 export default function ScreenShare() {
   const { currentUser } = useAuthStore();
@@ -135,14 +146,26 @@ export default function ScreenShare() {
   // 发起共享配置
   const [qualityKey, setQualityKey] = useState<QualityPresetKey>('doc');
   const [shareAudio, setShareAudio] = useState(false);
-  const [allowMode, setAllowMode] = useState<'code' | 'users'>(isGuest ? 'code' : 'code');
+  const [allowMode, setAllowMode] = useState<'code' | 'users'>('code');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
 
   // 共享方（Host）运行态
   const [hostRoomId, setHostRoomId] = useState('');
   const [hostPaused, setHostPaused] = useState(false);
+  const [hostReconnecting, setHostReconnecting] = useState(false);
   const [viewers, setViewers] = useState<ViewerEntry[]>([]);
   const [copiedRoomCode, setCopiedRoomCode] = useState(false);
+
+  // Host 侧本地键鼠控制代理状态（方案 A）
+  const [agentPort, setAgentPort] = useState<string>(
+    () => localStorage.getItem('screen_agent_port') || DEFAULT_AGENT_PORT
+  );
+  const [agentToken, setAgentToken] = useState<string>(
+    () => localStorage.getItem('screen_agent_token') || DEFAULT_AGENT_TOKEN
+  );
+  const [agentConnected, setAgentConnected] = useState(false);
+  const [agentConnecting, setAgentConnecting] = useState(false);
+  const [remoteControlEnabled, setRemoteControlEnabled] = useState(false);
 
   // 观看方（Viewer）运行态
   const [viewerRoomId, setViewerRoomId] = useState('');
@@ -163,7 +186,12 @@ export default function ScreenShare() {
     transport: string;
   }>({ width: 0, height: 0, fps: 0, transport: '检测中' });
 
-  // 底层 Ref 管理（媒体流、WebSocket、PeerConnections、ICE 队列）
+  // Viewer 侧远程键鼠控制状态（方案 A）
+  const [viewerControlAllowed, setViewerControlAllowed] = useState(false);
+  const [viewerDataChannelReady, setViewerDataChannelReady] = useState(false);
+  const [viewerControlActive, setViewerControlActive] = useState(false);
+
+  // 底层 Ref 管理
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const viewerStageRef = useRef<HTMLDivElement>(null);
@@ -176,60 +204,100 @@ export default function ScreenShare() {
 
   const hostPeersRef = useRef<Map<string, HostPeerSlot>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
+  const viewerDcRef = useRef<RTCDataChannel | null>(null);
   const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+
   const hostRoomIdRef = useRef<string>('');
   const hostPausedRef = useRef<boolean>(false);
+  const hostIntentionalStopRef = useRef<boolean>(false);
+  const hostReconnectAttemptsRef = useRef<number>(0);
+  const hostReconnectTimerRef = useRef<number | null>(null);
+  const qualityKeyRef = useRef<QualityPresetKey>(qualityKey);
 
-  const showToast = useCallback((msg: string, ms = 2500) => {
+  const viewerOfferTimerRef = useRef<number | null>(null);
+  const viewerOfferRetriesRef = useRef<number>(0);
+  const viewerDisconnectTimerRef = useRef<number | null>(null);
+  const viewerReconnectRetriesRef = useRef<number>(0);
+  const viewerReceivedOfferRef = useRef<boolean>(false);
+
+  const localAgentWsRef = useRef<WebSocket | null>(null);
+  const remoteControlEnabledRef = useRef<boolean>(false);
+  const agentConnectedRef = useRef<boolean>(false);
+  const lastMouseMoveTsRef = useRef<number>(0);
+  const lastWheelTsRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    qualityKeyRef.current = qualityKey;
+  }, [qualityKey]);
+
+  useEffect(() => {
+    remoteControlEnabledRef.current = remoteControlEnabled;
+  }, [remoteControlEnabled]);
+
+  useEffect(() => {
+    agentConnectedRef.current = agentConnected;
+  }, [agentConnected]);
+
+  const showToast = useCallback((msg: string, ms = 2800) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setStatusToast(msg);
-    window.setTimeout(() => setStatusToast(null), ms);
+    toastTimerRef.current = window.setTimeout(() => {
+      setStatusToast(null);
+      toastTimerRef.current = null;
+    }, ms);
   }, []);
 
-  // 拉取可共享用户列表与活跃房间列表
-  const fetchRooms = useCallback(async (silent = false) => {
-    if (isGuest) {
-      setActiveRooms([]);
-      hasLoadedRoomsRef.current = true;
-      setHasLoadedRooms(true);
-      setRoomsError(null);
-      return;
-    }
-    if (!silent) {
-      setIsLoadingRooms(true);
-      setRoomsError(null);
-    }
-    try {
-      const list = await api.screen.listRooms();
-      setActiveRooms(list || []);
-      hasLoadedRoomsRef.current = true;
-      setHasLoadedRooms(true);
-      setRoomsError(null);
-    } catch (err) {
-      if (!silent || !hasLoadedRoomsRef.current) {
-        setRoomsError(err instanceof Error ? err.message : '加载活跃共享会话失败，请稍后重试');
+  // 拉取活跃房间列表（含加载与错误态）
+  const fetchRooms = useCallback(
+    async (silent = false) => {
+      if (isGuest) {
+        setActiveRooms([]);
+        hasLoadedRoomsRef.current = true;
+        setHasLoadedRooms(true);
+        setRoomsError(null);
+        return;
       }
-    } finally {
-      if (!silent) setIsLoadingRooms(false);
-    }
-  }, [isGuest]);
+      if (!silent) {
+        setIsLoadingRooms(true);
+        setRoomsError(null);
+      }
+      try {
+        const list = await api.screen.listRooms();
+        setActiveRooms(list || []);
+        hasLoadedRoomsRef.current = true;
+        setHasLoadedRooms(true);
+        setRoomsError(null);
+      } catch (err) {
+        if (!silent || !hasLoadedRoomsRef.current) {
+          setRoomsError(
+            err instanceof Error ? err.message : '加载活跃共享会话失败，请稍后重试'
+          );
+        }
+      } finally {
+        if (!silent) setIsLoadingRooms(false);
+      }
+    },
+    [isGuest]
+  );
 
   useEffect(() => {
     if (!isGuest) {
       api.files.getShareableUsers().then(setShareableUsers).catch(() => {});
       void Promise.resolve().then(() => {
-        void fetchRooms();
+        void fetchRooms(false);
       });
     }
   }, [isGuest, fetchRooms]);
 
-  // 大厅模式下每 4 秒自动刷新待加入会话（方便同账号设备或被邀请者即时看到）
   useEffect(() => {
     if (mode !== 'idle' || isGuest) return;
-    const timer = window.setInterval(() => fetchRooms(true), 4000);
+    const timer = window.setInterval(() => void fetchRooms(true), 4000);
     return () => window.clearInterval(timer);
   }, [mode, isGuest, fetchRooms]);
 
-  // 监听浏览器全屏状态变化
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -238,80 +306,258 @@ export default function ScreenShare() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // 统一清理所有 WebRTC / WebSocket / 媒体流资源
-  const cleanupSession = useCallback((notifyServerClose = false) => {
-    if (pingTimerRef.current) {
-      window.clearInterval(pingTimerRef.current);
-      pingTimerRef.current = null;
+  const clearHostSlotTimers = (slot: HostPeerSlot) => {
+    if (slot.offerTimer !== null) {
+      window.clearTimeout(slot.offerTimer);
+      slot.offerTimer = null;
     }
-    if (statsTimerRef.current) {
-      window.clearInterval(statsTimerRef.current);
-      statsTimerRef.current = null;
+    if (slot.disconnectTimer !== null) {
+      window.clearTimeout(slot.disconnectTimer);
+      slot.disconnectTimer = null;
     }
+  };
 
-    if (wsRef.current) {
-      try {
-        if (notifyServerClose && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'stop_share' }));
+  const clearViewerTimers = () => {
+    if (viewerOfferTimerRef.current !== null) {
+      window.clearTimeout(viewerOfferTimerRef.current);
+      viewerOfferTimerRef.current = null;
+    }
+    if (viewerDisconnectTimerRef.current !== null) {
+      window.clearTimeout(viewerDisconnectTimerRef.current);
+      viewerDisconnectTimerRef.current = null;
+    }
+  };
+
+  // 向观看端广播 Host 远控权限状态
+  const broadcastControlState = useCallback(
+    (enabled: boolean, connected: boolean, targetClientId?: string) => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'control_state',
+            enabled,
+            agentConnected: connected,
+            ...(targetClientId ? { targetClientId } : {})
+          })
+        );
+      }
+    },
+    []
+  );
+
+  // 断开 Host 本地控制代理连接
+  const disconnectLocalAgent = useCallback(
+    (silent = false) => {
+      if (localAgentWsRef.current) {
+        try {
+          if (localAgentWsRef.current.readyState === WebSocket.OPEN) {
+            localAgentWsRef.current.send(JSON.stringify({ t: 'release_all' }));
+          }
+          localAgentWsRef.current.close();
+        } catch {
+          // ignore
         }
-        wsRef.current.close();
-      } catch {
-        // ignore
+        localAgentWsRef.current = null;
       }
-      wsRef.current = null;
-    }
+      setAgentConnected(false);
+      setAgentConnecting(false);
+      setRemoteControlEnabled(false);
+      agentConnectedRef.current = false;
+      remoteControlEnabledRef.current = false;
+      broadcastControlState(false, false);
+      if (!silent) showToast('已断开本地键鼠控制代理');
+    },
+    [broadcastControlState, showToast]
+  );
 
-    hostPeersRef.current.forEach((slot) => {
+  // 连接本机运行的 remote_control_agent.py（方案 A）
+  const connectLocalAgent = useCallback(() => {
+    const cleanPort = agentPort.replace(/\D/g, '') || DEFAULT_AGENT_PORT;
+    const cleanToken = agentToken.trim();
+    localStorage.setItem('screen_agent_port', cleanPort);
+    localStorage.setItem('screen_agent_token', cleanToken);
+
+    if (localAgentWsRef.current) {
       try {
-        slot.pc.close();
+        localAgentWsRef.current.close();
       } catch {
         // ignore
       }
-    });
-    hostPeersRef.current.clear();
+      localAgentWsRef.current = null;
+    }
 
-    if (viewerPcRef.current) {
+    setAgentConnecting(true);
+    setErrorMsg(null);
+    const qs = cleanToken ? `?token=${encodeURIComponent(cleanToken)}` : '';
+    const ws = new WebSocket(`ws://127.0.0.1:${cleanPort}${qs}`);
+    localAgentWsRef.current = ws;
+
+    const connectTimeout = window.setTimeout(() => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        setAgentConnecting(false);
+        setErrorMsg(
+          `未能连接本地远控代理 (127.0.0.1:${cleanPort})，请确认已在本机启动 remote_control_agent.py`
+        );
+      }
+    }, 4000);
+
+    ws.onopen = () => {
+      window.clearTimeout(connectTimeout);
+      setAgentConnecting(false);
+      setAgentConnected(true);
+      agentConnectedRef.current = true;
+      showToast('✅ 已连接本地键鼠控制代理，可开启“允许观看方控制”');
+      broadcastControlState(remoteControlEnabledRef.current, true);
+    };
+
+    ws.onmessage = (evt) => {
       try {
-        viewerPcRef.current.close();
+        const msg = JSON.parse(String(evt.data || '{}'));
+        if (msg.type === 'emergency_stop') {
+          setRemoteControlEnabled(false);
+          remoteControlEnabledRef.current = false;
+          broadcastControlState(false, true);
+          showToast('⚠️ 已触发本地紧急热键，远程控制已立即关闭', 3500);
+        }
       } catch {
         // ignore
       }
-      viewerPcRef.current = null;
-    }
-    viewerPendingIceRef.current = [];
+    };
 
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
+    ws.onerror = () => {
+      window.clearTimeout(connectTimeout);
+      setAgentConnecting(false);
+      setAgentConnected(false);
+      agentConnectedRef.current = false;
+    };
 
-    if (localVideoRef.current) localVideoRef.current.srcObject = null;
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    ws.onclose = () => {
+      window.clearTimeout(connectTimeout);
+      if (localAgentWsRef.current === ws) {
+        localAgentWsRef.current = null;
+      }
+      const wasConnected = agentConnectedRef.current;
+      setAgentConnecting(false);
+      setAgentConnected(false);
+      setRemoteControlEnabled(false);
+      agentConnectedRef.current = false;
+      remoteControlEnabledRef.current = false;
+      broadcastControlState(false, false);
+      if (wasConnected) {
+        showToast('本地键鼠控制代理已断开，远程控制已自动关闭');
+      }
+    };
+  }, [agentPort, agentToken, broadcastControlState, showToast]);
 
-    if (notifyServerClose && hostRoomIdRef.current) {
-      api.screen.closeRoom(hostRoomIdRef.current).catch(() => {});
-    }
-    hostRoomIdRef.current = '';
-    hostPausedRef.current = false;
+  // 统一清理所有 WebRTC / WebSocket / 媒体流 / 代理资源
+  const cleanupSession = useCallback(
+    (notifyServerClose = false) => {
+      hostIntentionalStopRef.current = true;
+      if (hostReconnectTimerRef.current !== null) {
+        window.clearTimeout(hostReconnectTimerRef.current);
+        hostReconnectTimerRef.current = null;
+      }
+      if (pingTimerRef.current !== null) {
+        window.clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
+      }
+      if (statsTimerRef.current !== null) {
+        window.clearInterval(statsTimerRef.current);
+        statsTimerRef.current = null;
+      }
+      clearViewerTimers();
 
-    setHostRoomId('');
-    setHostPaused(false);
-    setViewers([]);
-    setViewerRoomId('');
-    setViewerHostInfo(null);
-    setRemotePaused(false);
-    setLiveStats({ width: 0, height: 0, fps: 0, transport: '检测中' });
-    setMode('idle');
-  }, []);
+      if (viewerDcRef.current) {
+        try {
+          if (viewerDcRef.current.readyState === 'open') {
+            viewerDcRef.current.send(JSON.stringify({ t: 'release_all' }));
+          }
+          viewerDcRef.current.close();
+        } catch {
+          // ignore
+        }
+        viewerDcRef.current = null;
+      }
 
-  // 页面卸载时彻底释放屏幕采集与连接
+      disconnectLocalAgent(true);
+
+      if (wsRef.current) {
+        try {
+          if (notifyServerClose && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'stop_share' }));
+          }
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+
+      hostPeersRef.current.forEach((slot) => {
+        clearHostSlotTimers(slot);
+        try {
+          slot.dc?.close();
+          slot.pc.close();
+        } catch {
+          // ignore
+        }
+      });
+      hostPeersRef.current.clear();
+
+      if (viewerPcRef.current) {
+        try {
+          viewerPcRef.current.close();
+        } catch {
+          // ignore
+        }
+        viewerPcRef.current = null;
+      }
+      viewerPendingIceRef.current = [];
+      viewerReceivedOfferRef.current = false;
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+        localStreamRef.current = null;
+      }
+
+      if (localVideoRef.current) localVideoRef.current.srcObject = null;
+      if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+
+      if (notifyServerClose && hostRoomIdRef.current) {
+        api.screen.closeRoom(hostRoomIdRef.current).catch(() => {});
+      }
+      hostRoomIdRef.current = '';
+      hostPausedRef.current = false;
+      hostReconnectAttemptsRef.current = 0;
+
+      setHostRoomId('');
+      setHostPaused(false);
+      setHostReconnecting(false);
+      setViewers([]);
+      setViewerRoomId('');
+      setViewerHostInfo(null);
+      setRemotePaused(false);
+      setViewerControlAllowed(false);
+      setViewerDataChannelReady(false);
+      setViewerControlActive(false);
+      setLiveStats({ width: 0, height: 0, fps: 0, transport: '检测中' });
+      setMode('idle');
+    },
+    [disconnectLocalAgent]
+  );
+
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       cleanupSession(true);
     };
   }, [cleanupSession]);
 
-  // 共享方挂载本地预览视频
   useEffect(() => {
     if (mode === 'host' && localVideoRef.current && localStreamRef.current) {
       localVideoRef.current.srcObject = localStreamRef.current;
@@ -324,102 +570,346 @@ export default function ScreenShare() {
     setViewers(arr);
   };
 
-  // 为共享方单个观看者建立点对点连接并发送 Offer
-  const createHostPeerForViewer = async (viewer: ViewerEntry) => {
-    const stream = localStreamRef.current;
+  // 向单个观看者发送 Offer（支持首次协商与 ICE Restart 重建）
+  const sendOfferToViewer = useCallback(async (viewerId: string, iceRestart = false) => {
+    const slot = hostPeersRef.current.get(viewerId);
     const ws = wsRef.current;
-    if (!stream || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!slot || !ws || ws.readyState !== WebSocket.OPEN) return;
 
-    const existing = hostPeersRef.current.get(viewer.clientId);
-    if (existing) {
-      try {
-        existing.pc.close();
-      } catch {
-        // ignore
-      }
-      hostPeersRef.current.delete(viewer.clientId);
+    if (slot.offerTimer !== null) {
+      window.clearTimeout(slot.offerTimer);
+      slot.offerTimer = null;
     }
 
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
-    const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
-
-    const slot: HostPeerSlot = {
-      pc,
-      pendingIce: [],
-      viewer: { ...viewer, connState: '建立连接中' }
-    };
-    hostPeersRef.current.set(viewer.clientId, slot);
-    syncViewersState();
-
-    stream.getTracks().forEach((track) => {
-      if (track.kind === 'video' && 'contentHint' in track) {
-        try {
-          (track as MediaStreamTrack & { contentHint: string }).contentHint = preset.contentHint;
-        } catch {
-          // ignore
-        }
-      }
-      const sender = pc.addTrack(track, stream);
-      if (track.kind === 'video') {
-        const params = sender.getParameters();
-        if (!params.encodings || params.encodings.length === 0) {
-          params.encodings = [{}];
-        }
-        params.encodings[0].maxBitrate = preset.maxBitrate;
-        params.encodings[0].maxFramerate = preset.fps;
-        sender.setParameters(params).catch(() => {});
-      }
-    });
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'ice',
-            targetClientId: viewer.clientId,
-            candidate: event.candidate.toJSON()
-          })
-        );
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      const target = hostPeersRef.current.get(viewer.clientId);
-      if (!target) return;
-      const st = pc.connectionState;
-      const map: Record<string, string> = {
-        new: '初始化',
-        connecting: '建立连接中',
-        connected: '已连接',
-        disconnected: '连接波动',
-        failed: '连接失败',
-        closed: '已断开'
-      };
-      target.viewer = { ...target.viewer, connState: map[st] || st };
-      syncViewersState();
-    };
-
     try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      const offer = await slot.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      await slot.pc.setLocalDescription(offer);
       ws.send(
         JSON.stringify({
           type: 'offer',
-          targetClientId: viewer.clientId,
+          targetClientId: viewerId,
           sdp: offer
         })
       );
-      if (hostPausedRef.current) {
-        ws.send(JSON.stringify({ type: 'host_paused', paused: true }));
-      }
+
+      // Offer 应答看门狗：5 秒仍停留在 have-local-offer 则自动 ICE Restart 重发
+      slot.offerTimer = window.setTimeout(() => {
+        const cur = hostPeersRef.current.get(viewerId);
+        if (!cur) return;
+        if (cur.pc.signalingState === 'have-local-offer' && cur.iceRestartCount < 3) {
+          cur.iceRestartCount += 1;
+          cur.viewer = { ...cur.viewer, connState: `握手重试 (${cur.iceRestartCount}/3)` };
+          syncViewersState();
+          void sendOfferToViewer(viewerId, true);
+        }
+      }, 5000);
     } catch (err) {
-      console.error('创建 Offer 失败:', err);
+      console.error('创建或发送 Offer 失败:', err);
     }
-  };
+  }, []);
+
+  // 为共享方单个观看者建立点对点连接（含 DataChannel 与断流自动 ICE Restart）
+  const createHostPeerForViewer = useCallback(
+    async (viewer: ViewerEntry, forceRecreate = false) => {
+      const stream = localStreamRef.current;
+      const ws = wsRef.current;
+      if (!stream || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+      const existing = hostPeersRef.current.get(viewer.clientId);
+      if (existing) {
+        const st = existing.pc.connectionState;
+        // Host WS 自动重连后后端会重放 viewer_joined：若原 P2P 已连通且非强制重建，保持无感不断线
+        if (!forceRecreate && (st === 'connected' || st === 'connecting')) {
+          broadcastControlState(
+            remoteControlEnabledRef.current,
+            agentConnectedRef.current,
+            viewer.clientId
+          );
+          return;
+        }
+        clearHostSlotTimers(existing);
+        try {
+          existing.dc?.close();
+          existing.pc.close();
+        } catch {
+          // ignore
+        }
+        hostPeersRef.current.delete(viewer.clientId);
+      }
+
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 4
+      });
+      const preset =
+        QUALITY_PRESETS.find((p) => p.key === qualityKeyRef.current) || QUALITY_PRESETS[0];
+
+      // 建立远程键鼠控制 DataChannel（方案 A）
+      const dc = pc.createDataChannel('remote-control', { ordered: true });
+      dc.onmessage = (evt) => {
+        if (!remoteControlEnabledRef.current) return;
+        const agentWs = localAgentWsRef.current;
+        if (agentWs && agentWs.readyState === WebSocket.OPEN) {
+          agentWs.send(String(evt.data));
+        }
+      };
+
+      const slot: HostPeerSlot = {
+        pc,
+        dc,
+        pendingIce: [],
+        viewer: { ...viewer, connState: '建立连接中' },
+        offerTimer: null,
+        disconnectTimer: null,
+        iceRestartCount: 0
+      };
+      hostPeersRef.current.set(viewer.clientId, slot);
+      syncViewersState();
+
+      stream.getTracks().forEach((track) => {
+        if (track.kind === 'video' && 'contentHint' in track) {
+          try {
+            (track as MediaStreamTrack & { contentHint: string }).contentHint =
+              preset.contentHint;
+          } catch {
+            // ignore
+          }
+        }
+        const sender = pc.addTrack(track, stream);
+        if (track.kind === 'video') {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          params.encodings[0].maxBitrate = preset.maxBitrate;
+          params.encodings[0].maxFramerate = preset.fps;
+          sender.setParameters(params).catch(() => {});
+        }
+      });
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'ice',
+              targetClientId: viewer.clientId,
+              candidate: event.candidate.toJSON()
+            })
+          );
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        const target = hostPeersRef.current.get(viewer.clientId);
+        if (!target) return;
+        const st = pc.connectionState;
+
+        if (st === 'connected') {
+          clearHostSlotTimers(target);
+          target.iceRestartCount = 0;
+          target.viewer = { ...target.viewer, connState: '已连接' };
+          syncViewersState();
+          broadcastControlState(
+            remoteControlEnabledRef.current,
+            agentConnectedRef.current,
+            viewer.clientId
+          );
+          return;
+        }
+
+        if (st === 'disconnected') {
+          target.viewer = { ...target.viewer, connState: '网络波动，自动恢复中' };
+          syncViewersState();
+          if (target.disconnectTimer === null) {
+            target.disconnectTimer = window.setTimeout(() => {
+              const cur = hostPeersRef.current.get(viewer.clientId);
+              if (!cur) return;
+              cur.disconnectTimer = null;
+              if (
+                (cur.pc.connectionState === 'disconnected' ||
+                  cur.pc.connectionState === 'failed') &&
+                cur.iceRestartCount < 3
+              ) {
+                cur.iceRestartCount += 1;
+                cur.viewer = {
+                  ...cur.viewer,
+                  connState: `自动重连 (${cur.iceRestartCount}/3)`
+                };
+                syncViewersState();
+                void sendOfferToViewer(viewer.clientId, true);
+              }
+            }, 4000);
+          }
+          return;
+        }
+
+        if (st === 'failed') {
+          if (target.iceRestartCount < 3) {
+            target.iceRestartCount += 1;
+            target.viewer = {
+              ...target.viewer,
+              connState: `通道重建 (${target.iceRestartCount}/3)`
+            };
+            syncViewersState();
+            void sendOfferToViewer(viewer.clientId, true);
+          } else {
+            target.viewer = { ...target.viewer, connState: '连接失败' };
+            syncViewersState();
+          }
+          return;
+        }
+
+        const map: Record<string, string> = {
+          new: '初始化',
+          connecting: '建立连接中',
+          closed: '已断开'
+        };
+        target.viewer = { ...target.viewer, connState: map[st] || st };
+        syncViewersState();
+      };
+
+      await sendOfferToViewer(viewer.clientId, false);
+      if (hostPausedRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'host_paused', paused: true }));
+      }
+      broadcastControlState(
+        remoteControlEnabledRef.current,
+        agentConnectedRef.current,
+        viewer.clientId
+      );
+    },
+    [broadcastControlState, sendOfferToViewer]
+  );
 
   // ============================================================================
-  // 1. 发起屏幕共享（Host 模式）
+  // 1. 发起屏幕共享（Host 模式，含信令断线自动重连）
   // ============================================================================
+  const attachHostWebSocket = useCallback(
+    (roomId: string, wsTicket: string, isReconnect = false) => {
+      if (pingTimerRef.current !== null) {
+        window.clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
+      }
+
+      const ws = new WebSocket(api.screen.getWsUrl(roomId, wsTicket));
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        hostReconnectAttemptsRef.current = 0;
+        setHostReconnecting(false);
+        setMode('host');
+        setIsBusy(false);
+        if (isReconnect) {
+          showToast('✅ 信令通道已自动恢复，房间继续保持');
+        } else {
+          showToast(`✅ 投屏房间已开启：${roomId}`);
+        }
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'viewer_joined' && msg.viewer) {
+            const exists = hostPeersRef.current.has(msg.viewer.clientId);
+            if (!exists) showToast(`👀 ${msg.viewer.name} 加入了观看`);
+            await createHostPeerForViewer(msg.viewer, false);
+          } else if (msg.type === 'request_offer' && msg.viewer) {
+            // 观看端未收到 Offer 或链路异常，主动强制重协商
+            await createHostPeerForViewer(msg.viewer, true);
+          } else if (msg.type === 'viewer_left' && msg.clientId) {
+            const slot = hostPeersRef.current.get(msg.clientId);
+            if (slot) {
+              clearHostSlotTimers(slot);
+              try {
+                slot.dc?.close();
+                slot.pc.close();
+              } catch {
+                // ignore
+              }
+              hostPeersRef.current.delete(msg.clientId);
+              syncViewersState();
+            }
+          } else if (msg.type === 'answer' && msg.fromClientId && msg.sdp) {
+            const slot = hostPeersRef.current.get(msg.fromClientId);
+            if (slot) {
+              if (slot.offerTimer !== null) {
+                window.clearTimeout(slot.offerTimer);
+                slot.offerTimer = null;
+              }
+              await slot.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+              for (const cand of slot.pendingIce) {
+                await slot.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              }
+              slot.pendingIce = [];
+            }
+          } else if (msg.type === 'ice' && msg.fromClientId && msg.candidate) {
+            const slot = hostPeersRef.current.get(msg.fromClientId);
+            if (slot) {
+              if (slot.pc.remoteDescription) {
+                await slot.pc
+                  .addIceCandidate(new RTCIceCandidate(msg.candidate))
+                  .catch(() => {});
+              } else {
+                slot.pendingIce.push(msg.candidate);
+              }
+            }
+          }
+        } catch (err) {
+          console.error('处理共享方信令异常:', err);
+        }
+      };
+
+      ws.onerror = () => {
+        // 交由 onclose 统一执行宽限重连
+      };
+
+      ws.onclose = () => {
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+          pingTimerRef.current = null;
+        }
+        if (hostIntentionalStopRef.current || !hostRoomIdRef.current) {
+          return;
+        }
+
+        // 15 秒宽限期内自动重连 Host 信令，避免网络毛刺直接炸房
+        const nextAttempt = hostReconnectAttemptsRef.current + 1;
+        if (nextAttempt <= 5) {
+          hostReconnectAttemptsRef.current = nextAttempt;
+          setHostReconnecting(true);
+          showToast(`信令波动，正在自动重连房间 (${nextAttempt}/5)...`, 2500);
+          hostReconnectTimerRef.current = window.setTimeout(async () => {
+            if (hostIntentionalStopRef.current || !hostRoomIdRef.current) return;
+            try {
+              const rec = await api.screen.reconnectHost(hostRoomIdRef.current);
+              attachHostWebSocket(rec.roomId, rec.wsTicket, true);
+            } catch {
+              if (hostReconnectAttemptsRef.current >= 5) {
+                setErrorMsg('信令重连超时，屏幕共享已结束，请重新发起');
+                cleanupSession(false);
+                void fetchRooms(true);
+              } else {
+                // 触发下一轮退避重试
+                ws.onclose?.(new CloseEvent('close'));
+              }
+            }
+          }, nextAttempt * 1500);
+        } else {
+          setErrorMsg('信令通道连接失败，请确认服务器网络与 Redis 服务正常');
+          cleanupSession(false);
+          setIsBusy(false);
+          void fetchRooms(true);
+        }
+      };
+    },
+    [cleanupSession, createHostPeerForViewer, fetchRooms, showToast]
+  );
+
   const handleStartHosting = async () => {
     if (!canCaptureScreen) {
       setErrorMsg('当前设备浏览器不支持发起桌面屏幕采集，请使用电脑端浏览器发起共享。');
@@ -428,10 +918,11 @@ export default function ScreenShare() {
 
     setErrorMsg(null);
     setIsBusy(true);
+    hostIntentionalStopRef.current = false;
+    hostReconnectAttemptsRef.current = 0;
     const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
 
     try {
-      // 第一步：请求系统屏幕/窗口采集权限
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
           width: { ideal: preset.width },
@@ -443,17 +934,15 @@ export default function ScreenShare() {
 
       localStreamRef.current = stream;
 
-      // 监听浏览器原生“停止共享”悬浮条点击
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.onended = () => {
           cleanupSession(true);
           showToast('屏幕共享已停止');
-          fetchRooms(true);
+          void fetchRooms(true);
         };
       }
 
-      // 第二步：拉取动态 ICE / TURN 配置并向后端申请房间
       const iceRes = await api.screen.getIceConfig();
       iceServersRef.current = iceRes.iceServers || [];
 
@@ -466,74 +955,7 @@ export default function ScreenShare() {
       hostRoomIdRef.current = roomRes.roomId;
       setHostRoomId(roomRes.roomId);
 
-      // 第三步：建立 WebSocket 信令连接
-      const ws = new WebSocket(api.screen.getWsUrl(roomRes.roomId, roomRes.wsTicket));
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setMode('host');
-        setIsBusy(false);
-        showToast(`✅ 投屏房间已开启：${roomRes.roomId}`);
-        pingTimerRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping' }));
-          }
-        }, 25000);
-      };
-
-      ws.onmessage = async (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'viewer_joined' && msg.viewer) {
-            showToast(`👀 ${msg.viewer.name} 加入了观看`);
-            await createHostPeerForViewer(msg.viewer);
-          } else if (msg.type === 'viewer_left' && msg.clientId) {
-            const slot = hostPeersRef.current.get(msg.clientId);
-            if (slot) {
-              try {
-                slot.pc.close();
-              } catch {
-                // ignore
-              }
-              hostPeersRef.current.delete(msg.clientId);
-              syncViewersState();
-            }
-          } else if (msg.type === 'answer' && msg.fromClientId && msg.sdp) {
-            const slot = hostPeersRef.current.get(msg.fromClientId);
-            if (slot) {
-              await slot.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-              for (const cand of slot.pendingIce) {
-                await slot.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-              }
-              slot.pendingIce = [];
-            }
-          } else if (msg.type === 'ice' && msg.fromClientId && msg.candidate) {
-            const slot = hostPeersRef.current.get(msg.fromClientId);
-            if (slot) {
-              if (slot.pc.remoteDescription) {
-                await slot.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
-              } else {
-                slot.pendingIce.push(msg.candidate);
-              }
-            }
-          }
-        } catch (err) {
-          console.error('处理共享方信令异常:', err);
-        }
-      };
-
-      ws.onerror = () => {
-        setErrorMsg('信令通道连接失败，请确认服务器 Nginx WebSocket 代理与 Redis 服务运行正常。');
-        cleanupSession(true);
-        setIsBusy(false);
-      };
-
-      ws.onclose = () => {
-        if (hostRoomIdRef.current) {
-          cleanupSession(false);
-          fetchRooms(true);
-        }
-      };
+      attachHostWebSocket(roomRes.roomId, roomRes.wsTicket, false);
     } catch (err) {
       cleanupSession(true);
       setIsBusy(false);
@@ -545,7 +967,6 @@ export default function ScreenShare() {
     }
   };
 
-  // 共享方：无缝切换共享窗口/屏幕（replaceTrack，观看端不断线）
   const handleSwitchWindow = async () => {
     if (!canCaptureScreen || !localStreamRef.current) return;
     const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
@@ -566,10 +987,9 @@ export default function ScreenShare() {
       newVideoTrack.onended = () => {
         cleanupSession(true);
         showToast('屏幕共享已停止');
-        fetchRooms(true);
+        void fetchRooms(true);
       };
 
-      // 替换所有在线观看者连接中的视频轨道
       for (const slot of hostPeersRef.current.values()) {
         const sender = slot.pc.getSenders().find((s) => s.track?.kind === 'video');
         if (sender) {
@@ -577,7 +997,6 @@ export default function ScreenShare() {
         }
       }
 
-      // 停掉旧媒体流并更新本地预览
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = newStream;
       if (localVideoRef.current) {
@@ -590,7 +1009,6 @@ export default function ScreenShare() {
     }
   };
 
-  // 共享方：暂停 / 恢复画面
   const handleTogglePause = () => {
     const nextPaused = !hostPaused;
     setHostPaused(nextPaused);
@@ -606,14 +1024,30 @@ export default function ScreenShare() {
     }
   };
 
-  // 共享方：踢出指定观看者
+  const handleToggleRemoteControl = () => {
+    if (!agentConnected) {
+      showToast('请先启动并连接本机键鼠控制代理 (remote_control_agent.py)', 3000);
+      return;
+    }
+    const next = !remoteControlEnabled;
+    setRemoteControlEnabled(next);
+    remoteControlEnabledRef.current = next;
+    if (!next && localAgentWsRef.current?.readyState === WebSocket.OPEN) {
+      localAgentWsRef.current.send(JSON.stringify({ t: 'release_all' }));
+    }
+    broadcastControlState(next, true);
+    showToast(next ? '🖱️ 已允许观看方远程键鼠控制' : '已收回远程键鼠控制权限');
+  };
+
   const handleKickViewer = (clientId: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'kick', targetClientId: clientId }));
     }
     const slot = hostPeersRef.current.get(clientId);
     if (slot) {
+      clearHostSlotTimers(slot);
       try {
+        slot.dc?.close();
         slot.pc.close();
       } catch {
         // ignore
@@ -624,8 +1058,32 @@ export default function ScreenShare() {
   };
 
   // ============================================================================
-  // 2. 加入观看共享（Viewer 模式）
+  // 2. 加入观看共享（Viewer 模式，含 Offer 追发、自动重握手与远控输入转发）
   // ============================================================================
+  const requestOfferFromHost = useCallback((reasonLabel?: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'request_offer' }));
+      if (reasonLabel) setViewerConnState(reasonLabel);
+    }
+  }, []);
+
+  const scheduleViewerOfferWatchdog = useCallback(() => {
+    if (viewerOfferTimerRef.current !== null) {
+      window.clearTimeout(viewerOfferTimerRef.current);
+      viewerOfferTimerRef.current = null;
+    }
+    viewerOfferTimerRef.current = window.setTimeout(() => {
+      if (viewerReceivedOfferRef.current) return;
+      if (viewerOfferRetriesRef.current < 4 && wsRef.current?.readyState === WebSocket.OPEN) {
+        viewerOfferRetriesRef.current += 1;
+        requestOfferFromHost(`正在自动重试握手 (${viewerOfferRetriesRef.current}/4)...`);
+        scheduleViewerOfferWatchdog();
+      } else {
+        setViewerConnState('握手超时，请点击右上角“重新握手”');
+      }
+    }, 3500);
+  }, [requestOfferFromHost]);
+
   const handleJoinRoom = async (roomId: string) => {
     const cleanId = roomId.trim();
     if (!cleanId) {
@@ -635,6 +1093,9 @@ export default function ScreenShare() {
 
     setErrorMsg(null);
     setIsBusy(true);
+    viewerReceivedOfferRef.current = false;
+    viewerOfferRetriesRef.current = 0;
+    viewerReconnectRetriesRef.current = 0;
 
     try {
       const iceRes = await api.screen.getIceConfig();
@@ -649,19 +1110,34 @@ export default function ScreenShare() {
       });
       setViewerConnState('正在握手建立通道...');
 
-      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceCandidatePoolSize: 4
+      });
       viewerPcRef.current = pc;
       viewerPendingIceRef.current = [];
 
       const ws = new WebSocket(api.screen.getWsUrl(joinRes.roomId, joinRes.wsTicket));
       wsRef.current = ws;
 
+      // 接收 Host 创建的远程控制 DataChannel
+      pc.ondatachannel = (event) => {
+        if (event.channel.label !== 'remote-control') return;
+        const ch = event.channel;
+        viewerDcRef.current = ch;
+        ch.onopen = () => setViewerDataChannelReady(true);
+        ch.onclose = () => {
+          if (viewerDcRef.current === ch) viewerDcRef.current = null;
+          setViewerDataChannelReady(false);
+          setViewerControlActive(false);
+        };
+      };
+
       pc.ontrack = (event) => {
         const [stream] = event.streams;
         if (remoteVideoRef.current && stream) {
           remoteVideoRef.current.srcObject = stream;
           remoteVideoRef.current.play().catch(() => {
-            // 若浏览器策略阻止带声音自动播放，自动静音保底确保画面立即呈现
             if (remoteVideoRef.current) {
               remoteVideoRef.current.muted = true;
               setIsMuted(true);
@@ -685,12 +1161,54 @@ export default function ScreenShare() {
 
       pc.onconnectionstatechange = () => {
         const st = pc.connectionState;
+        if (st === 'connected') {
+          viewerReconnectRetriesRef.current = 0;
+          if (viewerDisconnectTimerRef.current !== null) {
+            window.clearTimeout(viewerDisconnectTimerRef.current);
+            viewerDisconnectTimerRef.current = null;
+          }
+          setViewerConnState('实时连接中');
+          return;
+        }
+
+        if (st === 'disconnected') {
+          setViewerConnState('网络波动，尝试自动恢复...');
+          if (viewerDisconnectTimerRef.current === null) {
+            viewerDisconnectTimerRef.current = window.setTimeout(() => {
+              viewerDisconnectTimerRef.current = null;
+              if (
+                viewerPcRef.current &&
+                viewerPcRef.current.connectionState !== 'connected' &&
+                viewerReconnectRetriesRef.current < 3
+              ) {
+                viewerReconnectRetriesRef.current += 1;
+                requestOfferFromHost(
+                  `正在自动重连通道 (${viewerReconnectRetriesRef.current}/3)...`
+                );
+              }
+            }, 4500);
+          }
+          return;
+        }
+
+        if (st === 'failed') {
+          if (viewerReconnectRetriesRef.current < 3) {
+            viewerReconnectRetriesRef.current += 1;
+            setViewerConnState(
+              `通道建连失败，自动重试 (${viewerReconnectRetriesRef.current}/3)...`
+            );
+            window.setTimeout(() => {
+              requestOfferFromHost();
+            }, 1000);
+          } else {
+            setViewerConnState('连接失败，请点击右上角“重新握手”');
+          }
+          return;
+        }
+
         const map: Record<string, string> = {
           new: '初始化通道',
           connecting: '正在穿透连接...',
-          connected: '实时连接中',
-          disconnected: '网络波动，尝试恢复...',
-          failed: '连接失败（请检查服务器 3478/UDP 防火墙）',
           closed: '连接已关闭'
         };
         setViewerConnState(map[st] || st);
@@ -699,14 +1217,14 @@ export default function ScreenShare() {
       ws.onopen = () => {
         setMode('viewer');
         setIsBusy(false);
+        scheduleViewerOfferWatchdog();
 
         pingTimerRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
-        }, 25000);
+        }, 20000);
 
-        // 每 2 秒采集分辨率、FPS 及连接通道类型（P2P 直连 vs TURN 中继）
         statsTimerRef.current = window.setInterval(async () => {
           if (!viewerPcRef.current) return;
           try {
@@ -724,10 +1242,10 @@ export default function ScreenShare() {
               framesPerSecond?: number;
               state?: string;
               nominated?: boolean;
+              selected?: boolean;
               localCandidateId?: string;
               remoteCandidateId?: string;
               candidateType?: string;
-              protocol?: string;
             };
             const candidates = new Map<string, RtcStatRecord>();
             let selectedPair: RtcStatRecord | null = null;
@@ -738,7 +1256,10 @@ export default function ScreenShare() {
                 width = Number(report.frameWidth || width);
                 height = Number(report.frameHeight || height);
                 fps = Math.round(Number(report.framesPerSecond || 0));
-              } else if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+              } else if (
+                report.type === 'local-candidate' ||
+                report.type === 'remote-candidate'
+              ) {
                 if (report.id) candidates.set(report.id, report);
               } else if (
                 report.type === 'candidate-pair' &&
@@ -751,8 +1272,12 @@ export default function ScreenShare() {
 
             const pair = selectedPair as RtcStatRecord | null;
             if (pair) {
-              const localCand = pair.localCandidateId ? candidates.get(pair.localCandidateId) : undefined;
-              const remoteCand = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId) : undefined;
+              const localCand = pair.localCandidateId
+                ? candidates.get(pair.localCandidateId)
+                : undefined;
+              const remoteCand = pair.remoteCandidateId
+                ? candidates.get(pair.remoteCandidateId)
+                : undefined;
               if (
                 localCand?.candidateType === 'relay' ||
                 remoteCand?.candidateType === 'relay'
@@ -773,9 +1298,16 @@ export default function ScreenShare() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'offer' && msg.sdp && viewerPcRef.current) {
+            viewerReceivedOfferRef.current = true;
+            if (viewerOfferTimerRef.current !== null) {
+              window.clearTimeout(viewerOfferTimerRef.current);
+              viewerOfferTimerRef.current = null;
+            }
             await viewerPcRef.current.setRemoteDescription(new RTCSessionDescription(msg.sdp));
             for (const cand of viewerPendingIceRef.current) {
-              await viewerPcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              await viewerPcRef.current
+                .addIceCandidate(new RTCIceCandidate(cand))
+                .catch(() => {});
             }
             viewerPendingIceRef.current = [];
             const answer = await viewerPcRef.current.createAnswer();
@@ -795,16 +1327,22 @@ export default function ScreenShare() {
             } else {
               viewerPendingIceRef.current.push(msg.candidate);
             }
+          } else if (msg.type === 'control_state') {
+            const allowed = Boolean(msg.enabled && msg.agentConnected);
+            setViewerControlAllowed(allowed);
+            if (!allowed) {
+              setViewerControlActive(false);
+            }
           } else if (msg.type === 'host_paused') {
             setRemotePaused(Boolean(msg.paused));
           } else if (msg.type === 'room_closed') {
             cleanupSession(false);
             showToast(msg.reason || '共享方已结束投屏', 3000);
-            fetchRooms(true);
+            void fetchRooms(true);
           } else if (msg.type === 'kicked') {
             cleanupSession(false);
             setErrorMsg(msg.reason || '您已被共享方移出房间');
-            fetchRooms(true);
+            void fetchRooms(true);
           }
         } catch (err) {
           console.error('处理观看端信令异常:', err);
@@ -823,7 +1361,133 @@ export default function ScreenShare() {
     }
   };
 
-  // 观看方：全屏切换
+  // ============================================================================
+  // 3. 观看端远程键鼠控制事件转发（自动扣除 object-contain 黑边，精确归一化）
+  // ============================================================================
+  const sendControlEvent = useCallback((payload: Record<string, unknown>) => {
+    const dc = viewerDcRef.current;
+    if (dc && dc.readyState === 'open') {
+      dc.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const exitViewerRemoteControl = useCallback(() => {
+    sendControlEvent({ t: 'release_all' });
+    setViewerControlActive(false);
+  }, [sendControlEvent]);
+
+  const computeNormalizedCoords = (
+    clientX: number,
+    clientY: number
+  ): { x: number; y: number } | null => {
+    const video = remoteVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return null;
+    const rect = video.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const videoAspect = video.videoWidth / video.videoHeight;
+    const elemAspect = rect.width / rect.height;
+
+    let renderW = rect.width;
+    let renderH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (elemAspect > videoAspect) {
+      renderW = rect.height * videoAspect;
+      offsetX = (rect.width - renderW) / 2;
+    } else if (elemAspect < videoAspect) {
+      renderH = rect.width / videoAspect;
+      offsetY = (rect.height - renderH) / 2;
+    }
+
+    const relX = (clientX - rect.left - offsetX) / renderW;
+    const relY = (clientY - rect.top - offsetY) / renderH;
+    if (relX < 0 || relX > 1 || relY < 0 || relY > 1) return null;
+
+    return {
+      x: Math.round(relX * 10000) / 10000,
+      y: Math.round(relY * 10000) / 10000
+    };
+  };
+
+  const canSendRemoteInput =
+    mode === 'viewer' && viewerControlAllowed && viewerDataChannelReady && viewerControlActive;
+
+  // 窗口失焦时自动释放按键，避免远端 Ctrl / Shift / Alt 卡住
+  useEffect(() => {
+    if (!canSendRemoteInput) return;
+    const onBlur = () => sendControlEvent({ t: 'release_all' });
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [canSendRemoteInput, sendControlEvent]);
+
+  const handleVideoMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!canSendRemoteInput) return;
+    const now = performance.now();
+    if (now - lastMouseMoveTsRef.current < 28) return;
+    lastMouseMoveTsRef.current = now;
+    const coords = computeNormalizedCoords(e.clientX, e.clientY);
+    if (coords) sendControlEvent({ t: 'move', x: coords.x, y: coords.y });
+  };
+
+  const handleVideoMouseDown = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!canSendRemoteInput) return;
+    e.preventDefault();
+    viewerStageRef.current?.focus();
+    const coords = computeNormalizedCoords(e.clientX, e.clientY);
+    if (coords) {
+      sendControlEvent({ t: 'down', btn: e.button, x: coords.x, y: coords.y });
+    }
+  };
+
+  const handleVideoMouseUp = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!canSendRemoteInput) return;
+    e.preventDefault();
+    const coords = computeNormalizedCoords(e.clientX, e.clientY);
+    if (coords) {
+      sendControlEvent({ t: 'up', btn: e.button, x: coords.x, y: coords.y });
+    }
+  };
+
+  const handleVideoWheel = (e: React.WheelEvent<HTMLVideoElement>) => {
+    if (!canSendRemoteInput) return;
+    e.preventDefault();
+    const now = performance.now();
+    if (now - lastWheelTsRef.current < 35) return;
+    lastWheelTsRef.current = now;
+    const coords = computeNormalizedCoords(e.clientX, e.clientY);
+    if (coords) {
+      sendControlEvent({
+        t: 'wheel',
+        dx: Math.round(e.deltaX),
+        dy: Math.round(e.deltaY),
+        x: coords.x,
+        y: coords.y
+      });
+    }
+  };
+
+  const handleStageKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!canSendRemoteInput) return;
+    if (e.ctrlKey && e.shiftKey && e.code === 'Escape') {
+      e.preventDefault();
+      exitViewerRemoteControl();
+      showToast('已退出远程控制模式');
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    sendControlEvent({ t: 'key', action: 'down', code: e.code, key: e.key });
+  };
+
+  const handleStageKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!canSendRemoteInput) return;
+    e.preventDefault();
+    e.stopPropagation();
+    sendControlEvent({ t: 'key', action: 'up', code: e.code, key: e.key });
+  };
+
   const handleToggleFullscreen = () => {
     if (!viewerStageRef.current) return;
     if (!document.fullscreenElement) {
@@ -833,7 +1497,6 @@ export default function ScreenShare() {
     }
   };
 
-  // 观看方：一键截屏下载当前画面
   const handleTakeScreenshot = () => {
     const video = remoteVideoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
@@ -861,7 +1524,22 @@ export default function ScreenShare() {
   };
 
   return (
-    <div className="h-full w-full bg-[#1e2128] text-gray-200 p-3 md:p-6 pb-16 md:pb-6 flex flex-col overflow-hidden select-none">
+    <div className="h-full w-full bg-[#1e2128] text-gray-200 p-3 md:p-6 pb-16 md:pb-6 flex flex-col overflow-hidden select-none relative">
+      {/* 顶部居中悬浮提示 Toast（不挤压页面高度） */}
+      {statusToast && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'rgba(16, 185, 129, 0.5)',
+            color: 'var(--text-primary)'
+          }}
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] max-w-[90vw] px-3.5 py-2 rounded-xl border shadow-2xl flex items-center gap-2 text-xs font-medium backdrop-blur-sm"
+        >
+          <span className="text-emerald-400 shrink-0">●</span>
+          <span className="truncate">{statusToast}</span>
+        </div>
+      )}
+
       {/* 顶部标题栏 */}
       <header className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
         <div className="flex items-center gap-2.5">
@@ -871,23 +1549,21 @@ export default function ScreenShare() {
               实时屏幕共享
             </h1>
             <p className="text-[11px] text-gray-400">
-              支持跨账号协作、同账号多设备互投、访客房间码观看及 TURN 防火墙自动穿透
+              支持跨账号协作、同账号多设备互投、自动握手重连、TURN 穿透及本地代理键鼠远控
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {statusToast && (
-            <span className="text-xs bg-green-950/60 text-green-400 border border-green-700/50 px-3 py-1.5 rounded-xl">
-              {statusToast}
-            </span>
-          )}
           {mode === 'idle' && !isGuest && (
             <button
-              onClick={() => fetchRooms(false)}
+              onClick={() => void fetchRooms(false)}
               className="flex items-center gap-1.5 text-xs bg-[#2a2d35] hover:bg-[#323640] border border-gray-700 px-3 py-2 rounded-xl text-gray-300 transition-colors"
             >
-              <RefreshCw size={13} className={isLoadingRooms ? 'animate-spin text-blue-400' : 'text-blue-400'} />
+              <RefreshCw
+                size={13}
+                className={isLoadingRooms ? 'animate-spin text-blue-400' : 'text-blue-400'}
+              />
               <span>刷新会话</span>
             </button>
           )}
@@ -898,7 +1574,7 @@ export default function ScreenShare() {
       {errorMsg && (
         <div className="mb-4 px-4 py-2.5 bg-red-950/40 border border-red-800/60 rounded-xl flex items-center justify-between text-xs text-red-400 shrink-0">
           <span className="flex items-center gap-2">
-            <AlertCircle size={15} />
+            <AlertCircle size={15} className="shrink-0" />
             <span>{errorMsg}</span>
           </span>
           <button onClick={() => setErrorMsg(null)} className="hover:underline ml-3 shrink-0">
@@ -908,7 +1584,7 @@ export default function ScreenShare() {
       )}
 
       {/* ====================================================================
-          视图 A：大厅模式（左侧发起共享配置 + 右侧输入房间码/一键加入会话）
+          视图 A：大厅模式
           ==================================================================== */}
       {mode === 'idle' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 flex-1 overflow-y-auto pr-1">
@@ -927,9 +1603,10 @@ export default function ScreenShare() {
                 )}
               </div>
 
-              {/* 画质档位选择 */}
               <div>
-                <div className="text-xs font-semibold text-gray-300 mb-2">1. 选择画质与带宽档位</div>
+                <div className="text-xs font-semibold text-gray-300 mb-2">
+                  1. 选择画质与带宽档位
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {QUALITY_PRESETS.map((p) => (
                     <button
@@ -949,7 +1626,6 @@ export default function ScreenShare() {
                 </div>
               </div>
 
-              {/* 音频选项 */}
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#1e2128] border border-gray-700/80 cursor-pointer text-xs">
                 <input
                   type="checkbox"
@@ -960,7 +1636,6 @@ export default function ScreenShare() {
                 <span className="text-[11px] text-gray-500">（需浏览器弹窗勾选“共享音频”）</span>
               </label>
 
-              {/* 观看权限范围 */}
               <div>
                 <div className="text-xs font-semibold text-gray-300 mb-2">2. 设置谁可以观看</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
@@ -1001,7 +1676,6 @@ export default function ScreenShare() {
                   )}
                 </div>
 
-                {/* 可选邀请成员列表 */}
                 {!isGuest && (
                   <div className="bg-[#1e2128] border border-gray-700/80 rounded-xl p-3">
                     <div className="flex items-center justify-between text-[11px] text-gray-400 mb-2">
@@ -1061,7 +1735,7 @@ export default function ScreenShare() {
             <button
               type="button"
               disabled={!canCaptureScreen || isBusy}
-              onClick={handleStartHosting}
+              onClick={() => void handleStartHosting()}
               className="mt-5 w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-xl text-sm transition-colors shadow-lg shadow-blue-600/20"
             >
               <MonitorPlay size={17} />
@@ -1069,7 +1743,7 @@ export default function ScreenShare() {
             </button>
           </div>
 
-          {/* 右卡：观看屏幕共享（房间码加入 + 待加入会话列表） */}
+          {/* 右卡：观看屏幕共享 */}
           <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-5 flex flex-col gap-4 shadow-lg">
             <div className="border-b border-gray-700 pb-3">
               <h2 className="text-base font-bold text-gray-100 flex items-center gap-2">
@@ -1078,7 +1752,6 @@ export default function ScreenShare() {
               </h2>
             </div>
 
-            {/* 6 位房间码直连入口（全角色含访客可用） */}
             <div className="bg-[#1e2128] border border-gray-700/80 rounded-xl p-4">
               <div className="text-xs font-semibold text-gray-300 mb-2">
                 输入 6 位房间号加入观看
@@ -1089,14 +1762,14 @@ export default function ScreenShare() {
                   maxLength={6}
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.replace(/\D/g, ''))}
-                  onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom(joinCodeInput)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleJoinRoom(joinCodeInput)}
                   placeholder="例如：482910"
                   className="flex-1 bg-[#16181d] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm font-mono tracking-widest text-gray-100 focus:outline-none focus:border-blue-500"
                 />
                 <button
                   type="button"
                   disabled={isBusy || joinCodeInput.length < 6}
-                  onClick={() => handleJoinRoom(joinCodeInput)}
+                  onClick={() => void handleJoinRoom(joinCodeInput)}
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-700 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-colors shrink-0"
                 >
                   {isBusy ? '连接中...' : '加入观看'}
@@ -1104,7 +1777,6 @@ export default function ScreenShare() {
               </div>
             </div>
 
-            {/* 待加入的共享会话列表（同账号跨设备 & 被定向邀请的会话） */}
             <div className="flex-1 flex flex-col min-h-[200px]">
               <div className="flex items-center justify-between text-xs font-semibold text-gray-300 mb-2">
                 <span>可一键加入的活跃共享</span>
@@ -1174,7 +1846,7 @@ export default function ScreenShare() {
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleJoinRoom(room.roomId)}
+                        onClick={() => void handleJoinRoom(room.roomId)}
                         className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-xl transition-colors shrink-0 shadow"
                       >
                         加入观看
@@ -1189,16 +1861,22 @@ export default function ScreenShare() {
       )}
 
       {/* ====================================================================
-          视图 B：共享方实时控制工作台（Host 模式）
+          视图 B：共享方实时控制工作台（Host 模式 + 本地远控代理开关）
           ==================================================================== */}
       {mode === 'host' && (
-        <div className="flex-1 flex flex-col gap-4 overflow-hidden">
+        <div className="flex-1 flex flex-col gap-3 overflow-hidden">
           {/* 顶部红色呼吸控制条 */}
           <div className="bg-[#252830] border border-red-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 flex-wrap">
               <span className="flex items-center gap-2 text-xs font-bold text-red-400">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
-                <span>{hostPaused ? '画面已暂停' : '正在共享屏幕'}</span>
+                <span>
+                  {hostReconnecting
+                    ? '信令自动重连中...'
+                    : hostPaused
+                      ? '画面已暂停'
+                      : '正在共享屏幕'}
+                </span>
               </span>
 
               <div className="flex items-center gap-1.5 bg-[#1a1c23] border border-gray-700 px-3 py-1 rounded-xl">
@@ -1220,15 +1898,29 @@ export default function ScreenShare() {
                 </button>
               </div>
 
-              <span className="text-xs text-gray-400">
-                在线观看：{viewers.length} 人
-              </span>
+              <span className="text-xs text-gray-400">在线观看：{viewers.length} 人</span>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={handleSwitchWindow}
+                onClick={handleToggleRemoteControl}
+                className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl border transition-colors ${
+                  remoteControlEnabled
+                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-300 font-semibold'
+                    : agentConnected
+                      ? 'bg-[#1a1c23] hover:bg-[#323640] border-gray-700 text-gray-200'
+                      : 'bg-[#1a1c23] border-gray-800 text-gray-500 hover:text-gray-300'
+                }`}
+                title="开启前需先在右侧连接本机 remote_control_agent.py 代理"
+              >
+                <MousePointer2 size={14} />
+                <span>{remoteControlEnabled ? '远控已开启（点击收回）' : '允许远程控屏'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSwitchWindow()}
                 className="flex items-center gap-1.5 text-xs bg-[#1a1c23] hover:bg-[#323640] border border-gray-700 text-gray-200 px-3 py-2 rounded-xl transition-colors"
               >
                 <ArrowLeftRight size={14} className="text-blue-400" />
@@ -1253,7 +1945,7 @@ export default function ScreenShare() {
                 onClick={() => {
                   cleanupSession(true);
                   showToast('已停止屏幕共享');
-                  fetchRooms(true);
+                  void fetchRooms(true);
                 }}
                 className="flex items-center gap-1.5 text-xs bg-red-600 hover:bg-red-700 text-white font-medium px-3.5 py-2 rounded-xl transition-colors shadow"
               >
@@ -1263,7 +1955,7 @@ export default function ScreenShare() {
             </div>
           </div>
 
-          {/* 下方：本地画面预览 + 在线观看者列表 */}
+          {/* 下方：本地画面预览 + 右侧观看者与本地远控代理面板 */}
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 overflow-hidden">
             <div className="lg:col-span-3 bg-[#111318] border border-gray-800 rounded-2xl overflow-hidden flex items-center justify-center relative">
               <video
@@ -1276,48 +1968,125 @@ export default function ScreenShare() {
               {hostPaused && (
                 <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center text-gray-200 gap-2">
                   <Pause size={36} className="text-yellow-400" />
-                  <p className="text-sm font-semibold">共享画面已暂停，观看端当前不可见最新内容</p>
+                  <p className="text-sm font-semibold">
+                    共享画面已暂停，观看端当前不可见最新内容
+                  </p>
                 </div>
               )}
             </div>
 
-            <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-4 flex flex-col overflow-hidden">
-              <h3 className="text-xs font-bold text-gray-200 border-b border-gray-700 pb-2.5 mb-3 flex items-center justify-between">
-                <span>当前观看成员 ({viewers.length})</span>
-                <span className="text-[10px] font-normal text-gray-400">支持多端同时观看</span>
-              </h3>
-              <div className="flex-1 overflow-y-auto space-y-2">
-                {viewers.length === 0 ? (
-                  <div className="text-center text-xs text-gray-500 py-10 leading-relaxed">
-                    等待对方加入...
-                    <br />
-                    请将房间号 <span className="text-blue-400 font-mono font-bold">{hostRoomId}</span> 发给对方
-                  </div>
-                ) : (
-                  viewers.map((v) => (
-                    <div
-                      key={v.clientId}
-                      className="p-2.5 bg-[#1e2128] border border-gray-700/80 rounded-xl flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-gray-200 truncate">
-                          {v.name} {v.role === 'guest' ? '(访客)' : `(@${v.username})`}
-                        </div>
-                        <div className="text-[10px] text-gray-400 mt-0.5">
-                          {v.connState} · {v.joinedAt} 加入
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleKickViewer(v.clientId)}
-                        className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg hover:bg-red-950/30 shrink-0"
-                        title="移出该观看者"
-                      >
-                        <UserX size={14} />
-                      </button>
+            <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-4 flex flex-col gap-4 overflow-hidden">
+              {/* 方案 A：本机键鼠控制代理连接卡片 */}
+              <div className="bg-[#1e2128] border border-gray-700/80 rounded-xl p-3 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                    {agentConnected ? (
+                      <PlugZap size={14} className="text-emerald-400" />
+                    ) : (
+                      <Plug size={14} className="text-gray-400" />
+                    )}
+                    <span>本机远控代理</span>
+                  </span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full border ${
+                      agentConnected
+                        ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/40'
+                        : 'bg-gray-800 text-gray-400 border-gray-700'
+                    }`}
+                  >
+                    {agentConnected ? '已连接' : '未连接'}
+                  </span>
+                </div>
+
+                {!agentConnected ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="text"
+                        value={agentPort}
+                        onChange={(e) => setAgentPort(e.target.value.replace(/\D/g, ''))}
+                        placeholder="端口"
+                        className="col-span-1 bg-[#14161b] border border-gray-700 rounded-lg px-2 py-1 text-[11px] font-mono text-gray-200 focus:outline-none focus:border-blue-500"
+                        title="本地代理端口，默认 19876"
+                      />
+                      <input
+                        type="password"
+                        value={agentToken}
+                        onChange={(e) => setAgentToken(e.target.value)}
+                        placeholder="配对口令"
+                        className="col-span-2 bg-[#14161b] border border-gray-700 rounded-lg px-2 py-1 text-[11px] font-mono text-gray-200 focus:outline-none focus:border-blue-500"
+                        title="与本机 remote_control_agent.py 保持一致的口令"
+                      />
                     </div>
-                  ))
+                    <button
+                      type="button"
+                      disabled={agentConnecting}
+                      onClick={connectLocalAgent}
+                      className="w-full py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 text-[11px] font-medium transition-colors disabled:opacity-50"
+                    >
+                      {agentConnecting ? '连接本机代理中...' : '连接本机键鼠代理'}
+                    </button>
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="text-[10px] text-gray-400 leading-relaxed flex items-start gap-1">
+                      <ShieldAlert size={12} className="text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        建议共享<strong>整个屏幕</strong>以保证鼠标坐标精准对齐；按{' '}
+                        <span className="font-mono text-amber-300">Ctrl+Alt+Shift+Q</span> 可紧急急停。
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => disconnectLocalAgent(false)}
+                      className="w-full py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 border border-rose-500/35 text-rose-300 text-[11px] transition-colors"
+                    >
+                      断开本地代理
+                    </button>
+                  </div>
                 )}
+              </div>
+
+              {/* 在线观看者列表 */}
+              <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                <h3 className="text-xs font-bold text-gray-200 border-b border-gray-700 pb-2 mb-2.5 flex items-center justify-between shrink-0">
+                  <span>当前观看成员 ({viewers.length})</span>
+                  <span className="text-[10px] font-normal text-gray-400">支持多端同时观看</span>
+                </h3>
+                <div className="flex-1 overflow-y-auto space-y-2">
+                  {viewers.length === 0 ? (
+                    <div className="text-center text-xs text-gray-500 py-8 leading-relaxed">
+                      等待对方加入...
+                      <br />
+                      请将房间号{' '}
+                      <span className="text-blue-400 font-mono font-bold">{hostRoomId}</span> 发给对方
+                    </div>
+                  ) : (
+                    viewers.map((v) => (
+                      <div
+                        key={v.clientId}
+                        className="p-2.5 bg-[#1e2128] border border-gray-700/80 rounded-xl flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-gray-200 truncate">
+                            {v.name} {v.role === 'guest' ? '(访客)' : `(@${v.username})`}
+                          </div>
+                          <div className="text-[10px] text-gray-400 mt-0.5">
+                            {v.connState} · {v.joinedAt} 加入
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleKickViewer(v.clientId)}
+                          className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg hover:bg-red-950/30 shrink-0"
+                          title="移出该观看者"
+                        >
+                          <UserX size={14} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1325,12 +2094,15 @@ export default function ScreenShare() {
       )}
 
       {/* ====================================================================
-          视图 C：观看方实时画布（Viewer 模式）
+          视图 C：观看方实时画布（Viewer 模式 + 远程键鼠控制）
           ==================================================================== */}
       {mode === 'viewer' && (
         <div
           ref={viewerStageRef}
-          className="flex-1 flex flex-col bg-[#111318] border border-gray-800 rounded-2xl overflow-hidden"
+          tabIndex={0}
+          onKeyDown={handleStageKeyDown}
+          onKeyUp={handleStageKeyUp}
+          className="flex-1 flex flex-col bg-[#111318] border border-gray-800 rounded-2xl overflow-hidden focus:outline-none"
         >
           {/* 顶部观看控制工具栏 */}
           <div className="px-4 py-2.5 bg-[#1c2029] border-b border-gray-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -1361,6 +2133,48 @@ export default function ScreenShare() {
                 )}
               </span>
 
+              {/* 方案 A：远程控屏开关（仅当共享方开启授权且 DataChannel 就绪时可用） */}
+              {viewerControlAllowed && (
+                <button
+                  type="button"
+                  disabled={!viewerDataChannelReady}
+                  onClick={() => {
+                    if (viewerControlActive) {
+                      exitViewerRemoteControl();
+                    } else {
+                      setViewerControlActive(true);
+                      viewerStageRef.current?.focus();
+                      showToast('🖱️ 远程控制已激活，按 Ctrl+Shift+Esc 可随时退出', 3000);
+                    }
+                  }}
+                  className={`flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border transition-colors disabled:opacity-40 ${
+                    viewerControlActive
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-semibold'
+                      : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/50 text-emerald-300'
+                  }`}
+                  title="切换鼠标键盘远程控制对方电脑"
+                >
+                  <MousePointer2 size={13} />
+                  <span>{viewerControlActive ? '退出远控' : '开启远控'}</span>
+                </button>
+              )}
+
+              {/* 手动重新握手按钮 */}
+              <button
+                type="button"
+                onClick={() => {
+                  viewerReceivedOfferRef.current = false;
+                  viewerOfferRetriesRef.current = 0;
+                  requestOfferFromHost('正在重新握手建连...');
+                  scheduleViewerOfferWatchdog();
+                }}
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
+                title="画面卡顿或建连异常时一键触发重新握手"
+              >
+                <RefreshCw size={13} className="text-blue-400" />
+                <span className="hidden md:inline">重新握手</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -1371,7 +2185,11 @@ export default function ScreenShare() {
                 className="p-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
                 title={isMuted ? '开启声音' : '静音'}
               >
-                {isMuted ? <VolumeX size={14} className="text-gray-400" /> : <Volume2 size={14} className="text-green-400" />}
+                {isMuted ? (
+                  <VolumeX size={14} className="text-gray-400" />
+                ) : (
+                  <Volume2 size={14} className="text-green-400" />
+                )}
               </button>
 
               <button
@@ -1408,7 +2226,7 @@ export default function ScreenShare() {
                 type="button"
                 onClick={() => {
                   cleanupSession(false);
-                  fetchRooms(true);
+                  void fetchRooms(true);
                 }}
                 className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium"
               >
@@ -1417,6 +2235,18 @@ export default function ScreenShare() {
               </button>
             </div>
           </div>
+
+          {/* 远控激活提示条 */}
+          {canSendRemoteInput && (
+            <div className="px-4 py-1.5 bg-amber-950/60 border-b border-amber-500/40 flex items-center justify-between text-[11px] text-amber-200 shrink-0">
+              <span>
+                🖱️ 远程键鼠控制已激活：直接在画面上移动、点击、滚轮或打字即可控制对方电脑
+              </span>
+              <span className="font-mono text-amber-300 hidden sm:inline">
+                按 Ctrl+Shift+Esc 退出控屏
+              </span>
+            </div>
+          )}
 
           {/* 视频主显示画布 */}
           <div
@@ -1431,11 +2261,18 @@ export default function ScreenShare() {
               autoPlay
               playsInline
               muted={isMuted}
-              className={
+              onContextMenu={(e) => {
+                if (canSendRemoteInput) e.preventDefault();
+              }}
+              onMouseMove={handleVideoMouseMove}
+              onMouseDown={handleVideoMouseDown}
+              onMouseUp={handleVideoMouseUp}
+              onWheel={handleVideoWheel}
+              className={`${
                 zoomMode === 'actual'
                   ? 'max-w-none block'
                   : 'max-w-full max-h-full object-contain'
-              }
+              } ${canSendRemoteInput ? 'cursor-crosshair' : ''}`}
             />
 
             {remotePaused && (

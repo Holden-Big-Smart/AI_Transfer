@@ -30,6 +30,12 @@ export interface PathNode {
   name: string;
 }
 
+export interface UploadRetryItem {
+  file: File;
+  relativePath: string;
+  uploadId: string;
+}
+
 export interface UploadTask {
   id: string;
   name: string;
@@ -37,6 +43,14 @@ export interface UploadTask {
   progress: number;
   status: 'uploading' | 'success' | 'error';
   userId?: string;
+  uploadedBytes?: number;
+  speedBytesPerSec?: number;
+  errorMessage?: string;
+  retryPayload?: {
+    items: UploadRetryItem[];
+    parentPath: string;
+    isPublic: boolean;
+  };
 }
 
 // 剪贴板快照节点（避免跨目录切换后原节点在当前视图被卸载导致无法粘贴）
@@ -87,7 +101,12 @@ export interface FileStore {
   loadAuditLogs: () => Promise<void>;
   setClipboard: (item: ClipboardState | null) => void;
   addTask: (task: UploadTask) => void;
-  updateTaskProgress: (id: string, progress: number, status?: UploadTask['status']) => void;
+  updateTaskProgress: (
+    id: string,
+    progress: number,
+    status?: UploadTask['status'],
+    extra?: Partial<Pick<UploadTask, 'uploadedBytes' | 'speedBytesPerSec' | 'errorMessage'>>
+  ) => void;
   removeTask: (id: string) => void;
 }
 
@@ -468,11 +487,22 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
   setClipboard: (item) => set({ clipboard: item }),
   addTask: (task) => set((state) => ({ tasks: [task, ...state.tasks] })),
-  updateTaskProgress: (id, progress, status) =>
+  updateTaskProgress: (id, progress, status, extra) =>
     set((state) => ({
-      tasks: state.tasks.map((t) =>
-        t.id === id ? { ...t, progress, status: status || t.status } : t
-      )
+      tasks: state.tasks.map((t) => {
+        if (t.id !== id) return t;
+        const nextStatus = status || t.status;
+        return {
+          ...t,
+          progress,
+          status: nextStatus,
+          ...(extra || {}),
+          // 上传成功后释放本地 File 对象引用，节省内存
+          ...(nextStatus === 'success'
+            ? { retryPayload: undefined, errorMessage: undefined, speedBytesPerSec: 0 }
+            : {})
+        };
+      })
     })),
   removeTask: (id) =>
     set((state) => ({ tasks: state.tasks.filter((t) => t.id !== id) }))

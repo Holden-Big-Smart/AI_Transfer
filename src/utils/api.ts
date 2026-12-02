@@ -6,6 +6,132 @@ import type { CodePage, NoteFolder, NoteItem, NoteSnapshotItem } from '../types/
 // - 生产环境由 Nginx 自动转发到后端
 export const API_BASE_URL = '';
 
+export interface UploadProgressPayload {
+  percent: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+}
+
+const RETRYABLE_HTTP_STATUS = new Set([502, 503, 504, 408]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+// 幂等 GET 请求弱网容错封装：带超时控制 + 最多 2 次静默重试（解决跨境偶发打不开需反复刷新的问题）
+async function fetchGetWithRetry(
+  url: string,
+  headers: HeadersInit,
+  retries = 2,
+  timeoutMs = 15000
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal
+      });
+      window.clearTimeout(timer);
+      if (RETRYABLE_HTTP_STATUS.has(res.status) && attempt < retries) {
+        await sleep(800 * (attempt + 1));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      window.clearTimeout(timer);
+      lastError = err;
+      if (attempt < retries) {
+        await sleep(800 * (attempt + 1));
+        continue;
+      }
+    }
+  }
+  if (lastError instanceof DOMException && lastError.name === 'AbortError') {
+    throw new Error('服务器响应超时，请检查网络后重试');
+  }
+  throw lastError instanceof Error ? lastError : new Error('网络连接异常，请稍后重试');
+}
+
+// 基于文件特征生成确定性 uploadId（同文件断点重试或刷新后重选均可命中云端已传分片）
+export function buildDeterministicUploadId(
+  file: File,
+  parentPath: string,
+  isPublic: boolean,
+  relativePath?: string
+): string {
+  const sig = `${isPublic ? 'pub' : 'pri'}|${parentPath}|${relativePath || file.name}|${file.size}|${file.lastModified}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < sig.length; i++) {
+    const ch = sig.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `upl_${hex1}${hex2}_${file.size}`;
+}
+
+// 使用 XMLHttpRequest 上传单个分片，实时回报已发字节以计算平滑传输速率
+function uploadSingleChunkXhr(
+  uploadId: string,
+  chunkIndex: number,
+  chunkBlob: Blob,
+  filename: string,
+  onChunkLoaded: (loadedBytes: number) => void,
+  timeoutMs = 35000
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE_URL}/api/files/upload-chunk`, true);
+    xhr.timeout = timeoutMs;
+
+    const token = localStorage.getItem('access_token');
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable) {
+        onChunkLoaded(Math.min(chunkBlob.size, evt.loaded));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onChunkLoaded(chunkBlob.size);
+        resolve();
+      } else {
+        let detail = `分片 ${chunkIndex} 上传失败 (HTTP ${xhr.status})`;
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          if (typeof parsed?.detail === 'string') detail = parsed.detail;
+        } catch {
+          // ignore
+        }
+        reject(new Error(detail));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error(`分片 ${chunkIndex} 网络中断`));
+    xhr.ontimeout = () => reject(new Error(`分片 ${chunkIndex} 上传超时`));
+    xhr.onabort = () => reject(new Error(`分片 ${chunkIndex} 上传已中止`));
+
+    const formData = new FormData();
+    formData.append('upload_id', uploadId);
+    formData.append('chunk_index', String(chunkIndex));
+    formData.append('file', chunkBlob, filename);
+    xhr.send(formData);
+  });
+}
+
 function getAuthHeaders(): HeadersInit {
   const token = localStorage.getItem('access_token');
   return {
@@ -98,9 +224,9 @@ export const api = {
       }).then(handleResponse<{ access_token: string; user: Record<string, unknown> }>),
 
     getMe: () =>
-      fetch(`${API_BASE_URL}/api/auth/me`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<Record<string, unknown>>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/auth/me`, getAuthHeaders()).then(
+        handleResponse<Record<string, unknown>>
+      ),
 
     changePassword: (new_password: string) =>
       fetch(`${API_BASE_URL}/api/auth/change-password`, {
@@ -131,9 +257,9 @@ export const api = {
       }).then(handleResponse<{ message: string; noteToolbarCollapsed: boolean }>),
 
     getUsers: () =>
-      fetch(`${API_BASE_URL}/api/auth/users`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<Array<Record<string, unknown>>>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/auth/users`, getAuthHeaders()).then(
+        handleResponse<Array<Record<string, unknown>>>
+      ),
 
     createUser: (
       username: string,
@@ -164,9 +290,7 @@ export const api = {
   // === 文件与目录操作接口 ===
   files: {
     getStorageStats: () =>
-      fetch(`${API_BASE_URL}/api/files/storage-stats`, {
-        headers: getAuthHeaders()
-      }).then(
+      fetchGetWithRetry(`${API_BASE_URL}/api/files/storage-stats`, getAuthHeaders()).then(
         handleResponse<{
           filesBytes: number;
           notesBytes: number;
@@ -177,9 +301,9 @@ export const api = {
 
     list: (is_public: boolean, sub_path: string = '') => {
       const params = new URLSearchParams({ is_public: String(is_public), sub_path });
-      return fetch(`${API_BASE_URL}/api/files/list?${params.toString()}`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<Array<Record<string, unknown>>>);
+      return fetchGetWithRetry(`${API_BASE_URL}/api/files/list?${params.toString()}`, getAuthHeaders()).then(
+        handleResponse<Array<Record<string, unknown>>>
+      );
     },
 
     createFolder: (name: string, parent_path: string, is_public: boolean) =>
@@ -246,9 +370,9 @@ export const api = {
     },
 
     getShareableUsers: () =>
-      fetch(`${API_BASE_URL}/api/files/shareable-users`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<Array<{ id: string; username: string; name: string; role: string }>>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/files/shareable-users`, getAuthHeaders()).then(
+        handleResponse<Array<{ id: string; username: string; name: string; role: string }>>
+      ),
 
     setShare: (data: { virtual_path?: string; virtual_paths?: string[]; shared_user_ids: string[] }) =>
       fetch(`${API_BASE_URL}/api/files/share`, {
@@ -263,39 +387,152 @@ export const api = {
       return `${API_BASE_URL}/api/files/download?${params.toString()}&token=${token}`;
     },
 
+    getUploadStatus: (upload_id: string) => {
+      const params = new URLSearchParams({ upload_id });
+      return fetchGetWithRetry(
+        `${API_BASE_URL}/api/files/upload-status?${params.toString()}`,
+        getAuthHeaders()
+      ).then(handleResponse<{ upload_id: string; uploaded_chunks: number[] }>);
+    },
+
+    // 1MB 分片 + 断点续传校验 + 3 路并发 + 单片 3 次指数退避自动重试 + 平滑速率采样
     uploadFileWithChunks: async (
       file: File,
       parentPath: string,
       isPublic: boolean,
-      onProgress: (percent: number) => void,
-      relativePath?: string
+      onProgress: (info: UploadProgressPayload) => void,
+      relativePath?: string,
+      existingUploadId?: string
     ) => {
-      const CHUNK_SIZE = 2 * 1024 * 1024;
-      const totalChunks = Math.ceil(file.size / CHUNK_SIZE) || 1;
-      const uploadId = `upl_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const CHUNK_SIZE = 1 * 1024 * 1024; // 1MB 分片，跨境弱网单包成功率更稳
+      const MAX_CONCURRENCY = 3;
+      const MAX_CHUNK_RETRIES = 3;
+      const totalSize = file.size;
+      const totalChunks = Math.ceil(totalSize / CHUNK_SIZE) || 1;
+      const uploadId =
+        existingUploadId || buildDeterministicUploadId(file, parentPath, isPublic, relativePath);
 
-      for (let i = 0; i < totalChunks; i++) {
-        const start = i * CHUNK_SIZE;
-        const end = Math.min(file.size, start + CHUNK_SIZE);
-        const chunkBlob = file.slice(start, end);
-
-        const formData = new FormData();
-        formData.append('upload_id', uploadId);
-        formData.append('chunk_index', String(i));
-        formData.append('file', chunkBlob, file.name);
-
-        const res = await fetch(`${API_BASE_URL}/api/files/upload-chunk`, {
-          method: 'POST',
-          headers: getBearerHeader(),
-          body: formData
-        });
-        if (!res.ok) throw new Error(`分片 ${i} 上传失败`);
-
-        const percent = Math.round(((i + 1) / totalChunks) * 100);
-        onProgress(percent);
+      // 1) 查询云端已落盘分片，支持断点续传跳过已传部分
+      let uploadedSet = new Set<number>();
+      try {
+        const statusRes = await api.files.getUploadStatus(uploadId);
+        uploadedSet = new Set(statusRes.uploaded_chunks || []);
+      } catch {
+        // 状态探针失败时按全量继续，不阻断上传
       }
 
-      return fetch(`${API_BASE_URL}/api/files/merge-chunks`, {
+      const chunkSizes: number[] = Array.from({ length: totalChunks }, (_, idx) => {
+        const start = idx * CHUNK_SIZE;
+        const end = Math.min(totalSize, start + CHUNK_SIZE);
+        return Math.max(0, end - start);
+      });
+
+      const chunkLoadedBytes: number[] = chunkSizes.map((sz, idx) =>
+        uploadedSet.has(idx) ? sz : 0
+      );
+      const skippedBytes = chunkLoadedBytes.reduce((a, b) => a + b, 0);
+
+      // 滑动时间窗（最近 1.5s 内真实新传输字节）计算平滑速率
+      const speedSamples: Array<{ ts: number; bytes: number }> = [
+        { ts: Date.now(), bytes: 0 }
+      ];
+      let lastEmitTs = 0;
+
+      const emitProgress = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastEmitTs < 150) return;
+        lastEmitTs = now;
+
+        const uploadedBytes = chunkLoadedBytes.reduce((a, b) => a + b, 0);
+        const newlyTransferred = Math.max(0, uploadedBytes - skippedBytes);
+        speedSamples.push({ ts: now, bytes: newlyTransferred });
+        while (speedSamples.length > 2 && now - speedSamples[0].ts > 1600) {
+          speedSamples.shift();
+        }
+        const oldest = speedSamples[0];
+        const dtSec = Math.max(0.2, (now - oldest.ts) / 1000);
+        const deltaBytes = Math.max(0, newlyTransferred - oldest.bytes);
+        const speedBytesPerSec = Math.round(deltaBytes / dtSec);
+
+        const percent =
+          totalSize > 0
+            ? Math.min(99, Math.round((uploadedBytes / totalSize) * 100))
+            : 99;
+        onProgress({
+          percent,
+          uploadedBytes,
+          totalBytes: totalSize,
+          speedBytesPerSec
+        });
+      };
+
+      emitProgress(true);
+
+      const pendingIndices: number[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        if (!uploadedSet.has(i)) pendingIndices.push(i);
+      }
+
+      // 2) 受控并发上传缺失分片，单片失败自动指数退避重试 3 次
+      let cursor = 0;
+      let firstError: Error | null = null;
+
+      const worker = async () => {
+        while (!firstError) {
+          const idx = cursor++;
+          if (idx >= pendingIndices.length) return;
+          const chunkIdx = pendingIndices[idx];
+          const start = chunkIdx * CHUNK_SIZE;
+          const end = Math.min(totalSize, start + CHUNK_SIZE);
+          const chunkBlob = file.slice(start, end);
+
+          let chunkSuccess = false;
+          let lastErr: Error | null = null;
+
+          for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+            if (firstError) return;
+            try {
+              await uploadSingleChunkXhr(
+                uploadId,
+                chunkIdx,
+                chunkBlob,
+                file.name,
+                (loaded) => {
+                  chunkLoadedBytes[chunkIdx] = loaded;
+                  emitProgress(false);
+                }
+              );
+              chunkLoadedBytes[chunkIdx] = chunkSizes[chunkIdx];
+              emitProgress(true);
+              chunkSuccess = true;
+              break;
+            } catch (err) {
+              chunkLoadedBytes[chunkIdx] = 0;
+              lastErr = err instanceof Error ? err : new Error(String(err));
+              if (attempt < MAX_CHUNK_RETRIES) {
+                await sleep(1000 * Math.pow(2, attempt)); // 1s -> 2s -> 4s
+              }
+            }
+          }
+
+          if (!chunkSuccess) {
+            firstError = lastErr || new Error(`分片 ${chunkIdx} 上传失败`);
+            return;
+          }
+        }
+      };
+
+      if (pendingIndices.length > 0) {
+        const workerCount = Math.min(MAX_CONCURRENCY, pendingIndices.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
+
+      if (firstError) {
+        throw firstError;
+      }
+
+      // 3) 所有分片落盘后触发后端流式合并
+      const mergeRes = await fetch(`${API_BASE_URL}/api/files/merge-chunks`, {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({
@@ -307,20 +544,28 @@ export const api = {
           total_chunks: totalChunks
         })
       }).then(handleResponse<{ message: string }>);
+
+      onProgress({
+        percent: 100,
+        uploadedBytes: totalSize,
+        totalBytes: totalSize,
+        speedBytesPerSec: 0
+      });
+      return mergeRes;
     }
   },
 
   // === 云端笔记接口 ===
   notes: {
     getVersion: () =>
-      fetch(`${API_BASE_URL}/api/notes/version`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<{ version: string }>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/notes/version`, getAuthHeaders()).then(
+        handleResponse<{ version: string }>
+      ),
 
     getAll: () =>
-      fetch(`${API_BASE_URL}/api/notes/all`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<{ folders: NoteFolder[]; notes: NoteItem[]; version?: string }>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/notes/all`, getAuthHeaders()).then(
+        handleResponse<{ folders: NoteFolder[]; notes: NoteItem[]; version?: string }>
+      ),
 
     createFolder: (name: string) =>
       fetch(`${API_BASE_URL}/api/notes/folder`, {
@@ -412,9 +657,10 @@ export const api = {
     },
 
     listSnapshots: (noteId: string) =>
-      fetch(`${API_BASE_URL}/api/notes/${encodeURIComponent(noteId)}/snapshots`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<{ snapshots: NoteSnapshotItem[] }>),
+      fetchGetWithRetry(
+        `${API_BASE_URL}/api/notes/${encodeURIComponent(noteId)}/snapshots`,
+        getAuthHeaders()
+      ).then(handleResponse<{ snapshots: NoteSnapshotItem[] }>),
 
     createSnapshot: (
       noteId: string,
@@ -490,14 +736,12 @@ export const api = {
   // === 实时屏幕共享接口 ===
   screen: {
     getIceConfig: () =>
-      fetch(`${API_BASE_URL}/api/screen/ice-config`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<{ iceServers: RTCIceServer[] }>),
+      fetchGetWithRetry(`${API_BASE_URL}/api/screen/ice-config`, getAuthHeaders()).then(
+        handleResponse<{ iceServers: RTCIceServer[] }>
+      ),
 
     listRooms: () =>
-      fetch(`${API_BASE_URL}/api/screen/rooms`, {
-        headers: getAuthHeaders()
-      }).then(
+      fetchGetWithRetry(`${API_BASE_URL}/api/screen/rooms`, getAuthHeaders()).then(
         handleResponse<
           Array<{
             roomId: string;
@@ -532,6 +776,18 @@ export const api = {
         }>
       ),
 
+    reconnectHost: (roomId: string) =>
+      fetch(`${API_BASE_URL}/api/screen/rooms/${encodeURIComponent(roomId)}/host-reconnect`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      }).then(
+        handleResponse<{
+          roomId: string;
+          clientId: string;
+          wsTicket: string;
+        }>
+      ),
+
     joinRoom: (roomId: string) =>
       fetch(`${API_BASE_URL}/api/screen/rooms/${encodeURIComponent(roomId)}/join`, {
         method: 'POST',
@@ -563,8 +819,8 @@ export const api = {
   // === 审计接口 ===
   audit: {
     getLogs: () =>
-      fetch(`${API_BASE_URL}/api/audit/logs`, {
-        headers: getAuthHeaders()
-      }).then(handleResponse<Array<Record<string, unknown>>>)
+      fetchGetWithRetry(`${API_BASE_URL}/api/audit/logs`, getAuthHeaders()).then(
+        handleResponse<Array<Record<string, unknown>>>
+      )
   }
 };

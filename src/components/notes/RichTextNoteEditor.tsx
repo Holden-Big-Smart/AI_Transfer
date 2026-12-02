@@ -555,26 +555,39 @@ export default function RichTextNoteEditor({
         }}
       />
 
-      {/* 顶部固定编辑栏（不随文档滚动，彻底杜绝内容透出到编辑栏上方；支持账户级折叠收起） */}
+      {/* 顶部居中扁平收起/展开拉手 + 固定工具栏 */}
       {editable ? (
-        noteToolbarCollapsed ? (
-          <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-gray-400">富文本编辑栏已收起</span>
-              {renderDarkBoostButton()}
-            </div>
+        <div className="rich-editor-toolbar shrink-0 relative z-20 border-b border-gray-800 rounded-t-2xl select-none">
+          {/* 顶部居中扁平折叠/展开按钮（对应黄框位置） */}
+          <div className="relative flex items-center justify-center px-3 py-1">
             <button
               type="button"
               onClick={handleToggleToolbarCollapsed}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-gray-300 hover:bg-[#323640] hover:text-white border border-gray-700/80 transition-colors"
-              title="展开富文本编辑栏（对当前账号全局生效）"
+              aria-label={noteToolbarCollapsed ? '展开编辑栏' : '收起编辑栏'}
+              title={
+                noteToolbarCollapsed
+                  ? '展开富文本编辑栏（对当前账号全局生效）'
+                  : '收起富文本编辑栏（对当前账号全局生效）'
+              }
+              className="group/handle inline-flex items-center justify-center w-24 h-4 rounded-full bg-[#2a2d35]/80 hover:bg-blue-600/30 border border-gray-700/80 hover:border-blue-500/60 text-gray-400 hover:text-blue-300 transition-all cursor-pointer"
             >
-              <ChevronDown size={13} />
-              <span>展开编辑栏</span>
+              {noteToolbarCollapsed ? (
+                <ChevronDown size={12} className="transition-transform group-hover/handle:translate-y-0.5" />
+              ) : (
+                <ChevronUp size={12} className="transition-transform group-hover/handle:-translate-y-0.5" />
+              )}
             </button>
+
+            {/* 收起态时在右侧保留暗色增亮快捷图标，不额外占一行高度 */}
+            {noteToolbarCollapsed && (
+              <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                {renderDarkBoostButton()}
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-2 border-b border-gray-800 rounded-t-2xl flex items-center flex-wrap gap-1 select-none">
+
+          {!noteToolbarCollapsed && (
+            <div className="px-3 pb-2 pt-0.5 flex items-center flex-wrap gap-1">
             <button
               type="button"
               onClick={() => editor.chain().focus().undo().run()}
@@ -925,18 +938,9 @@ export default function RichTextNoteEditor({
 
             {/* 暗色增亮纯图标按钮紧跟在代码块按钮右侧 */}
             {renderDarkBoostButton()}
-
-            {/* 收起编辑栏按钮（账户级全局持久化） */}
-            <button
-              type="button"
-              onClick={handleToggleToolbarCollapsed}
-              className="ml-auto p-1.5 rounded-lg text-gray-400 hover:bg-[#323640] hover:text-white transition-colors"
-              title="收起编辑栏（对当前账号全局生效）"
-            >
-              <ChevronUp size={14} />
-            </button>
-          </div>
-        )
+            </div>
+          )}
+        </div>
       ) : (
         <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
           <span className="text-[11px] text-gray-400">只读预览模式</span>

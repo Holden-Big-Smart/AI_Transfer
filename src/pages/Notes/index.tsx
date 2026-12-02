@@ -511,10 +511,34 @@ export default function Notes() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  const showToast = (msg: string, ms = 2200) => {
-    setSyncNotice(msg);
-    setTimeout(() => setSyncNotice(null), ms);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const dismissToast = () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setSyncNotice(null);
   };
+
+  const showToast = (msg: string, ms = 3000) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setSyncNotice(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setSyncNotice(null);
+      toastTimerRef.current = null;
+    }, ms);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     loadNotesData();
@@ -1550,6 +1574,28 @@ export default function Notes() {
 
   return (
     <div className="h-full w-full bg-[#1e2128] text-gray-200 flex overflow-hidden select-none pb-14 md:pb-0 relative">
+      {syncNotice && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'rgba(16, 185, 129, 0.5)',
+            color: 'var(--text-primary)'
+          }}
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] max-w-[90vw] px-3.5 py-2 rounded-xl border shadow-2xl flex items-center gap-2.5 text-xs font-medium backdrop-blur-sm"
+        >
+          <span className="text-emerald-400 shrink-0">●</span>
+          <span className="truncate">{syncNotice}</span>
+          <button
+            type="button"
+            onClick={dismissToast}
+            className="text-gray-400 hover:text-white p-0.5 rounded transition-colors shrink-0"
+            title="关闭提示"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       <input
         type="file"
         ref={importFileInputRef}
@@ -1969,12 +2015,6 @@ export default function Notes() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
-            {syncNotice && (
-              <span className="text-[11px] bg-green-950/60 text-green-400 border border-green-700/50 px-2.5 py-1 rounded-lg">
-                {syncNotice}
-              </span>
-            )}
-
             {canManageShare && activeNote && (() => {
               const shareCount = activeNote.shares?.length || 0;
               const label =

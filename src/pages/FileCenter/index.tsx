@@ -1,6 +1,6 @@
 // src/pages/FileCenter/index.tsx
 import { useState, useRef, useEffect, useMemo } from 'react';
-import { api } from '../../utils/api';
+import { api, buildDeterministicUploadId } from '../../utils/api';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   UploadCloud, FolderPlus, Download, Trash2, Home,
@@ -11,7 +11,7 @@ import {
   GripVertical, AlertTriangle
 } from 'lucide-react';
 import { useFileStore } from '../../store/useFileStore';
-import type { FileNode, ClipboardItemNode } from '../../store/useFileStore';
+import type { FileNode, ClipboardItemNode, UploadTask, UploadRetryItem } from '../../store/useFileStore';
 import { useAuthStore, isAnyAdmin } from '../../store/useAuthStore';
 import ViewStatePanel from '../../components/common/ViewStatePanel';
 
@@ -44,6 +44,11 @@ const formatBytes = (bytes: number | null) => {
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+};
+
+const formatSpeed = (bytesPerSec?: number) => {
+  if (!bytesPerSec || bytesPerSec <= 0) return '计算中...';
+  return `${formatBytes(bytesPerSec)}/s`;
 };
 
 const formatETA = (bytes: number) => {
@@ -449,6 +454,64 @@ export default function FileCenter() {
     e.target.value = '';
   };
 
+  const executeUploadGroup = async (
+    taskId: string,
+    retryItems: UploadRetryItem[],
+    virtualParent: string,
+    targetIsPublic: boolean
+  ) => {
+    const totalGroupSize = retryItems.reduce((acc, cur) => acc + cur.file.size, 0);
+    let completedBeforeCurrent = 0;
+
+    updateTaskProgress(taskId, 0, 'uploading', {
+      uploadedBytes: 0,
+      speedBytesPerSec: 0,
+      errorMessage: undefined
+    });
+
+    try {
+      for (let i = 0; i < retryItems.length; i++) {
+        const { file, relativePath, uploadId } = retryItems[i];
+        await api.files.uploadFileWithChunks(
+          file,
+          virtualParent,
+          targetIsPublic,
+          (info) => {
+            const overallUploaded = completedBeforeCurrent + info.uploadedBytes;
+            const overallPercent =
+              totalGroupSize > 0
+                ? Math.min(99, Math.round((overallUploaded / totalGroupSize) * 100))
+                : Math.round(((i + info.percent / 100) / retryItems.length) * 100);
+            updateTaskProgress(taskId, overallPercent, 'uploading', {
+              uploadedBytes: overallUploaded,
+              speedBytesPerSec: info.speedBytesPerSec
+            });
+          },
+          relativePath,
+          uploadId
+        );
+        completedBeforeCurrent += file.size;
+      }
+
+      updateTaskProgress(taskId, 100, 'success', {
+        uploadedBytes: totalGroupSize,
+        speedBytesPerSec: 0,
+        errorMessage: undefined
+      });
+      loadServerFiles(targetIsPublic, virtualParent, true);
+      loadStorageStats();
+      if (targetIsPublic && isAdmin) loadAuditLogs();
+    } catch (err) {
+      console.error('上传失败', err);
+      const errMsg = err instanceof Error ? err.message : '网络中断，请点击断点重试';
+      const currentTask = useFileStore.getState().tasks.find((t) => t.id === taskId);
+      updateTaskProgress(taskId, currentTask?.progress ?? 0, 'error', {
+        speedBytesPerSec: 0,
+        errorMessage: errMsg
+      });
+    }
+  };
+
   const handleStartUpload = async () => {
     if (stagedItems.length === 0 || !currentUser) return;
 
@@ -456,6 +519,7 @@ export default function FileCenter() {
       currentFolderId && currentFolderId !== 'folder_public_root'
         ? currentFolderId.replace(/^(pub_|pri_)/, '')
         : '';
+    const targetIsPublic = isInPublicSpace;
 
     const taskGroups = new Map<string, StagedItem[]>();
     for (const item of stagedItems) {
@@ -472,38 +536,40 @@ export default function FileCenter() {
       const totalGroupSize = groupItems.reduce((acc, cur) => acc + cur.file.size, 0);
       const taskId = `task_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
+      const retryItems: UploadRetryItem[] = groupItems.map((it) => ({
+        file: it.file,
+        relativePath: it.relativePath,
+        uploadId: buildDeterministicUploadId(it.file, virtualParent, targetIsPublic, it.relativePath)
+      }));
+
       addTask({
         id: taskId,
         name: isFolderGroup ? `📁 ${topName} (共 ${groupItems.length} 个文件)` : topName,
         size: totalGroupSize,
         progress: 0,
         status: 'uploading',
-        userId: currentUser.id
+        userId: currentUser.id,
+        uploadedBytes: 0,
+        speedBytesPerSec: 0,
+        retryPayload: {
+          items: retryItems,
+          parentPath: virtualParent,
+          isPublic: targetIsPublic
+        }
       });
 
-      try {
-        for (let i = 0; i < groupItems.length; i++) {
-          const { file, relativePath } = groupItems[i];
-          await api.files.uploadFileWithChunks(
-            file,
-            virtualParent,
-            isInPublicSpace,
-            (filePercent) => {
-              const overallPercent = Math.round(((i + filePercent / 100) / groupItems.length) * 100);
-              updateTaskProgress(taskId, overallPercent);
-            },
-            relativePath
-          );
-        }
-        updateTaskProgress(taskId, 100, 'success');
-        loadServerFiles(isInPublicSpace, virtualParent, true);
-        if (isInPublicSpace && isAdmin) loadAuditLogs();
-      } catch (err) {
-        console.error('上传失败', err);
-        updateTaskProgress(taskId, 0, 'error');
-        alert(`[${topName}] 上传失败: ${err instanceof Error ? err.message : '未知错误'}`);
-      }
+      await executeUploadGroup(taskId, retryItems, virtualParent, targetIsPublic);
     }
+  };
+
+  const handleRetryTask = async (task: UploadTask) => {
+    if (!task.retryPayload || task.status === 'uploading') return;
+    await executeUploadGroup(
+      task.id,
+      task.retryPayload.items,
+      task.retryPayload.parentPath,
+      task.retryPayload.isPublic
+    );
   };
 
   const handleCreateFolder = () => {
@@ -841,30 +907,92 @@ export default function FileCenter() {
               </div>
               <div className="flex flex-col gap-3">
                 {myTasks.map((task) => (
-                  <div key={task.id} className="bg-[#1e2128] p-3 rounded border border-gray-700">
-                    <div className="flex justify-between items-center mb-1.5">
-                      <span className="text-xs truncate pr-3 text-gray-300" title={task.name}>
+                  <div
+                    key={task.id}
+                    className={`bg-[#1e2128] p-3 rounded-lg border ${
+                      task.status === 'error' ? 'border-rose-500/50' : 'border-gray-700'
+                    }`}
+                  >
+                    <div className="flex justify-between items-center gap-2 mb-1.5">
+                      <span className="text-xs truncate text-gray-300" title={task.name}>
                         {task.name}
                       </span>
-                      {task.status === 'uploading' && removeTask && (
-                        <button onClick={() => removeTask(task.id)} className="text-gray-500 hover:text-red-400">
-                          <X size={12} />
-                        </button>
-                      )}
-                      {task.status === 'success' && <CheckCircle2 size={14} className="text-green-500 shrink-0" />}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {task.status === 'success' && (
+                          <CheckCircle2 size={14} className="text-green-500 shrink-0" />
+                        )}
+                        {task.status === 'error' && (
+                          <AlertTriangle size={14} className="text-rose-400 shrink-0" />
+                        )}
+                        {removeTask && (
+                          <button
+                            type="button"
+                            onClick={() => removeTask(task.id)}
+                            className="text-gray-500 hover:text-red-400"
+                            title="移除此记录"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="w-full bg-gray-700 rounded-full h-1.5 mb-1 overflow-hidden">
+
+                    <div className="w-full bg-gray-700 rounded-full h-1.5 mb-1.5 overflow-hidden">
                       <div
                         className={`h-1.5 rounded-full transition-all duration-300 ${
-                          task.status === 'success' ? 'bg-green-500' : 'bg-blue-500'
+                          task.status === 'success'
+                            ? 'bg-green-500'
+                            : task.status === 'error'
+                              ? 'bg-rose-500'
+                              : 'bg-blue-500'
                         }`}
                         style={{ width: `${task.progress}%` }}
-                      ></div>
+                      />
                     </div>
-                    <div className="flex justify-between text-[11px] text-gray-500">
-                      <span>{formatBytes(task.size)}</span>
-                      <span>{task.progress}%</span>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500">
+                      <span className="truncate">
+                        {task.status === 'uploading' && task.uploadedBytes !== undefined
+                          ? `${formatBytes(task.uploadedBytes)} / ${formatBytes(task.size)}`
+                          : formatBytes(task.size)}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {task.status === 'uploading' && (
+                          <span className="text-blue-400 font-mono">
+                            {formatSpeed(task.speedBytesPerSec)}
+                          </span>
+                        )}
+                        {task.status === 'success' && (
+                          <span className="text-emerald-400">已完成</span>
+                        )}
+                        {task.status === 'error' && (
+                          <span className="text-rose-400">传输中断</span>
+                        )}
+                        <span className="font-mono">{task.progress}%</span>
+                      </div>
                     </div>
+
+                    {task.status === 'error' && (
+                      <div className="mt-2 pt-2 border-t border-gray-800 flex items-center justify-between gap-2">
+                        <span
+                          className="text-[11px] text-rose-300/90 truncate"
+                          title={task.errorMessage || '网络中断'}
+                        >
+                          {task.errorMessage || '网络中断，已保留云端分片'}
+                        </span>
+                        {task.retryPayload && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryTask(task)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium shrink-0 transition-colors"
+                            title="跳过已上传分片，从断点处继续传输"
+                          >
+                            <RefreshCw size={11} />
+                            <span>断点重试</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
