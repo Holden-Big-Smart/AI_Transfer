@@ -101,6 +101,7 @@ export interface UserAccount {
   allowedProjects: string[];
   theme?: ThemeMode;
   noteAutoSave?: boolean;
+  noteToolbarCollapsed?: boolean;
   avatarUrl?: string | null;
   createdAt?: string;
 }
@@ -112,6 +113,10 @@ interface AuthStore {
   customThemes: CustomThemeItem[];
   themes: CustomThemeItem[];
   noteAutoSave: boolean;
+  noteToolbarCollapsed: boolean;
+  isLoadingUsers: boolean;
+  usersError: string | null;
+  setNoteToolbarCollapsed: (collapsed: boolean) => Promise<void>;
   fetchUsers: () => Promise<void>;
   syncCurrentUser: () => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
@@ -432,6 +437,17 @@ const getUserAutoSaveStorageKey = (user: UserAccount | null): string => {
   return `app_note_autosave_${user.id}`;
 };
 
+const getUserToolbarCollapsedStorageKey = (user: UserAccount | null): string => {
+  if (!user || user.role === 'guest') return 'app_note_toolbar_collapsed_guest';
+  return `app_note_toolbar_collapsed_${user.id}`;
+};
+
+const resolveInitialToolbarCollapsed = (user: UserAccount | null): boolean => {
+  if (!user) return false;
+  if (typeof user.noteToolbarCollapsed === 'boolean') return user.noteToolbarCollapsed;
+  return localStorage.getItem(getUserToolbarCollapsedStorageKey(user)) === 'true';
+};
+
 const getStoredCurrentUser = (): UserAccount | null => {
   const token = localStorage.getItem('access_token');
   const data = localStorage.getItem('app_current_user');
@@ -443,7 +459,8 @@ const getStoredCurrentUser = (): UserAccount | null => {
       ...user,
       allowedProjects: Array.isArray(user.allowedProjects) ? user.allowedProjects : ['通用公用库'],
       theme: sanitizeTheme(user.theme),
-      noteAutoSave: Boolean(user.noteAutoSave)
+      noteAutoSave: Boolean(user.noteAutoSave),
+      noteToolbarCollapsed: Boolean(user.noteToolbarCollapsed)
     };
   } catch {
     return null;
@@ -483,6 +500,7 @@ const normalizeUser = (raw: UserAccount & Record<string, unknown>): UserAccount 
     allowedProjects: projects,
     theme: sanitizeTheme(raw.theme),
     noteAutoSave: Boolean(raw.noteAutoSave ?? raw.note_auto_save),
+    noteToolbarCollapsed: Boolean(raw.noteToolbarCollapsed ?? raw.note_toolbar_collapsed),
     avatarUrl: (raw.avatarUrl ?? raw.avatar_url ?? null) as string | null
   };
 };
@@ -490,6 +508,7 @@ const normalizeUser = (raw: UserAccount & Record<string, unknown>): UserAccount 
 const initialUser = getStoredCurrentUser();
 const initialTheme = resolveInitialTheme(initialUser);
 const initialAutoSave = resolveInitialAutoSave(initialUser);
+const initialToolbarCollapsed = resolveInitialToolbarCollapsed(initialUser);
 
 export const useAuthStore = create<AuthStore>((set, get) => ({
   users: [],
@@ -498,14 +517,28 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   customThemes: [],
   themes: getAllThemes([]),
   noteAutoSave: initialAutoSave,
+  noteToolbarCollapsed: initialToolbarCollapsed,
+  isLoadingUsers: false,
+  usersError: null,
 
   fetchUsers: async () => {
-    const list = await api.auth.getUsers();
-    set({
-      users: (list || []).map((user) =>
-        normalizeUser(user as unknown as UserAccount & Record<string, unknown>)
-      )
-    });
+    set({ isLoadingUsers: true, usersError: null });
+    try {
+      const list = await api.auth.getUsers();
+      set({
+        users: (list || []).map((user) =>
+          normalizeUser(user as unknown as UserAccount & Record<string, unknown>)
+        ),
+        isLoadingUsers: false,
+        usersError: null
+      });
+    } catch (err) {
+      set({
+        isLoadingUsers: false,
+        usersError: err instanceof Error ? err.message : '加载成员列表失败，请稍后重试'
+      });
+      throw err;
+    }
   },
 
   syncCurrentUser: async () => {
@@ -520,7 +553,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       set({
         currentUser: normalized,
         theme: nextTheme,
-        noteAutoSave: Boolean(normalized.noteAutoSave)
+        noteAutoSave: Boolean(normalized.noteAutoSave),
+        noteToolbarCollapsed: Boolean(normalized.noteToolbarCollapsed)
       });
     } catch {
       // ignore
@@ -667,6 +701,24 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     }
   },
 
+  setNoteToolbarCollapsed: async (collapsed: boolean) => {
+    const current = get().currentUser;
+    set({ noteToolbarCollapsed: collapsed });
+    if (current) {
+      localStorage.setItem(getUserToolbarCollapsedStorageKey(current), String(collapsed));
+      if (current.role !== 'guest') {
+        const updated = { ...current, noteToolbarCollapsed: collapsed };
+        localStorage.setItem('app_current_user', JSON.stringify(updated));
+        set({ currentUser: updated });
+        try {
+          await api.auth.updateNoteToolbarCollapsed(collapsed);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  },
+
   login: async (username: string, password: string) => {
     try {
       const res = await api.auth.login(username, password);
@@ -678,7 +730,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       set({
         currentUser: normalized,
         theme: nextTheme,
-        noteAutoSave: Boolean(normalized.noteAutoSave)
+        noteAutoSave: Boolean(normalized.noteAutoSave),
+        noteToolbarCollapsed: Boolean(normalized.noteToolbarCollapsed)
       });
       return { success: true, mustChange: Boolean(normalized.mustChangePassword) };
     } catch (err) {
@@ -703,11 +756,17 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       role: 'guest',
       allowedProjects: ['通用公用库'],
       theme: 'dark',
-      noteAutoSave: false
+      noteAutoSave: false,
+      noteToolbarCollapsed: localStorage.getItem('app_note_toolbar_collapsed_guest') === 'true'
     };
     localStorage.setItem('app_current_user', JSON.stringify(guestUser));
     applyThemeToDom('dark', get().themes);
-    set({ currentUser: guestUser, theme: 'dark', noteAutoSave: false });
+    set({
+      currentUser: guestUser,
+      theme: 'dark',
+      noteAutoSave: false,
+      noteToolbarCollapsed: Boolean(guestUser.noteToolbarCollapsed)
+    });
   },
 
   createUser: async (

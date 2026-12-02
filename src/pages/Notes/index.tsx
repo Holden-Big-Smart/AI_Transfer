@@ -23,6 +23,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { api } from '../../utils/api';
 import { SyntaxHighlightEditor } from '../../components/notes/SyntaxHighlightEditor';
 import RichTextNoteEditor from '../../components/notes/RichTextNoteEditor';
+import ViewStatePanel from '../../components/common/ViewStatePanel';
 
 // ============================================================================
 // 富文本 HTML <-> Markdown 双向转换 & 检索工具
@@ -403,6 +404,7 @@ export default function Notes() {
   const { currentUser, noteAutoSave, setNoteAutoSave } = useAuthStore();
   const {
     folders, notes, selectedFolderId, activeNoteId, conflictState,
+    isLoading, loadError, hasLoaded,
     clearConflictState, loadNotesData, checkRemoteVersion,
     setSelectedFolderId, setActiveNoteId,
     createFolder, deleteFolder, saveNote, moveNoteToFolder, movePageToNote,
@@ -1786,7 +1788,22 @@ export default function Notes() {
 
         {/* 笔记列表（支持拖动笔记至分类文件夹 & 接收顶部页签拖入） */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-          {filteredNotes.length === 0 ? (
+          {isLoading && !hasLoaded && notes.length === 0 ? (
+            <ViewStatePanel
+              status="loading"
+              compact
+              title="正在加载笔记..."
+              message="同步云端目录与笔记列表"
+            />
+          ) : loadError && notes.length === 0 ? (
+            <ViewStatePanel
+              status="error"
+              compact
+              title="笔记列表加载失败"
+              message={loadError}
+              onRetry={() => void loadNotesData(false)}
+            />
+          ) : filteredNotes.length === 0 ? (
             <div className="text-center text-gray-500 text-xs py-12 px-3">
               {searchKeyword.trim()
                 ? `未找到包含「${searchKeyword.trim()}」的笔记`
@@ -2396,37 +2413,74 @@ export default function Notes() {
           </div>
         )}
 
-        {/* 主体统一编辑画布 */}
+        {/* 主体统一编辑画布（改为 overflow-hidden，将滚动下沉至编辑框内部，彻底杜绝内容滚到编辑栏上方） */}
         <div
           onClick={() => setShowExportMenu(false)}
-          className="flex-1 p-3 md:p-6 overflow-y-auto"
+          className="flex-1 min-h-0 p-3 md:p-6 overflow-hidden flex flex-col"
         >
-          {!currentPage ? (
-            <div className="h-full flex items-center justify-center text-gray-500 text-xs">
-              {isGuest ? '请从左侧目录选择一篇公开笔记查看' : '请从左侧选择或新建一篇笔记'}
+          {loadError && notes.length > 0 && (
+            <div className="mb-2.5 px-3 py-2 rounded-xl bg-rose-950/50 border border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200 shrink-0">
+              <span className="flex items-center gap-1.5 truncate">
+                <AlertTriangle size={14} className="text-rose-400 shrink-0" />
+                <span className="truncate">云端笔记同步失败：{loadError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadNotesData(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 shrink-0"
+              >
+                <RefreshCw size={11} />
+                <span>重新加载</span>
+              </button>
             </div>
-          ) : currentPage.pageType === 'code' ? (
-            <SyntaxHighlightEditor
-              value={currentPage.code}
-              readOnly={!canEditActiveNote}
-              wordWrap={wordWrap}
-              onChange={(val) => updateCurrentPage((p) => ({ ...p, code: val }))}
-              placeholder="# 在此输入或粘贴代码（支持三主题语法颜色标注、Tab 缩进与右上角自动换行切换）..."
-              minHeightClass="h-full"
-            />
-          ) : (
-            <RichTextNoteEditor
-              key={`${activeNoteId || 'draft'}_${currentPage.id}`}
-              content={
-                typeof currentPage.richContent === 'string'
-                  ? currentPage.richContent
-                  : blocksToRichHtml(currentPage.blocks || [])
-              }
-              editable={canEditActiveNote}
-              onChange={(html) => updateCurrentPage((p) => ({ ...p, richContent: html }))}
-              onNotify={(msg) => showToast(msg)}
-            />
           )}
+
+          <div className="flex-1 min-h-0">
+            {!currentPage ? (
+              isLoading && !hasLoaded ? (
+                <ViewStatePanel
+                  status="loading"
+                  className="h-full"
+                  title="正在加载云端笔记..."
+                  message="正在同步您的笔记内容与历史版本，请稍候"
+                />
+              ) : loadError && notes.length === 0 ? (
+                <ViewStatePanel
+                  status="error"
+                  className="h-full"
+                  title="云端笔记加载失败"
+                  message={loadError}
+                  onRetry={() => void loadNotesData(false)}
+                />
+              ) : (
+                <div className="h-full flex items-center justify-center text-gray-500 text-xs">
+                  {isGuest ? '请从左侧目录选择一篇公开笔记查看' : '请从左侧选择或新建一篇笔记'}
+                </div>
+              )
+            ) : currentPage.pageType === 'code' ? (
+              <SyntaxHighlightEditor
+                value={currentPage.code}
+                language={currentPage.language}
+                readOnly={!canEditActiveNote}
+                wordWrap={wordWrap}
+                onChange={(val) => updateCurrentPage((p) => ({ ...p, code: val }))}
+                placeholder="# 在此输入或粘贴代码（支持三主题语法颜色标注、Tab 缩进与右上角自动换行切换）..."
+                minHeightClass="h-full"
+              />
+            ) : (
+              <RichTextNoteEditor
+                key={`${activeNoteId || 'draft'}_${currentPage.id}`}
+                content={
+                  typeof currentPage.richContent === 'string'
+                    ? currentPage.richContent
+                    : blocksToRichHtml(currentPage.blocks || [])
+                }
+                editable={canEditActiveNote}
+                onChange={(html) => updateCurrentPage((p) => ({ ...p, richContent: html }))}
+                onNotify={(msg) => showToast(msg)}
+              />
+            )}
+          </div>
         </div>
       </div>
 

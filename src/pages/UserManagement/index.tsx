@@ -45,6 +45,7 @@ import {
   type UserAccount,
 } from '../../store/useAuthStore';
 import AdminThemeModal from '../../components/AdminThemeModal';
+import ViewStatePanel from '../../components/common/ViewStatePanel';
 
 type GovTab = 'members' | 'projects' | 'compute' | 'governance' | 'themes';
 
@@ -234,6 +235,8 @@ function getRoleMeta(role: UserAccount['role']) {
 export default function UserManagement() {
   const {
     users,
+    isLoadingUsers,
+    usersError,
     currentUser,
     theme,
     themes,
@@ -286,6 +289,7 @@ export default function UserManagement() {
 
   const [overview, setOverview] = useState<GovernanceOverview | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [memProject, setMemProject] = useState('通用公用库');
   const [memUserId, setMemUserId] = useState('');
   const [inspectedMemories, setInspectedMemories] = useState<InspectedMemory[]>([]);
@@ -316,6 +320,7 @@ export default function UserManagement() {
   const [govKeyword, setGovKeyword] = useState('');
   const [govDetail, setGovDetail] = useState<GovernanceDetailData | null>(null);
   const [govBusy, setGovBusy] = useState(false);
+  const [govError, setGovError] = useState<string | null>(null);
 
   const availableProjects: string[] = Array.from(
     new Set([
@@ -331,6 +336,7 @@ export default function UserManagement() {
   const loadOverview = useCallback(async () => {
     if (!isAdmin) return;
     setLoadingOverview(true);
+    setOverviewError(null);
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/overview`, {
         headers: getAuthHeaders(),
@@ -338,9 +344,12 @@ export default function UserManagement() {
       if (res.ok) {
         const data = await res.json();
         setOverview(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setOverviewError(err.detail || `加载系统状态失败 (HTTP ${res.status})`);
       }
     } catch {
-      // ignore
+      setOverviewError('系统状态加载失败，请检查网络连接');
     } finally {
       setLoadingOverview(false);
     }
@@ -369,6 +378,7 @@ export default function UserManagement() {
   const loadGovernanceDetail = useCallback(async (kw?: string) => {
     if (!isAdmin) return;
     setGovBusy(true);
+    setGovError(null);
     try {
       const qVal = kw !== undefined ? kw : govKeyword;
       const res = await fetch(
@@ -378,9 +388,12 @@ export default function UserManagement() {
       if (res.ok) {
         const data = await res.json();
         setGovDetail(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setGovError(err.detail || `加载治理数据失败 (HTTP ${res.status})`);
       }
     } catch {
-      // ignore
+      setGovError('治理数据加载失败，请检查网络连接');
     } finally {
       setGovBusy(false);
     }
@@ -1035,7 +1048,21 @@ export default function UserManagement() {
           </div>
 
           <div className="divide-y divide-gray-800">
-            {users.map((u) => {
+            {isLoadingUsers && users.length === 0 ? (
+              <ViewStatePanel
+                status="loading"
+                title="正在加载成员列表..."
+                message="同步系统账号与项目授权信息"
+              />
+            ) : usersError && users.length === 0 ? (
+              <ViewStatePanel
+                status="error"
+                title="成员列表加载失败"
+                message={usersError}
+                onRetry={() => void fetchUsers().catch(() => {})}
+              />
+            ) : (
+              users.map((u) => {
               const roleMeta = getRoleMeta(u.role);
               const isSelf = u.id === currentUser?.id;
               const canSwitchRole = isSuper && u.role !== 'admin' && !isSelf;
@@ -1153,7 +1180,8 @@ export default function UserManagement() {
                   </div>
                 </div>
               );
-            })}
+              })
+            )}
           </div>
         </div>
       )}
@@ -1227,6 +1255,20 @@ export default function UserManagement() {
       )}
 
       {activeTab === 'compute' && isAdmin && (
+        loadingOverview && !overview ? (
+          <ViewStatePanel
+            status="loading"
+            title="正在检测本地算力与知识库状态..."
+            message="正在连接本地 Agent 节点，请稍候"
+          />
+        ) : overviewError && !overview ? (
+          <ViewStatePanel
+            status="error"
+            title="算力与系统状态加载失败"
+            message={overviewError}
+            onRetry={() => void loadOverview()}
+          />
+        ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-[#252830] border border-gray-700/80 rounded-2xl p-4 space-y-1.5">
@@ -1364,9 +1406,24 @@ export default function UserManagement() {
             </div>
           </div>
         </div>
+        )
       )}
 
       {activeTab === 'governance' && isAdmin && (
+        govBusy && !govDetail ? (
+          <ViewStatePanel
+            status="loading"
+            title="正在加载云端治理数据..."
+            message="汇总存储文件、笔记条目与审计日志"
+          />
+        ) : govError && !govDetail ? (
+          <ViewStatePanel
+            status="error"
+            title="云端治理数据加载失败"
+            message={govError}
+            onRetry={() => void loadGovernanceDetail(govKeyword)}
+          />
+        ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-[#252830] border border-gray-700/80 rounded-2xl p-4">
@@ -1494,6 +1551,7 @@ export default function UserManagement() {
             )}
           </div>
         </div>
+        )
       )}
 
       {activeTab === 'themes' && isAdmin && (

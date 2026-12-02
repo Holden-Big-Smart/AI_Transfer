@@ -1,0 +1,4129 @@
+================================================================================
+PROJECT ROOT : D:\Desktop\我的项目\AI_Transfer
+EXPORT TIME  : 2026-12-01 16:46:41
+FILE COUNT   : 4
+================================================================================
+
+[FILE INDEX]
+01. src/components/notes/SyntaxHighlightEditor.tsx (6035 bytes)
+02. src/index.css (30661 bytes)
+03. src/pages/AICopilot/index.tsx (62688 bytes)
+04. src/pages/ScreenShare/index.tsx (57190 bytes)
+
+================================================================================
+
+### >>> FILE START [01/4]: src/components/notes/SyntaxHighlightEditor.tsx <<< ###
+``` tsx
+/* eslint-disable react-refresh/only-export-components */
+// src/components/notes/SyntaxHighlightEditor.tsx
+import { useRef } from 'react';
+
+const TOKEN_REGEX =
+  /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(#[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/|--[^\n]*)|(@[a-zA-Z_]\w*)|\b(def|class|return|import|from|as|if|elif|else|for|while|try|except|finally|with|async|await|yield|lambda|pass|break|continue|in|is|not|and|or|True|False|None|self|const|let|var|function|export|default|interface|type|SELECT|FROM|WHERE|INSERT|INTO|UPDATE|DELETE|JOIN|LEFT|RIGHT|ON|GROUP|BY|ORDER|LIMIT|CREATE|TABLE|DROP|ALTER|VALUES|SET|AND|OR|NOT|NULL)\b|\b(print|len|range|str|int|float|list|dict|set|tuple|open|super|isinstance|enumerate|zip|map|filter|Exception|Promise|Array|Object|String|Number|Boolean|console|window|document)\b|\b([a-zA-Z_]\w*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/g;
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function highlightCodeToHtml(code: string): string {
+  if (!code) return '';
+  let result = '';
+  let lastIndex = 0;
+  TOKEN_REGEX.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = TOKEN_REGEX.exec(code)) !== null) {
+    if (match.index > lastIndex) {
+      result += escapeHtml(code.slice(lastIndex, match.index));
+    }
+    const [full, strTok, commentTok, decoratorTok, kwTok, builtinTok, funcTok, numTok] = match;
+    const safe = escapeHtml(full);
+
+    if (strTok) {
+      result += `<span class="code-tok-str">${safe}</span>`;
+    } else if (commentTok) {
+      result += `<span class="code-tok-comment">${safe}</span>`;
+    } else if (decoratorTok) {
+      result += `<span class="code-tok-decorator">${safe}</span>`;
+    } else if (kwTok) {
+      result += `<span class="code-tok-kw">${safe}</span>`;
+    } else if (builtinTok) {
+      result += `<span class="code-tok-builtin">${safe}</span>`;
+    } else if (funcTok) {
+      result += `<span class="code-tok-func">${safe}</span>`;
+    } else if (numTok) {
+      result += `<span class="code-tok-num">${safe}</span>`;
+    } else {
+      result += safe;
+    }
+    lastIndex = TOKEN_REGEX.lastIndex;
+  }
+
+  if (lastIndex < code.length) {
+    result += escapeHtml(code.slice(lastIndex));
+  }
+  if (code.endsWith('\n')) {
+    result += ' ';
+  }
+  return result;
+}
+
+export interface HighlightEditorProps {
+  value: string;
+  onChange: (val: string) => void;
+  placeholder?: string;
+  minHeightClass?: string;
+  autoHeight?: boolean;
+  wordWrap?: boolean;
+  readOnly?: boolean;
+}
+
+export function SyntaxHighlightEditor({
+  value,
+  onChange,
+  placeholder = '# 在此输入或粘贴代码...',
+  minHeightClass = 'h-full',
+  autoHeight = false,
+  wordWrap = false,
+  readOnly = false
+}: HighlightEditorProps) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const preRef = useRef<HTMLPreElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
+
+  const handleScroll = () => {
+    if (!textareaRef.current) return;
+    const { scrollTop, scrollLeft } = textareaRef.current;
+    if (preRef.current) {
+      preRef.current.scrollTop = scrollTop;
+      preRef.current.scrollLeft = scrollLeft;
+    }
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = scrollTop;
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = value.substring(0, start) + '    ' + value.substring(end);
+      onChange(next);
+      setTimeout(() => {
+        el.selectionStart = el.selectionEnd = start + 4;
+      }, 0);
+    }
+  };
+
+  const lineCount = Math.max(1, value.split('\n').length);
+  const extraWrapLines = wordWrap
+    ? value.split('\n').reduce((acc, l) => acc + Math.floor(l.length / 75), 0)
+    : 0;
+  const computedHeight = autoHeight
+    ? `${Math.min(560, Math.max(130, (lineCount + extraWrapLines) * 24 + 36))}px`
+    : undefined;
+
+  return (
+    <div
+      style={computedHeight ? { height: computedHeight } : undefined}
+      className={`relative w-full ${minHeightClass} bg-[#111318] border border-gray-800 rounded-xl overflow-hidden flex focus-within:border-blue-500/60 transition-colors`}
+    >
+      {!wordWrap && (
+        <div
+          ref={gutterRef}
+          className="w-11 py-4 bg-[#151820] border-r border-gray-800/80 text-right pr-2.5 font-mono text-xs leading-6 text-gray-600 select-none overflow-hidden shrink-0"
+        >
+          {Array.from({ length: lineCount }).map((_, idx) => (
+            <div key={idx}>{idx + 1}</div>
+          ))}
+        </div>
+      )}
+
+      <div className="relative flex-1 h-full overflow-hidden">
+        <pre
+          ref={preRef}
+          aria-hidden="true"
+          className={`code-editor-pre absolute inset-0 m-0 p-4 font-mono text-xs leading-6 overflow-hidden pointer-events-none select-none ${
+            wordWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+          }`}
+          dangerouslySetInnerHTML={{
+            __html: value
+              ? highlightCodeToHtml(value)
+              : `<span class="code-editor-placeholder">${escapeHtml(placeholder)}</span>`
+          }}
+        />
+        <textarea
+          ref={textareaRef}
+          value={value}
+          readOnly={readOnly}
+          onChange={(e) => !readOnly && onChange(e.target.value)}
+          onScroll={handleScroll}
+          onKeyDown={handleKeyDown}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          className={`code-editor-textarea absolute inset-0 w-full h-full m-0 p-4 font-mono text-xs leading-6 bg-transparent text-transparent resize-none focus:outline-none select-text ${
+            wordWrap ? 'whitespace-pre-wrap break-all overflow-y-auto overflow-x-hidden' : 'whitespace-pre overflow-auto'
+          }`}
+        />
+      </div>
+    </div>
+  );
+}
+```
+### <<< FILE END: src/components/notes/SyntaxHighlightEditor.tsx >>> ###
+
+### >>> FILE START [02/4]: src/index.css <<< ###
+``` css
+/* src/index.css */
+@import "tailwindcss";
+
+@theme {
+  /* 预留扩展 */
+}
+
+/* ============================================================================
+   1. 三套全局主题变量定义（暗色默认 / 亮色 / 护眼）
+   ============================================================================ */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-base: #1e2128;
+  --bg-surface: #2a2d35;
+  --bg-surface-alt: #252830;
+  --bg-sidebar: #16181d;
+  --bg-panel: #191b22;
+  --bg-input: #1a1c23;
+  --bg-hover: #323640;
+  --bg-hover-strong: #374151;
+  --bg-code: #111318;
+  --bg-code-gutter: #151820;
+  --text-primary: #f3f4f6;
+  --text-secondary: #d1d5db;
+  --text-muted: #9ca3af;
+  --text-subtle: #6b7280;
+  --border-main: #374151;
+  --border-subtle: #1f2937;
+  --scrollbar-thumb: rgba(75, 85, 99, 0.45);
+  --scrollbar-hover: rgba(156, 163, 175, 0.75);
+  --chart-free: #374151;
+
+  /* 暗色代码语法高亮变量 */
+  --code-text: #e5e7eb;
+  --code-caret: #ffffff;
+  --code-placeholder: #4b5563;
+  --tok-str: #fcd34d;
+  --tok-comment: rgba(52, 211, 153, 0.85);
+  --tok-decorator: #facc15;
+  --tok-kw: #c084fc;
+  --tok-builtin: #22d3ee;
+  --tok-func: #60a5fa;
+  --tok-num: #fb923c;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #f3f4f6;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #ffffff;
+  --bg-sidebar: #ffffff;
+  --bg-panel: #f8fafc;
+  --bg-input: #f9fafb;
+  --bg-hover: #e5e7eb;
+  --bg-hover-strong: #d1d5db;
+  --bg-code: #f8fafc;
+  --bg-code-gutter: #eef2f6;
+  --text-primary: #111827;
+  --text-secondary: #1f2937;
+  --text-muted: #4b5563;
+  --text-subtle: #6b7280;
+  --border-main: #d1d5db;
+  --border-subtle: #e5e7eb;
+  --scrollbar-thumb: rgba(156, 163, 175, 0.55);
+  --scrollbar-hover: rgba(107, 114, 128, 0.85);
+  --chart-free: #e5e7eb;
+
+  /* 亮色代码语法高亮变量（GitHub Light 风格高对比配色） */
+  --code-text: #1f2937;
+  --code-caret: #111827;
+  --code-placeholder: #9ca3af;
+  --tok-str: #b45309;
+  --tok-comment: #15803d;
+  --tok-decorator: #a16207;
+  --tok-kw: #7c3aed;
+  --tok-builtin: #0e7490;
+  --tok-func: #1d4ed8;
+  --tok-num: #c2410c;
+}
+
+[data-theme="eyecare"] {
+  color-scheme: light;
+  --bg-base: #ede7d9;
+  --bg-surface: #f7f3e8;
+  --bg-surface-alt: #f5f0e3;
+  --bg-sidebar: #e6dfd0;
+  --bg-panel: #efe9dc;
+  --bg-input: #faf7ef;
+  --bg-hover: #dfd7c5;
+  --bg-hover-strong: #d3c9b4;
+  --bg-code: #f4efe2;
+  --bg-code-gutter: #eae3d2;
+  --text-primary: #2c2820;
+  --text-secondary: #3f3a30;
+  --text-muted: #655e50;
+  --text-subtle: #7e7666;
+  --border-main: #cfc6b2;
+  --border-subtle: #dcd4c2;
+  --scrollbar-thumb: rgba(139, 128, 108, 0.45);
+  --scrollbar-hover: rgba(105, 96, 80, 0.75);
+  --chart-free: #dcd4c2;
+
+  /* 护眼代码语法高亮变量（暖调 Solarized / 柔墨配色） */
+  --code-text: #2c2820;
+  --code-caret: #2c2820;
+  --code-placeholder: #8c8372;
+  --tok-str: #9a3412;
+  --tok-comment: #3f6212;
+  --tok-decorator: #854d0e;
+  --tok-kw: #6d28d9;
+  --tok-builtin: #0f766e;
+  --tok-func: #0369a1;
+  --tok-num: #b45309;
+}
+
+/* ============================================================================
+   2. 基础布局与自定义滚动条
+   ============================================================================ */
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-base);
+  color: var(--text-secondary);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 4px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-hover);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 代码语法高亮语义类（供 Notes 代码页与内嵌代码窗联动主题切换） */
+.code-tok-str { color: var(--tok-str); }
+.code-tok-comment { color: var(--tok-comment); font-style: italic; }
+.code-tok-decorator { color: var(--tok-decorator); }
+.code-tok-kw { color: var(--tok-kw); font-weight: 600; }
+.code-tok-builtin { color: var(--tok-builtin); }
+.code-tok-func { color: var(--tok-func); }
+.code-tok-num { color: var(--tok-num); }
+.code-editor-pre { color: var(--code-text); }
+.code-editor-placeholder { color: var(--code-placeholder); }
+.code-editor-textarea { caret-color: var(--code-caret); }
+
+/* ============================================================================
+   3. 亮色与护眼主题全局表面 / 文字 / 边框适配规则
+   ============================================================================ */
+[data-theme="light"] .bg-\[\#1e2128\],
+[data-theme="eyecare"] .bg-\[\#1e2128\],
+[data-theme="light"] .bg-\[\#1e2128\]\/60,
+[data-theme="eyecare"] .bg-\[\#1e2128\]\/60 {
+  background-color: var(--bg-base);
+}
+
+[data-theme="light"] .bg-\[\#2a2d35\],
+[data-theme="eyecare"] .bg-\[\#2a2d35\],
+[data-theme="light"] .bg-\[\#1b1e26\],
+[data-theme="eyecare"] .bg-\[\#1b1e26\] {
+  background-color: var(--bg-surface);
+}
+
+[data-theme="light"] .bg-\[\#252830\],
+[data-theme="eyecare"] .bg-\[\#252830\],
+[data-theme="light"] .bg-\[\#21242c\],
+[data-theme="eyecare"] .bg-\[\#21242c\],
+[data-theme="light"] .bg-\[\#1f232c\],
+[data-theme="eyecare"] .bg-\[\#1f232c\] {
+  background-color: var(--bg-surface-alt);
+}
+
+[data-theme="light"] .bg-\[\#16181d\],
+[data-theme="eyecare"] .bg-\[\#16181d\],
+[data-theme="light"] .bg-\[\#16181d\]\/95,
+[data-theme="eyecare"] .bg-\[\#16181d\]\/95 {
+  background-color: var(--bg-sidebar);
+}
+
+[data-theme="light"] .bg-\[\#191b22\],
+[data-theme="eyecare"] .bg-\[\#191b22\],
+[data-theme="light"] .bg-\[\#191c23\],
+[data-theme="eyecare"] .bg-\[\#191c23\],
+[data-theme="light"] .bg-\[\#1d2027\],
+[data-theme="eyecare"] .bg-\[\#1d2027\],
+[data-theme="light"] .bg-\[\#1c2029\],
+[data-theme="eyecare"] .bg-\[\#1c2029\],
+[data-theme="light"] .bg-\[\#1b1f2a\],
+[data-theme="eyecare"] .bg-\[\#1b1f2a\],
+[data-theme="light"] .bg-\[\#22252e\],
+[data-theme="eyecare"] .bg-\[\#22252e\] {
+  background-color: var(--bg-panel);
+}
+
+[data-theme="light"] .bg-\[\#1a1c23\],
+[data-theme="eyecare"] .bg-\[\#1a1c23\],
+[data-theme="light"] .bg-\[\#14161b\],
+[data-theme="eyecare"] .bg-\[\#14161b\],
+[data-theme="light"] .bg-\[\#14171f\],
+[data-theme="eyecare"] .bg-\[\#14171f\],
+[data-theme="light"] .bg-\[\#13151b\],
+[data-theme="eyecare"] .bg-\[\#13151b\],
+[data-theme="light"] .bg-\[\#121418\],
+[data-theme="eyecare"] .bg-\[\#121418\],
+[data-theme="light"] .bg-\[\#0e1015\],
+[data-theme="eyecare"] .bg-\[\#0e1015\] {
+  background-color: var(--bg-input);
+}
+
+[data-theme="light"] .bg-\[\#111318\],
+[data-theme="eyecare"] .bg-\[\#111318\] {
+  background-color: var(--bg-code);
+}
+
+[data-theme="light"] .bg-\[\#151820\],
+[data-theme="eyecare"] .bg-\[\#151820\] {
+  background-color: var(--bg-code-gutter);
+}
+
+[data-theme="light"] .bg-\[\#323640\],
+[data-theme="eyecare"] .bg-\[\#323640\],
+[data-theme="light"] .bg-\[\#262a34\],
+[data-theme="eyecare"] .bg-\[\#262a34\],
+[data-theme="light"] .bg-\[\#222631\],
+[data-theme="eyecare"] .bg-\[\#222631\],
+[data-theme="light"] .bg-gray-800,
+[data-theme="eyecare"] .bg-gray-800 {
+  background-color: var(--bg-hover);
+}
+
+[data-theme="light"] .bg-\[\#374151\],
+[data-theme="eyecare"] .bg-\[\#374151\],
+[data-theme="light"] .bg-gray-700,
+[data-theme="eyecare"] .bg-gray-700 {
+  background-color: var(--bg-hover-strong);
+}
+
+/* 交互悬停背景 */
+[data-theme="light"] .hover\:bg-\[\#323640\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#323640\]:hover,
+[data-theme="light"] .hover\:bg-\[\#252830\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#252830\]:hover,
+[data-theme="light"] .hover\:bg-\[\#2b2f3a\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#2b2f3a\]:hover,
+[data-theme="light"] .hover\:bg-\[\#2b303c\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#2b303c\]:hover,
+[data-theme="light"] .hover\:bg-\[\#3d424e\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#3d424e\]:hover,
+[data-theme="light"] .hover\:bg-\[\#4b5563\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#4b5563\]:hover,
+[data-theme="light"] .hover\:bg-gray-800:hover,
+[data-theme="eyecare"] .hover\:bg-gray-800:hover,
+[data-theme="light"] .hover\:bg-gray-800\/60:hover,
+[data-theme="eyecare"] .hover\:bg-gray-800\/60:hover,
+[data-theme="light"] .hover\:bg-gray-700:hover,
+[data-theme="eyecare"] .hover\:bg-gray-700:hover {
+  background-color: var(--bg-hover);
+}
+
+/* 文字颜色映射（保留按钮上的 text-white 不受影响） */
+[data-theme="light"] .text-gray-100,
+[data-theme="eyecare"] .text-gray-100,
+[data-theme="light"] .text-gray-200,
+[data-theme="eyecare"] .text-gray-200 {
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .text-gray-300,
+[data-theme="eyecare"] .text-gray-300 {
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .text-gray-400,
+[data-theme="eyecare"] .text-gray-400 {
+  color: var(--text-muted);
+}
+
+[data-theme="light"] .text-gray-500,
+[data-theme="eyecare"] .text-gray-500,
+[data-theme="light"] .text-gray-600,
+[data-theme="eyecare"] .text-gray-600 {
+  color: var(--text-subtle);
+}
+
+[data-theme="light"] .hover\:text-white:hover,
+[data-theme="eyecare"] .hover\:text-white:hover,
+[data-theme="light"] .hover\:text-gray-200:hover,
+[data-theme="eyecare"] .hover\:text-gray-200:hover {
+  color: var(--text-primary);
+}
+
+/* 边框颜色映射 */
+[data-theme="light"] .border-gray-600,
+[data-theme="eyecare"] .border-gray-600,
+[data-theme="light"] .border-gray-700,
+[data-theme="eyecare"] .border-gray-700,
+[data-theme="light"] .border-gray-700\/60,
+[data-theme="eyecare"] .border-gray-700\/60,
+[data-theme="light"] .border-gray-700\/80,
+[data-theme="eyecare"] .border-gray-700\/80,
+[data-theme="light"] .border-gray-500,
+[data-theme="eyecare"] .border-gray-500 {
+  border-color: var(--border-main);
+}
+
+[data-theme="light"] .border-gray-800,
+[data-theme="eyecare"] .border-gray-800,
+[data-theme="light"] .border-gray-800\/80,
+[data-theme="eyecare"] .border-gray-800\/80,
+[data-theme="light"] .border-gray-800\/90,
+[data-theme="eyecare"] .border-gray-800\/90 {
+  border-color: var(--border-subtle);
+}
+
+/* 浅色 / 护眼模式下强调色与状态角标清晰度增强 */
+[data-theme="light"] .text-blue-400,
+[data-theme="light"] .text-blue-300,
+[data-theme="eyecare"] .text-blue-400,
+[data-theme="eyecare"] .text-blue-300 {
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .text-indigo-400,
+[data-theme="light"] .text-indigo-300,
+[data-theme="eyecare"] .text-indigo-400,
+[data-theme="eyecare"] .text-indigo-300 {
+  color: #4338ca;
+}
+
+[data-theme="light"] .text-green-400,
+[data-theme="light"] .text-green-300,
+[data-theme="light"] .text-emerald-400,
+[data-theme="light"] .text-emerald-300,
+[data-theme="eyecare"] .text-green-400,
+[data-theme="eyecare"] .text-green-300,
+[data-theme="eyecare"] .text-emerald-400,
+[data-theme="eyecare"] .text-emerald-300 {
+  color: #15803d;
+}
+
+[data-theme="light"] .text-yellow-400,
+[data-theme="light"] .text-yellow-300,
+[data-theme="eyecare"] .text-yellow-400,
+[data-theme="eyecare"] .text-yellow-300 {
+  color: #b45309;
+}
+
+[data-theme="light"] .text-red-400,
+[data-theme="eyecare"] .text-red-400 {
+  color: #dc2626;
+}
+
+/* 状态徽章与高亮底色柔化 */
+[data-theme="light"] .bg-green-950\/60,
+[data-theme="light"] .bg-green-950\/70,
+[data-theme="light"] .bg-green-950\/40,
+[data-theme="light"] .bg-green-950\/30,
+[data-theme="eyecare"] .bg-green-950\/60,
+[data-theme="eyecare"] .bg-green-950\/70,
+[data-theme="eyecare"] .bg-green-950\/40,
+[data-theme="eyecare"] .bg-green-950\/30 {
+  background-color: rgba(22, 163, 74, 0.14);
+}
+
+[data-theme="light"] .bg-blue-950\/60,
+[data-theme="light"] .bg-blue-950\/30,
+[data-theme="eyecare"] .bg-blue-950\/60,
+[data-theme="eyecare"] .bg-blue-950\/30 {
+  background-color: rgba(37, 99, 235, 0.12);
+}
+
+[data-theme="light"] .bg-yellow-950\/40,
+[data-theme="eyecare"] .bg-yellow-950\/40 {
+  background-color: rgba(217, 119, 6, 0.14);
+}
+
+[data-theme="light"] .bg-red-950\/40,
+[data-theme="light"] .bg-red-950\/30,
+[data-theme="eyecare"] .bg-red-950\/40,
+[data-theme="eyecare"] .bg-red-950\/30 {
+  background-color: rgba(220, 38, 38, 0.12);
+}
+
+/* ============================================================================
+   4. TipTap 富文本编辑器与 4 级重要度多级待办样式（适配暗色 / 亮色 / 护眼）
+   ============================================================================ */
+.tiptap-editor {
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.tiptap-editor p {
+  margin: 0.35rem 0;
+}
+
+.tiptap-editor h1 {
+  font-size: 1.55rem;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1rem 0 0.5rem;
+  color: var(--text-primary);
+}
+
+.tiptap-editor h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 0.85rem 0 0.45rem;
+  color: var(--text-primary);
+}
+
+.tiptap-editor h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.7rem 0 0.35rem;
+  color: var(--text-primary);
+}
+
+.tiptap-editor ul:not([data-type="taskList"]) {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin: 0.4rem 0;
+}
+
+.tiptap-editor ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin: 0.4rem 0;
+}
+
+.tiptap-editor blockquote {
+  border-left: 3px solid #3b82f6;
+  padding: 0.35rem 0.9rem;
+  margin: 0.65rem 0;
+  background-color: var(--bg-panel);
+  border-radius: 0 0.5rem 0.5rem 0;
+  color: var(--text-muted);
+}
+
+.tiptap-editor hr {
+  border: none;
+  border-top: 1px solid var(--border-main);
+  margin: 1rem 0;
+}
+
+.tiptap-editor code {
+  background-color: var(--bg-code-gutter);
+  color: var(--tok-kw);
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82em;
+}
+
+.tiptap-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--code-placeholder);
+  pointer-events: none;
+  height: 0;
+}
+
+/* 富文本表格样式 */
+.tiptap-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+  table-layout: fixed;
+  overflow: hidden;
+  border-radius: 0.5rem;
+}
+
+.tiptap-editor th,
+.tiptap-editor td {
+  border: 1px solid var(--border-main);
+  padding: 0.45rem 0.65rem;
+  vertical-align: top;
+  min-width: 60px;
+}
+
+.tiptap-editor th {
+  background-color: var(--bg-panel);
+  font-weight: 600;
+  text-align: left;
+}
+
+.tiptap-editor .selectedCell {
+  background-color: rgba(59, 130, 246, 0.16);
+}
+
+/* 多级待办列表布局 */
+.tiptap-editor ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+  margin: 0.35rem 0;
+}
+
+/* 嵌套子待办：将引导线精准回拉至父待办勾选方框正下方，单级净缩进收紧为 22px */
+.tiptap-editor ul[data-type="taskList"] ul[data-type="taskList"] {
+  margin-left: -58px;
+  padding-left: 14px;
+  margin-top: 0.2rem;
+  margin-bottom: 0.15rem;
+  border-left: 1px dashed var(--border-main);
+}
+
+.tiptap-editor li[data-type="taskItem"] .task-item-content > p,
+.tiptap-editor li[data-type="taskItem"] .task-item-content > [data-node-view-content-react] > p {
+  margin: 0.1rem 0;
+}
+
+/* 核心隔离规则：勾选父待办时仅划掉当前行本身文本，绝不误划嵌套子待办 */
+.tiptap-editor li[data-type="taskItem"][data-checked="true"] > .task-item-row > .task-item-body > .task-item-content > p,
+.tiptap-editor li[data-type="taskItem"][data-checked="true"] > .task-item-row > .task-item-body > .task-item-content > [data-node-view-content-react] > p {
+  text-decoration: line-through;
+  opacity: 0.52;
+}
+
+/* 待办勾选方框 */
+.todo-checkbox {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid #6b7280;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+  color: #ffffff;
+  transition: all 0.15s ease;
+}
+
+.todo-check-high { border-color: #ef4444; }
+.todo-check-medium { border-color: #f59e0b; }
+.todo-check-normal { border-color: #3b82f6; }
+.todo-check-low { border-color: #9ca3af; }
+
+.todo-checkbox.is-checked.todo-check-high { background-color: #ef4444; border-color: #ef4444; }
+.todo-checkbox.is-checked.todo-check-medium { background-color: #f59e0b; border-color: #f59e0b; }
+.todo-checkbox.is-checked.todo-check-normal { background-color: #3b82f6; border-color: #3b82f6; }
+.todo-checkbox.is-checked.todo-check-low { background-color: #6b7280; border-color: #6b7280; }
+
+/* 4 级重要度徽章（暗色模式） */
+.todo-prio-badge {
+  width: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 0;
+  border-radius: 9999px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+}
+
+.todo-prio-high {
+  background-color: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.todo-prio-medium {
+  background-color: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.todo-prio-normal {
+  background-color: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+.todo-prio-low {
+  background-color: rgba(156, 163, 175, 0.16);
+  color: #9ca3af;
+  border-color: rgba(156, 163, 175, 0.35);
+}
+
+/* 4 级重要度徽章（亮色 & 护眼模式高对比度适配） */
+[data-theme="light"] .todo-prio-high,
+[data-theme="eyecare"] .todo-prio-high {
+  background-color: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+[data-theme="light"] .todo-prio-medium,
+[data-theme="eyecare"] .todo-prio-medium {
+  background-color: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.38);
+}
+
+[data-theme="light"] .todo-prio-normal,
+[data-theme="eyecare"] .todo-prio-normal {
+  background-color: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+[data-theme="light"] .todo-prio-low,
+[data-theme="eyecare"] .todo-prio-low {
+  background-color: rgba(107, 114, 128, 0.14);
+  color: #4b5563;
+  border-color: rgba(107, 114, 128, 0.35);
+}
+
+/* 富文本工具栏三主题原生变量绑定 */
+.rich-editor-toolbar {
+  background-color: var(--bg-panel);
+  border-color: var(--border-subtle);
+}
+
+/* 兜底补充带透明度后缀的暗色类名在亮色 / 护眼模式下的适配 */
+[data-theme="light"] .bg-\[\#1c2029\]\/95,
+[data-theme="eyecare"] .bg-\[\#1c2029\]\/95 {
+  background-color: var(--bg-panel);
+}
+
+[data-theme="light"] .bg-gray-700\/80,
+[data-theme="eyecare"] .bg-gray-700\/80 {
+  background-color: var(--border-main);
+}
+
+[data-theme="light"] .bg-green-950\/50,
+[data-theme="eyecare"] .bg-green-950\/50 {
+  background-color: rgba(22, 163, 74, 0.14);
+}
+
+/* ============================================================================
+   5. 补充 AICopilot / UserManagement / 弹窗在亮色与护眼模式下的表面与徽章适配
+   ============================================================================ */
+[data-theme="light"] .bg-\[\#242832\],
+[data-theme="eyecare"] .bg-\[\#242832\],
+[data-theme="light"] .bg-\[\#232731\],
+[data-theme="eyecare"] .bg-\[\#232731\],
+[data-theme="light"] .bg-\[\#1c1f26\],
+[data-theme="eyecare"] .bg-\[\#1c1f26\],
+[data-theme="light"] .bg-\[\#1a1d24\],
+[data-theme="eyecare"] .bg-\[\#1a1d24\] {
+  background-color: var(--bg-input);
+}
+
+[data-theme="light"] .hover\:bg-\[\#2c313d\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#2c313d\]:hover,
+[data-theme="light"] .hover\:bg-\[\#232731\]:hover,
+[data-theme="eyecare"] .hover\:bg-\[\#232731\]:hover {
+  background-color: var(--bg-hover);
+}
+
+[data-theme="light"] .bg-blue-950\/40,
+[data-theme="eyecare"] .bg-blue-950\/40 {
+  background-color: rgba(37, 99, 235, 0.12);
+}
+
+[data-theme="light"] .bg-emerald-950\/90,
+[data-theme="eyecare"] .bg-emerald-950\/90 {
+  background-color: #ecfdf5;
+  color: #065f46;
+}
+
+[data-theme="light"] .bg-rose-950\/90,
+[data-theme="light"] .bg-rose-950\/70,
+[data-theme="eyecare"] .bg-rose-950\/90,
+[data-theme="eyecare"] .bg-rose-950\/70 {
+  background-color: #fef2f2;
+  color: #991b1b;
+}
+
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-200,
+[data-theme="eyecare"] .text-rose-300,
+[data-theme="eyecare"] .text-rose-200 {
+  color: #b91c1c;
+}
+
+/* ============================================================================
+   6. 补充 AICopilot 侧栏、底栏、回答气泡及表单控件的三主题适配
+   ============================================================================ */
+[data-theme="light"] .bg-\[\#191c22\],
+[data-theme="eyecare"] .bg-\[\#191c22\] {
+  background-color: var(--bg-panel);
+}
+
+[data-theme="light"] .bg-\[\#252932\],
+[data-theme="eyecare"] .bg-\[\#252932\] {
+  background-color: var(--bg-surface);
+}
+
+[data-theme="light"] .bg-\[\#262b36\],
+[data-theme="eyecare"] .bg-\[\#262b36\] {
+  background-color: var(--bg-hover);
+}
+
+/* 亮色 / 护眼模式下表单控件与标题文字自适应（不影响 bg-blue-600 等实心彩色按钮上的 text-white） */
+[data-theme="light"] select.text-white,
+[data-theme="eyecare"] select.text-white,
+[data-theme="light"] input.text-white,
+[data-theme="eyecare"] input.text-white,
+[data-theme="light"] textarea.text-white,
+[data-theme="eyecare"] textarea.text-white,
+[data-theme="light"] span.text-white,
+[data-theme="eyecare"] span.text-white,
+[data-theme="light"] h1.text-white,
+[data-theme="eyecare"] h1.text-white,
+[data-theme="light"] h2.text-white,
+[data-theme="eyecare"] h2.text-white,
+[data-theme="light"] h3.text-white,
+[data-theme="eyecare"] h3.text-white,
+[data-theme="light"] div.text-white,
+[data-theme="eyecare"] div.text-white {
+  color: var(--text-primary);
+}
+
+/* 亮色 / 护眼模式下用户消息气泡（bg-blue-600/25）文字可读性 */
+[data-theme="light"] .text-blue-50,
+[data-theme="eyecare"] .text-blue-50 {
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .text-blue-200,
+[data-theme="eyecare"] .text-blue-200 {
+  color: #1d4ed8;
+}
+
+/* ============================================================================
+   7. 侧边栏底部“界面外观主题”弹层菜单的三主题适配
+   ============================================================================ */
+[data-theme="light"] .theme-popover-menu,
+[data-theme="eyecare"] .theme-popover-menu,
+[data-theme="light"] [data-theme-popover="true"],
+[data-theme="eyecare"] [data-theme-popover="true"] {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-main) !important;
+  color: var(--text-primary) !important;
+}
+
+[data-theme="light"] .theme-popover-menu button:hover,
+[data-theme="eyecare"] .theme-popover-menu button:hover,
+[data-theme="light"] [data-theme-popover="true"] button:hover,
+[data-theme="eyecare"] [data-theme-popover="true"] button:hover {
+  background-color: var(--bg-hover) !important;
+}
+
+/* 若 Sidebar.tsx 中主题菜单容器未带自定义类名，兜底适配侧边栏内弹出的浮层卡片 */
+[data-theme="light"] aside .fixed.z-50,
+[data-theme="eyecare"] aside .fixed.z-50,
+[data-theme="light"] aside .absolute.z-50,
+[data-theme="eyecare"] aside .absolute.z-50 {
+  background-color: var(--bg-surface);
+  border-color: var(--border-main);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .bg-\[\#222630\],
+[data-theme="eyecare"] .bg-\[\#222630\] {
+  background-color: var(--bg-surface);
+}
+
+[data-theme="light"] .bg-gray-800\/70,
+[data-theme="eyecare"] .bg-gray-800\/70 {
+  background-color: var(--bg-hover);
+  border: 1px solid var(--border-main);
+}
+
+[data-theme="light"] .hover\:bg-gray-700\/80:hover,
+[data-theme="eyecare"] .hover\:bg-gray-700\/80:hover {
+  background-color: var(--bg-hover-strong);
+}
+
+[data-theme="light"] .bg-\[\#1f2229\],
+[data-theme="eyecare"] .bg-\[\#1f2229\] {
+  background-color: var(--bg-panel);
+}
+
+/* ============================================================================
+   8. 暗色与自定义主题通用 CSS 变量绑定（解决 --bg-base 亮度 <= 180 时退回默认黑灰）
+   ============================================================================ */
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1e2128\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1e2128\]\/60 {
+  background-color: var(--bg-base);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#2a2d35\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1b1e26\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#252932\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#222630\] {
+  background-color: var(--bg-surface);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#252830\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#21242c\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1f232c\] {
+  background-color: var(--bg-surface-alt);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#16181d\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#16181d\]\/95 {
+  background-color: var(--bg-sidebar);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#191b22\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#191c23\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#191c22\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1d2027\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1c2029\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1c2029\]\/95,
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1b1f2a\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#22252e\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1f2229\] {
+  background-color: var(--bg-panel);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1a1c23\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1a1d24\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#1c1f26\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#232731\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#242832\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#14161b\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#14171f\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#13151b\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#121418\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#0e1015\] {
+  background-color: var(--bg-input);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#111318\] {
+  background-color: var(--bg-code);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#151820\] {
+  background-color: var(--bg-code-gutter);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#323640\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#262a34\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#262b36\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#222631\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-gray-800,
+:is([data-theme="dark"], [data-theme="custom"]) .bg-gray-800\/70 {
+  background-color: var(--bg-hover);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .bg-\[\#374151\],
+:is([data-theme="dark"], [data-theme="custom"]) .bg-gray-700 {
+  background-color: var(--bg-hover-strong);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#323640\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#252830\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#2b2f3a\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#2b303c\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#2c313d\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#232731\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#3d424e\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-\[\#4b5563\]:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-gray-800:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-gray-800\/60:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-gray-700:hover {
+  background-color: var(--bg-hover);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:bg-gray-700\/80:hover {
+  background-color: var(--bg-hover-strong);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-100,
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-200,
+:is([data-theme="dark"], [data-theme="custom"]) select.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) input.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) textarea.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) span.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) h1.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) h2.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) h3.text-white,
+:is([data-theme="dark"], [data-theme="custom"]) div.text-white {
+  color: var(--text-primary);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-300 {
+  color: var(--text-secondary);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-400 {
+  color: var(--text-muted);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-500,
+:is([data-theme="dark"], [data-theme="custom"]) .text-gray-600 {
+  color: var(--text-subtle);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:text-white:hover,
+:is([data-theme="dark"], [data-theme="custom"]) .hover\:text-gray-200:hover {
+  color: var(--text-primary);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-600,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-700,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-700\/60,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-700\/80,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-500 {
+  border-color: var(--border-main);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-800,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-800\/80,
+:is([data-theme="dark"], [data-theme="custom"]) .border-gray-800\/90 {
+  border-color: var(--border-subtle);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .theme-popover-menu,
+:is([data-theme="dark"], [data-theme="custom"]) [data-theme-popover="true"],
+:is([data-theme="dark"], [data-theme="custom"]) aside .fixed.z-50,
+:is([data-theme="dark"], [data-theme="custom"]) aside .absolute.z-50 {
+  background-color: var(--bg-surface);
+  border-color: var(--border-main);
+  color: var(--text-primary);
+}
+
+:is([data-theme="dark"], [data-theme="custom"]) .theme-popover-menu button:hover,
+:is([data-theme="dark"], [data-theme="custom"]) [data-theme-popover="true"] button:hover {
+  background-color: var(--bg-hover);
+}
+```
+### <<< FILE END: src/index.css >>> ###
+
+### >>> FILE START [03/4]: src/pages/AICopilot/index.tsx <<< ###
+``` tsx
+﻿// src/pages/AICopilot/index.tsx
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Bot,
+  Send,
+  Plus,
+  Trash2,
+  RefreshCw,
+  FileText,
+  Download,
+  BookmarkPlus,
+  Paperclip,
+  Wifi,
+  WifiOff,
+  FolderOpen,
+  MessageSquare,
+  CheckCircle2,
+  AlertTriangle,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  FolderPlus,
+  X
+} from 'lucide-react';
+import { useAuthStore } from '../../store/useAuthStore';
+import { API_BASE_URL } from '../../utils/api';
+
+interface AiSession {
+  id: string;
+  user_id: string;
+  project_name: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AiMessage {
+  id: string;
+  session_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  meta?: {
+    attachments?: string[];
+    generatedDocx?: string;
+    outputFolder?: string;
+    error?: string;
+    deepThinking?: boolean;
+  };
+  created_at?: string;
+}
+
+interface KbFileEntry {
+  name: string;
+  relPath: string;
+  size: number;
+  updatedAt?: string;
+}
+
+interface MemoryItem {
+  filename: string;
+  title: string;
+  preview: string;
+  content: string;
+  size: number;
+  updatedAt?: string;
+}
+
+interface AttachedFilePayload {
+  name: string;
+  content_base64: string;
+  size: number;
+}
+
+function getTokenHeaders(): Record<string, string> {
+  const token = localStorage.getItem('access_token');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function splitThinkingContent(raw: string): { thinking: string; answer: string; isThinkingOpenDefault: boolean } {
+  const text = raw || '';
+  const closedMatch = text.match(/<think>([\s\S]*?)<\/think>/i);
+  if (closedMatch) {
+    const thinking = (closedMatch[1] || '').trim();
+    const answer = text.replace(/<think>[\s\S]*?<\/think>/i, '').trim();
+    return { thinking, answer, isThinkingOpenDefault: false };
+  }
+  const openMatch = text.match(/<think>([\s\S]*)$/i);
+  if (openMatch) {
+    return {
+      thinking: (openMatch[1] || '').trim(),
+      answer: '',
+      isThinkingOpenDefault: true
+    };
+  }
+  return { thinking: '', answer: text, isThinkingOpenDefault: false };
+}
+
+function stripThinkingForSave(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/i, '')
+    .trim();
+}
+
+function AssistantBubble({
+  content,
+  isStreaming,
+  meta,
+  onDownload
+}: {
+  content: string;
+  isStreaming: boolean;
+  meta?: AiMessage['meta'];
+  onDownload: (relPath: string, fileName: string) => void;
+}) {
+  const { thinking, answer, isThinkingOpenDefault } = splitThinkingContent(content);
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const expanded = manualExpanded !== null ? manualExpanded : isThinkingOpenDefault;
+
+  return (
+    <div className="max-w-[82%] rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap shadow-sm bg-[#252932] border border-gray-700/80 text-gray-200 space-y-2.5">
+      {thinking && (
+        <div className="rounded-xl bg-[#1b1e26] border border-indigo-500/30 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setManualExpanded(!expanded)}
+            className="w-full px-3 py-2 flex items-center justify-between text-[11px] text-indigo-300 hover:bg-indigo-500/10 transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Sparkles size={12} className="text-indigo-400" />
+              <span>{isStreaming && !answer ? '深度思考中...' : '深度思考过程'}</span>
+            </span>
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
+          {expanded && (
+            <div className="px-3 py-2 text-[11px] text-gray-400 border-t border-gray-800/80 whitespace-pre-wrap leading-relaxed">
+              {thinking}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div>
+        {answer ||
+          (isStreaming && !thinking
+            ? '正在本地推理生成中...'
+            : !thinking
+            ? content
+            : '')}
+      </div>
+
+      {meta?.generatedDocx && (
+        <div className="pt-2 border-t border-gray-700 flex items-center justify-between gap-3 text-[11px] text-emerald-300">
+          <span>已生成 Word：{meta.generatedDocx}</span>
+          {meta.outputFolder && (
+            <button
+              type="button"
+              onClick={() => onDownload(meta.outputFolder!, meta.generatedDocx!)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200"
+            >
+              <Download size={12} />
+              <span>下载</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function AICopilot() {
+  const { currentUser, setAllowedProjects } = useAuthStore();
+
+  const allowedProjects: string[] = (() => {
+    const list = currentUser?.allowedProjects;
+    if (Array.isArray(list) && list.length > 0) return list;
+    return ['通用公用库'];
+  })();
+
+  const [selectedProject, setSelectedProject] = useState<string>(allowedProjects[0]);
+  const [isOnline, setIsOnline] = useState<boolean>(false);
+  const [statusMessage, setStatusMessage] = useState<string>('正在检测本地算力状态...');
+  const [modelInfo, setModelInfo] = useState<string>('qwen2.5:7b + bge-m3');
+
+  const [sessions, setSessions] = useState<AiSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [messages, setMessages] = useState<AiMessage[]>([]);
+
+  const [kbFiles, setKbFiles] = useState<KbFileEntry[]>([]);
+  const [outputFiles, setOutputFiles] = useState<KbFileEntry[]>([]);
+  const [lastSync, setLastSync] = useState<string>('尚未同步');
+  const [chunkCount, setChunkCount] = useState<number>(0);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+
+  const [rightTab, setRightTab] = useState<'kb' | 'memory'>('kb');
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [isLoadingMemories, setIsLoadingMemories] = useState<boolean>(false);
+  const [memModalOpen, setMemModalOpen] = useState<boolean>(false);
+  const [memDraftTitle, setMemDraftTitle] = useState<string>('');
+  const [memDraftContent, setMemDraftContent] = useState<string>('');
+  const [isSavingMemory, setIsSavingMemory] = useState<boolean>(false);
+  const [activePreviewMem, setActivePreviewMem] = useState<MemoryItem | null>(null);
+
+  // 新建与删除项目弹窗状态
+  const [isCreateProjOpen, setIsCreateProjOpen] = useState<boolean>(false);
+  const [newProjectName, setNewProjectName] = useState<string>('');
+  const [isCreatingProj, setIsCreatingProj] = useState<boolean>(false);
+  const [isDeleteProjOpen, setIsDeleteProjOpen] = useState<boolean>(false);
+  const [isDeletingProj, setIsDeletingProj] = useState<boolean>(false);
+
+  const [inputText, setInputText] = useState<string>('');
+  const [attachments, setAttachments] = useState<AttachedFilePayload[]>([]);
+  const [deepThinking, setDeepThinking] = useState<boolean>(false);
+  const [generateDocx, setGenerateDocx] = useState<boolean>(false);
+  const [docxTitle, setDocxTitle] = useState<string>('');
+  const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const showToast = useCallback((type: 'ok' | 'err', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    if (!allowedProjects.includes(selectedProject)) {
+      const fallbackProj = allowedProjects[0];
+      queueMicrotask(() => setSelectedProject(fallbackProj));
+    }
+  }, [allowedProjects, selectedProject]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isStreaming]);
+
+  const checkComputeStatus = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/status?project=${encodeURIComponent(selectedProject)}`,
+        { headers: getTokenHeaders() }
+      );
+      if (!res.ok) {
+        setIsOnline(false);
+        setStatusMessage('本地算力离线');
+        return;
+      }
+      const data = await res.json();
+      const online = Boolean(data.online);
+      setIsOnline(online);
+      setStatusMessage(online ? '本地算力在线' : '本地算力离线');
+      if (data.chat_model || data.embed_model) {
+        setModelInfo(`${data.chat_model || 'qwen2.5:7b'} · ${data.embed_model || 'bge-m3'}`);
+      }
+    } catch {
+      setIsOnline(false);
+      setStatusMessage('本地算力离线');
+    }
+  }, [selectedProject]);
+
+  const loadKbTree = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/kb/tree?project=${encodeURIComponent(selectedProject)}`,
+        { headers: getTokenHeaders() }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      setKbFiles(Array.isArray(data.kbFiles) ? data.kbFiles : []);
+      setOutputFiles(Array.isArray(data.outputFiles) ? data.outputFiles : []);
+      setLastSync(data.lastSync || '尚未同步');
+      setChunkCount(Number(data.chunkCount || 0));
+    } catch {
+      // 离线时不中断界面
+    }
+  }, [selectedProject]);
+
+  const loadMemories = useCallback(async () => {
+    setIsLoadingMemories(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/memories?project=${encodeURIComponent(selectedProject)}`,
+        { headers: getTokenHeaders() }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '加载我的记忆失败');
+        return;
+      }
+      const rawList = Array.isArray(data.memories)
+        ? data.memories
+        : Array.isArray(data.items)
+        ? data.items
+        : [];
+      const list: MemoryItem[] = rawList.map((m: Record<string, unknown>) => ({
+        filename: String(m.filename || m.file_name || m.name || ''),
+        title: String(m.title || m.filename || m.file_name || m.name || '未命名记忆'),
+        preview: String(m.preview || m.content || '').slice(0, 160),
+        content: String(m.content || ''),
+        size: Number(m.size || 0),
+        updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : typeof m.updated_at === 'string' ? m.updated_at : undefined
+      }));
+      setMemories(list);
+    } catch {
+      showToast('err', '加载我的记忆网络异常');
+    } finally {
+      setIsLoadingMemories(false);
+    }
+  }, [selectedProject, showToast]);
+
+  const loadMessages = useCallback(async (sessionId: string) => {
+    if (!sessionId) {
+      setMessages([]);
+      return;
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/sessions/${encodeURIComponent(sessionId)}/messages`,
+        { headers: getTokenHeaders() }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleCreateSession = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast('err', err.detail || '创建会话失败');
+        return;
+      }
+      const data = await res.json();
+      if (data.session) {
+        setSessions((prev) => [data.session, ...prev]);
+        setActiveSessionId(data.session.id);
+        setMessages([]);
+      }
+    } catch {
+      showToast('err', '创建会话网络异常');
+    }
+  }, [selectedProject, showToast]);
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/sessions?project=${encodeURIComponent(selectedProject)}`,
+        { headers: getTokenHeaders() }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: AiSession[] = Array.isArray(data.sessions) ? data.sessions : [];
+      setSessions(list);
+      if (list.length > 0) {
+        const currentExists = list.some((s) => s.id === activeSessionId);
+        const targetId = currentExists ? activeSessionId : list[0].id;
+        setActiveSessionId(targetId);
+        await loadMessages(targetId);
+      } else {
+        setActiveSessionId('');
+        setMessages([]);
+      }
+    } catch {
+      // ignore
+    }
+  }, [selectedProject, activeSessionId, loadMessages]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      void checkComputeStatus();
+      void loadSessions();
+      void loadKbTree();
+      void loadMemories();
+    });
+    const timer = window.setInterval(() => {
+      void checkComputeStatus();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [selectedProject, checkComputeStatus, loadSessions, loadKbTree, loadMemories]);
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newProjectName.trim();
+    if (!clean) return;
+    if (!isOnline) {
+      showToast('err', '本地算力离线，无法在本地创建项目目录');
+      return;
+    }
+    setIsCreatingProj(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/projects/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '创建项目失败');
+        return;
+      }
+      if (Array.isArray(data.allowed_projects)) {
+        setAllowedProjects(data.allowed_projects);
+      } else if (!allowedProjects.includes(clean)) {
+        setAllowedProjects([...allowedProjects, clean]);
+      }
+      setSelectedProject(clean);
+      setNewProjectName('');
+      setIsCreateProjOpen(false);
+      showToast('ok', `已创建项目「${clean}」`);
+    } catch {
+      showToast('err', '创建项目网络异常');
+    } finally {
+      setIsCreatingProj(false);
+    }
+  };
+
+  const handleConfirmDeleteProject = async () => {
+    if (selectedProject === '通用公用库') return;
+    if (!isOnline) {
+      showToast('err', '本地算力离线，无法将项目移入回收站');
+      return;
+    }
+    setIsDeletingProj(true);
+    const targetName = selectedProject;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/projects/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: targetName })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '删除项目失败');
+        return;
+      }
+      const nextAllowed = Array.isArray(data.allowed_projects) && data.allowed_projects.length > 0
+        ? data.allowed_projects
+        : allowedProjects.filter((p) => p !== targetName).length > 0
+        ? allowedProjects.filter((p) => p !== targetName)
+        : ['通用公用库'];
+      setAllowedProjects(nextAllowed);
+      const fallbackProj = nextAllowed[0] || '通用公用库';
+      setSelectedProject(fallbackProj);
+      setIsDeleteProjOpen(false);
+      showToast('ok', `已将项目「${targetName}」移入本地回收站`);
+    } catch {
+      showToast('err', '删除项目网络异常');
+    } finally {
+      setIsDeletingProj(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+        headers: getTokenHeaders()
+      });
+      if (res.ok) {
+        showToast('ok', '会话已删除');
+        await loadSessions();
+      }
+    } catch {
+      showToast('err', '删除会话失败');
+    }
+  };
+
+  const handleDeleteMessagePair = async (messageId: string) => {
+    if (!activeSessionId) return;
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/ai/sessions/${encodeURIComponent(activeSessionId)}/messages/delete-pair`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+          body: JSON.stringify({ message_id: messageId })
+        }
+      );
+      if (res.ok) {
+        await loadMessages(activeSessionId);
+        showToast('ok', '已成对移除该轮问答上下文');
+      }
+    } catch {
+      showToast('err', '移除上下文失败');
+    }
+  };
+
+  const handleSyncKb = async () => {
+    setIsSyncing(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/kb/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '本地算力离线，无法同步知识库');
+        setIsOnline(false);
+        setStatusMessage('本地算力离线');
+        return;
+      }
+      setIsOnline(true);
+      setStatusMessage('本地算力在线');
+      setLastSync(data.lastSync || '刚刚');
+      setChunkCount(Number(data.chunkCount || 0));
+      await loadKbTree();
+      showToast('ok', `知识库同步完成（共 ${data.chunkCount || 0} 个向量切片）`);
+    } catch {
+      showToast('err', '本地算力离线');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleSoftDeleteKbFile = async (relPath: string, fileName: string) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/kb/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject, rel_path: relPath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '删除失败');
+        return;
+      }
+      await loadKbTree();
+      showToast('ok', `已将「${fileName}」移至本地防丢回收站`);
+    } catch {
+      showToast('err', '本地算力离线，删除操作失败');
+    }
+  };
+
+  const handleDownloadFile = async (relPath: string, fileName: string) => {
+    try {
+      const url = `${API_BASE_URL}/api/ai/kb/download?project=${encodeURIComponent(
+        selectedProject
+      )}&rel_path=${encodeURIComponent(relPath)}`;
+      const res = await fetch(url, { headers: getTokenHeaders() });
+      if (!res.ok) {
+        showToast('err', '下载失败或本地算力离线');
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objUrl);
+    } catch {
+      showToast('err', '下载文件异常');
+    }
+  };
+
+  const handleSaveToNote = async (rawContent: string, titleHint?: string) => {
+    const cleanContent = stripThinkingForSave(rawContent) || rawContent;
+    const cleanTitle = (titleHint || `${selectedProject} - AI 整理总结`).slice(0, 60);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/save-to-note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ title: cleanTitle, content: cleanContent })
+      });
+      if (!res.ok) {
+        showToast('err', '转存笔记失败');
+        return;
+      }
+      showToast('ok', `已转存至在线笔记：「${cleanTitle}」`);
+    } catch {
+      showToast('err', '转存笔记网络异常');
+    }
+  };
+
+  const openSaveMemoryModal = (rawContent: string = '', titleHint?: string) => {
+    setMemDraftTitle((titleHint || `${selectedProject} - 记忆`).slice(0, 60));
+    setMemDraftContent(stripThinkingForSave(rawContent));
+    setActivePreviewMem(null);
+    setMemModalOpen(true);
+  };
+
+  const handleConfirmSaveMemory = async () => {
+    const title = memDraftTitle.trim() || `${selectedProject} - 记忆`;
+    const content = stripThinkingForSave(memDraftContent);
+    if (!content) {
+      showToast('err', '记忆内容不能为空');
+      return;
+    }
+    setIsSavingMemory(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/memories/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject, title, content })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '保存记忆失败');
+        return;
+      }
+      setMemModalOpen(false);
+      setMemDraftTitle('');
+      setMemDraftContent('');
+      await loadMemories();
+      showToast('ok', `已记入记忆：「${title}」`);
+    } catch {
+      showToast('err', '保存记忆网络异常');
+    } finally {
+      setIsSavingMemory(false);
+    }
+  };
+
+  const handleDeleteMemory = async (mem: MemoryItem) => {
+    if (!mem.filename) {
+      showToast('err', '记忆文件标识缺失，无法归档');
+      return;
+    }
+    if (!window.confirm(`确认归档删除记忆「${mem.title}」？`)) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/memories/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject, filename: mem.filename })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast('err', data.detail || '归档删除记忆失败');
+        return;
+      }
+      if (activePreviewMem?.filename === mem.filename) {
+        setActivePreviewMem(null);
+      }
+      await loadMemories();
+      showToast('ok', `已归档删除记忆「${mem.title}」`);
+    } catch {
+      showToast('err', '归档删除记忆网络异常');
+    }
+  };
+
+  const handlePickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const added: AttachedFilePayload[] = [];
+    for (const f of files.slice(0, 5)) {
+      if (f.size > 12 * 1024 * 1024) {
+        showToast('err', `文件 ${f.name} 超过 12MB 限制`);
+        continue;
+      }
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+      }
+      added.push({
+        name: f.name,
+        content_base64: btoa(binary),
+        size: f.size
+      });
+    }
+    setAttachments((prev) => [...prev, ...added].slice(0, 5));
+    e.target.value = '';
+  };
+
+  const handleSend = async () => {
+    const trimmed = inputText.trim();
+    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+
+    if (!isOnline) {
+      showToast('err', '本地算力离线，请先启动本地算力服务');
+      return;
+    }
+
+    let currentSid = activeSessionId;
+    if (!currentSid) {
+      const createRes = await fetch(`${API_BASE_URL}/api/ai/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({ project_name: selectedProject })
+      });
+      if (!createRes.ok) {
+        showToast('err', '无法创建会话');
+        return;
+      }
+      const created = await createRes.json();
+      currentSid = created.session?.id || '';
+      setActiveSessionId(currentSid);
+      if (created.session) {
+        setSessions((prev) => [created.session, ...prev]);
+      }
+    }
+
+    const tempUserId = `tmp_u_${Date.now()}`;
+    const tempAsstId = `tmp_a_${Date.now()}`;
+    const attNames = attachments.map((a) => a.name);
+    const displayUserText = trimmed || `[上传附件: ${attNames.join(', ')}]`;
+    const activeThinking = deepThinking;
+
+    setInputText('');
+    const sendingAttachments = [...attachments];
+    setAttachments([]);
+    setIsStreaming(true);
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: tempUserId,
+        session_id: currentSid,
+        role: 'user',
+        content: displayUserText,
+        meta: attNames.length > 0 ? { attachments: attNames } : undefined
+      },
+      {
+        id: tempAsstId,
+        session_id: currentSid,
+        role: 'assistant',
+        content: '',
+        meta: { deepThinking: activeThinking }
+      }
+    ]);
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ai/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getTokenHeaders() },
+        body: JSON.stringify({
+          session_id: currentSid,
+          project_name: selectedProject,
+          content: trimmed,
+          attachments: sendingAttachments.map((a) => ({
+            name: a.name,
+            content_base64: a.content_base64
+          })),
+          generate_docx: generateDocx,
+          docx_title: docxTitle.trim() || undefined,
+          deep_thinking: activeThinking
+        })
+      });
+
+      if (!res.ok || !res.body) {
+        throw new Error('本地算力离线');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+
+        for (const part of parts) {
+          const line = part
+            .split('\n')
+            .find((l) => l.startsWith('data: '));
+          if (!line) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            if (evt.type === 'delta') {
+              const delta = String(evt.content || '');
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === tempAsstId ? { ...m, content: m.content + delta } : m
+                )
+              );
+            } else if (evt.type === 'error') {
+              if (evt.offline) {
+                setIsOnline(false);
+                setStatusMessage('本地算力离线');
+              }
+              showToast('err', evt.message || '本地算力离线');
+            } else if (evt.type === 'done' && evt.generatedDocx) {
+              showToast('ok', `已生成 Word 文档：${evt.generatedDocx}`);
+              await loadKbTree();
+            }
+          } catch {
+            // ignore malformed chunk
+          }
+        }
+      }
+
+      await loadSessions();
+      await loadMessages(currentSid);
+    } catch {
+      setIsOnline(false);
+      setStatusMessage('本地算力离线');
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === tempAsstId ? { ...m, content: '[本地算力离线]' } : m
+        )
+      );
+      showToast('err', '本地算力离线');
+    } finally {
+      setIsStreaming(false);
+      setGenerateDocx(false);
+      setDocxTitle('');
+    }
+  };
+
+  return (
+    <div className="flex h-full w-full bg-[#1e2128] text-gray-200 overflow-hidden relative">
+      {toast && (
+        <div
+          className={`fixed top-4 right-5 z-50 flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium shadow-xl border ${
+            toast.type === 'ok'
+              ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/90 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          {toast.type === 'ok' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+          <span>{toast.text}</span>
+        </div>
+      )}
+
+      {/* 左侧栏：项目沙盒切换 + 新建/删除项目 + 会话列表 */}
+      <aside className="w-64 bg-[#191c22] border-r border-gray-800 flex flex-col shrink-0">
+        <div className="p-3.5 border-b border-gray-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 font-bold text-sm text-white">
+              <Bot size={18} className="text-blue-400" />
+              <span>DCM-助手</span>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border ${
+                isOnline
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+              }`}
+            >
+              {isOnline ? <Wifi size={11} /> : <WifiOff size={11} />}
+              <span>{isOnline ? '在线' : '离线'}</span>
+            </span>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[11px] text-gray-400">当前项目知识库沙盒</label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateProjOpen(true)}
+                  className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30"
+                  title="新建知识库项目"
+                >
+                  <FolderPlus size={11} />
+                  <span>新建</span>
+                </button>
+                {selectedProject !== '通用公用库' && (
+                  <button
+                    type="button"
+                    onClick={() => setIsDeleteProjOpen(true)}
+                    className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-rose-600/15 hover:bg-rose-600/25 text-rose-300 border border-rose-500/30"
+                    title="删除当前项目（移入本地回收站）"
+                  >
+                    <Trash2 size={11} />
+                    <span>删项目</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <select
+              value={selectedProject}
+              onChange={(e) => setSelectedProject(e.target.value)}
+              className="w-full bg-[#242832] border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+            >
+              {allowedProjects.map((proj) => (
+                <option key={proj} value={proj}>
+                  {proj}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCreateSession}
+            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+          >
+            <Plus size={14} />
+            <span>新建对话会话</span>
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {sessions.length === 0 ? (
+            <div className="text-center text-xs text-gray-500 py-8">暂无历史会话</div>
+          ) : (
+            sessions.map((s) => {
+              const active = s.id === activeSessionId;
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => {
+                    setActiveSessionId(s.id);
+                    loadMessages(s.id);
+                  }}
+                  className={`group flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer text-xs transition-colors ${
+                    active
+                      ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
+                      : 'text-gray-300 hover:bg-gray-800/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MessageSquare size={13} className="shrink-0 opacity-75" />
+                    <span className="truncate">{s.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteSession(s.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 text-gray-500 hover:text-rose-400 p-1"
+                    title="删除会话"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* 中央主区 */}
+      <section className="flex-1 flex flex-col min-w-0 h-full">
+        {!isOnline && (
+          <div className="bg-rose-950/70 border-b border-rose-500/40 px-4 py-2.5 flex items-center justify-between text-xs text-rose-200">
+            <div className="flex items-center gap-2">
+              <WifiOff size={15} className="text-rose-400 shrink-0" />
+              <span>
+                <strong>本地算力离线</strong>：未检测到本地工作站 Agent 与 Ollama 隧道连接，问答与知识库同步暂不可用。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={checkComputeStatus}
+              className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-100 shrink-0"
+            >
+              重新探活
+            </button>
+          </div>
+        )}
+
+        <header className="h-12 px-4 border-b border-gray-800 flex items-center justify-between bg-[#1e2128] shrink-0">
+          <div className="flex items-center gap-2 text-xs text-gray-300">
+            <span className="font-semibold text-white">{selectedProject}</span>
+            <span className="text-gray-500">|</span>
+            <span className="text-gray-400">{statusMessage}</span>
+            <span className="hidden sm:inline text-gray-500">({modelInfo})</span>
+          </div>
+          <div className="text-[11px] text-gray-400">
+            向量切片：{chunkCount} · 上次同步：{lastSync}
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center text-gray-400 max-w-md mx-auto">
+              <Bot size={36} className="text-blue-400 mb-3 opacity-80" />
+              <p className="text-sm font-medium text-gray-200 mb-1">
+                DCM-助手已挂载项目【{selectedProject}】
+              </p>
+              <p className="text-xs text-gray-500 leading-relaxed">
+                可新建或删除项目（删除项目自动移入本地回收站），开启“深度思考”进行多步拆解分析，结合本地知识库与附件进行问答，支持生成 Word 报告、成对删除记忆裁剪与一键转存笔记。
+              </p>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                >
+                  {isUser ? (
+                    <div className="max-w-[82%] rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap shadow-sm bg-blue-600/25 border border-blue-500/35 text-blue-50">
+                      {msg.content}
+                      {msg.meta?.attachments && msg.meta.attachments.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-white/10 text-[11px] text-blue-200">
+                          附件：{msg.meta.attachments.join('、')}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <AssistantBubble
+                      content={msg.content}
+                      isStreaming={isStreaming && msg.id.startsWith('tmp_a_')}
+                      meta={msg.meta}
+                      onDownload={handleDownloadFile}
+                    />
+                  )}
+
+                  {!msg.id.startsWith('tmp_') && (
+                    <div className="flex items-center gap-2 mt-1 px-1 text-[11px] text-gray-500">
+                      {!isUser && msg.content && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveToNote(msg.content)}
+                            className="inline-flex items-center gap-1 hover:text-blue-400 transition-colors"
+                            title="转存为在线笔记"
+                          >
+                            <BookmarkPlus size={12} />
+                            <span>转存笔记</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openSaveMemoryModal(msg.content)}
+                            className="inline-flex items-center gap-1 hover:text-indigo-400 transition-colors"
+                            title="记入我的记忆"
+                          >
+                            <FileText size={12} />
+                            <span>记入记忆</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMessagePair(msg.id)}
+                        className="inline-flex items-center gap-1 hover:text-rose-400 transition-colors"
+                        title="成对删除该轮问答并裁剪记忆"
+                      >
+                        <Trash2 size={12} />
+                        <span>成对删除</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* 底部输入区 */}
+        <div className="p-3.5 border-t border-gray-800 bg-[#191c22] space-y-2.5 shrink-0">
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((att, idx) => (
+                <span
+                  key={`${att.name}_${idx}`}
+                  className="inline-flex items-center gap-1.5 bg-[#262b36] border border-gray-700 rounded-lg px-2.5 py-1 text-[11px] text-gray-200"
+                >
+                  <FileText size={12} className="text-blue-400" />
+                  <span>{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-gray-400 hover:text-rose-400"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeepThinking((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors ${
+                  deepThinking
+                    ? 'bg-indigo-600/25 border-indigo-400/50 text-indigo-200 font-medium'
+                    : 'bg-[#242832] border-gray-700/80 text-gray-300 hover:bg-[#2c313d]'
+                }`}
+                title="切换深度思考模式"
+              >
+                <Sparkles size={12} className={deepThinking ? 'text-indigo-300' : 'text-gray-400'} />
+                <span>深度思考：{deepThinking ? '已开启' : '已关闭'}</span>
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                onChange={handlePickFiles}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#242832] hover:bg-[#2c313d] text-gray-200 border border-gray-700/80"
+              >
+                <Paperclip size={12} />
+                <span>上传附件解析</span>
+              </button>
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={generateDocx}
+                  onChange={(e) => setGenerateDocx(e.target.checked)}
+                  className="rounded border-gray-600 bg-gray-800 text-blue-500"
+                />
+                <span>自动生成 Word 报告至输出文件夹</span>
+              </label>
+
+              {generateDocx && (
+                <input
+                  type="text"
+                  value={docxTitle}
+                  onChange={(e) => setDocxTitle(e.target.value)}
+                  placeholder="报告标题（可选）"
+                  className="bg-[#242832] border border-gray-700 rounded-lg px-2 py-0.5 text-xs text-white w-40 focus:outline-none focus:border-blue-500"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-end gap-2">
+            <textarea
+              rows={2}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder={
+                isOnline
+                  ? `向【${selectedProject}】知识库提问或总结需求（Enter 发送，Shift+Enter 换行）...`
+                  : '本地算力离线，暂无法发送提问'
+              }
+              className="flex-1 bg-[#242832] border border-gray-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-gray-500 resize-none focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="button"
+              disabled={isStreaming || !isOnline}
+              onClick={handleSend}
+              className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-400 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <Send size={14} />
+              <span>{isStreaming ? '生成中' : '发送'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 右侧栏 */}
+      <aside className="hidden lg:flex w-72 bg-[#191c22] border-l border-gray-800 flex-col shrink-0">
+        <div className="p-3.5 border-b border-gray-800 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+            {rightTab === 'kb' ? (
+              <FolderOpen size={15} className="text-amber-400" />
+            ) : (
+              <Sparkles size={15} className="text-indigo-400" />
+            )}
+            <span>{rightTab === 'kb' ? '项目知识库与输出' : '我的记忆'}</span>
+          </div>
+          {rightTab === 'kb' ? (
+            <button
+              type="button"
+              disabled={isSyncing || !isOnline}
+              onClick={handleSyncKb}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-blue-300 border border-blue-500/30 text-[11px]"
+            >
+              <RefreshCw size={12} className={isSyncing ? 'animate-spin' : ''} />
+              <span>{isSyncing ? '同步中' : '同步目录'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openSaveMemoryModal()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-[11px]"
+            >
+              <Plus size={12} />
+              <span>新建记忆</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex gap-1 px-3 py-2 border-b border-gray-800">
+          <button
+            type="button"
+            onClick={() => setRightTab('kb')}
+            className={`flex-1 py-1.5 rounded-lg text-[11px] transition-colors ${
+              rightTab === 'kb'
+                ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30 font-medium'
+                : 'text-gray-400 hover:text-gray-200 hover:bg-[#232731]'
+            }`}
+          >
+            知识库/输出
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRightTab('memory');
+              loadMemories();
+            }}
+            className={`flex-1 py-1.5 rounded-lg text-[11px] transition-colors ${
+              rightTab === 'memory'
+                ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30 font-medium'
+                : 'text-gray-400 hover:text-gray-200 hover:bg-[#232731]'
+            }`}
+          >
+            我的记忆（{memories.length}）
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
+          {rightTab === 'kb' ? (
+            <>
+              <div>
+                <div className="text-[11px] font-medium text-gray-400 mb-2">
+                  知识库文件（{kbFiles.length}）
+                </div>
+                {kbFiles.length === 0 ? (
+                  <div className="text-[11px] text-gray-500 py-2">暂无知识库文件</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {kbFiles.map((f) => (
+                      <div
+                        key={f.relPath}
+                        className="flex items-center justify-between gap-2 bg-[#232731] rounded-lg px-2.5 py-1.5 border border-gray-800"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-gray-200 text-[11px]" title={f.relPath}>
+                            {f.name}
+                          </div>
+                          <div className="text-[10px] text-gray-500">{formatBytes(f.size)}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSoftDeleteKbFile(f.relPath, f.name)}
+                          className="text-gray-500 hover:text-rose-400 p-1 shrink-0"
+                          title="移入本地防丢回收站"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-[11px] font-medium text-gray-400 mb-2">
+                  输出文件夹（{outputFiles.length}）
+                </div>
+                {outputFiles.length === 0 ? (
+                  <div className="text-[11px] text-gray-500 py-2">暂无生成的报告文件</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {outputFiles.map((f) => (
+                      <div
+                        key={f.relPath}
+                        className="flex items-center justify-between gap-2 bg-[#232731] rounded-lg px-2.5 py-1.5 border border-gray-800"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-emerald-300 text-[11px]" title={f.relPath}>
+                            {f.name}
+                          </div>
+                          <div className="text-[10px] text-gray-500">{formatBytes(f.size)}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadFile(f.relPath, f.name)}
+                          className="text-emerald-400 hover:text-emerald-300 p-1 shrink-0"
+                          title="下载文件"
+                        >
+                          <Download size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div>
+              <div className="text-[11px] font-medium text-gray-400 mb-2 flex items-center justify-between">
+                <span>记忆文件（{memories.length}）</span>
+                <button
+                  type="button"
+                  onClick={loadMemories}
+                  disabled={isLoadingMemories}
+                  className="inline-flex items-center gap-1 text-[10px] text-gray-400 hover:text-indigo-300 disabled:opacity-40"
+                  title="刷新记忆列表"
+                >
+                  <RefreshCw size={11} className={isLoadingMemories ? 'animate-spin' : ''} />
+                  <span>刷新</span>
+                </button>
+              </div>
+              {isLoadingMemories ? (
+                <div className="text-[11px] text-gray-500 py-2">正在加载记忆...</div>
+              ) : memories.length === 0 ? (
+                <div className="text-[11px] text-gray-500 py-2">暂无记忆，可点击右上角新建或记入 AI 回复</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {memories.map((mem) => (
+                    <div
+                      key={mem.filename || mem.title}
+                      onClick={() => setActivePreviewMem(mem)}
+                      className="bg-[#232731] rounded-lg px-2.5 py-1.5 border border-gray-800 cursor-pointer hover:border-indigo-500/40 transition-colors"
+                      title="点击查看记忆全文"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-gray-200 text-[11px]" title={mem.filename || mem.title}>
+                            {mem.title}
+                          </div>
+                          <div className="truncate text-[10px] text-gray-500">
+                            {mem.preview || '暂无预览内容'}
+                          </div>
+                          <div className="text-[10px] text-gray-600">
+                            {formatBytes(mem.size)}
+                            {mem.updatedAt ? ` · ${mem.updatedAt}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteMemory(mem);
+                          }}
+                          className="text-gray-500 hover:text-rose-400 p-1 shrink-0"
+                          title="归档删除记忆"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* 新建项目弹窗 */}
+      {isCreateProjOpen && (
+        <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4">
+          <form
+            onSubmit={handleCreateProject}
+            className="bg-[#252830] border border-gray-700 rounded-2xl w-full max-w-sm p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">新建项目知识库</h3>
+              <button type="button" onClick={() => setIsCreateProjOpen(false)} className="text-gray-400 hover:text-white">
+                <X size={16} />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">项目名称</label>
+              <input
+                type="text"
+                required
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                placeholder="例如：RPA模块分析"
+                className="w-full bg-[#1a1d24] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCreateProjOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-gray-800"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={isCreatingProj}
+                className="px-4 py-1.5 rounded-lg text-xs bg-blue-600 hover:bg-blue-500 text-white font-medium"
+              >
+                {isCreatingProj ? '创建中...' : '确认创建'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 删除项目确认弹窗（移入本地回收站） */}
+      {isDeleteProjOpen && (
+        <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4">
+          <div className="bg-[#252830] border border-gray-700 rounded-2xl w-full max-w-sm p-5 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2 text-rose-400 text-sm font-bold">
+              <Trash2 size={16} />
+              <span>确认删除项目「{selectedProject}」？</span>
+            </div>
+            <p className="text-xs text-gray-300 leading-relaxed">
+              该项目目录及其中文件、输出报告将被完整移入本地回收站（<span className="font-mono text-gray-400">_RecycleBin\Projects</span>），并清理对应向量索引。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsDeleteProjOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-gray-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingProj}
+                onClick={handleConfirmDeleteProject}
+                className="px-4 py-1.5 rounded-lg text-xs bg-rose-600 hover:bg-rose-500 text-white font-medium"
+              >
+                {isDeletingProj ? '移入回收站中...' : '确认移入回收站'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 新建/编辑记忆弹窗 */}
+      {memModalOpen && (
+        <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleConfirmSaveMemory();
+            }}
+            className="bg-[#252830] border border-gray-700 rounded-2xl w-full max-w-lg p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Sparkles size={15} className="text-indigo-400" />
+                <span>记入我的记忆</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setMemModalOpen(false);
+                  setMemDraftTitle('');
+                  setMemDraftContent('');
+                }}
+                className="text-gray-400 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">记忆标题</label>
+              <input
+                type="text"
+                value={memDraftTitle}
+                onChange={(e) => setMemDraftTitle(e.target.value)}
+                placeholder={`${selectedProject} - 记忆`}
+                className="w-full bg-[#1a1d24] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">记忆内容</label>
+              <textarea
+                rows={10}
+                value={memDraftContent}
+                onChange={(e) => setMemDraftContent(e.target.value)}
+                placeholder="输入需要长期保留的要点、结论或 AI 回复内容..."
+                className="w-full bg-[#1a1d24] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 resize-none focus:outline-none focus:border-indigo-500"
+              />
+              <p className="mt-1 text-[10px] text-gray-500">
+                保存前会自动剥离未闭合的 &lt;think&gt; 思考草稿。
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMemModalOpen(false);
+                  setMemDraftTitle('');
+                  setMemDraftContent('');
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-gray-800"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingMemory}
+                className="px-4 py-1.5 rounded-lg text-xs bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium"
+              >
+                {isSavingMemory ? '保存中...' : '确认记入'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 记忆全文预览弹窗 */}
+      {activePreviewMem && (
+        <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4">
+          <div className="bg-[#252830] border border-gray-700 rounded-2xl w-full max-w-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white truncate" title={activePreviewMem.title}>
+                  {activePreviewMem.title}
+                </h3>
+                <p className="mt-1 text-[10px] text-gray-500 truncate" title={activePreviewMem.filename}>
+                  {activePreviewMem.filename} · {formatBytes(activePreviewMem.size)}
+                  {activePreviewMem.updatedAt ? ` · ${activePreviewMem.updatedAt}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivePreviewMem(null)}
+                className="text-gray-400 hover:text-white shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="max-h-[55vh] overflow-y-auto bg-[#1a1d24] border border-gray-800 rounded-xl px-3.5 py-3 text-xs text-gray-300 leading-relaxed whitespace-pre-wrap">
+              {activePreviewMem.content || '暂无记忆内容'}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => handleDeleteMemory(activePreviewMem)}
+                className="px-3 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30"
+              >
+                归档删除
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePreviewMem(null)}
+                className="px-4 py-1.5 rounded-lg text-xs bg-gray-700 hover:bg-gray-600 text-white font-medium"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+### <<< FILE END: src/pages/AICopilot/index.tsx >>> ###
+
+### >>> FILE START [04/4]: src/pages/ScreenShare/index.tsx <<< ###
+``` tsx
+// src/pages/ScreenShare/index.tsx
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  MonitorPlay,
+  Radio,
+  Square,
+  Copy,
+  Check,
+  RefreshCw,
+  Users,
+  Lock,
+  Globe,
+  Pause,
+  Play,
+  ArrowLeftRight,
+  UserX,
+  Maximize2,
+  Minimize2,
+  Camera,
+  Volume2,
+  VolumeX,
+  ZoomIn,
+  ZoomOut,
+  Wifi,
+  Smartphone,
+  LogOut,
+  AlertCircle
+} from 'lucide-react';
+import { api } from '../../utils/api';
+import { useAuthStore } from '../../store/useAuthStore';
+
+type QualityPresetKey = 'doc' | 'balanced' | 'smooth';
+
+interface QualityPreset {
+  key: QualityPresetKey;
+  label: string;
+  desc: string;
+  width: number;
+  height: number;
+  fps: number;
+  maxBitrate: number;
+  contentHint: 'detail' | 'motion';
+}
+
+const QUALITY_PRESETS: QualityPreset[] = [
+  {
+    key: 'doc',
+    label: '文档/代码清晰 (推荐)',
+    desc: '1080p · 10fps · 低带宽文字极清',
+    width: 1920,
+    height: 1080,
+    fps: 10,
+    maxBitrate: 900_000,
+    contentHint: 'detail'
+  },
+  {
+    key: 'balanced',
+    label: '均衡演示',
+    desc: '720p · 20fps · 流畅与清晰兼顾',
+    width: 1280,
+    height: 720,
+    fps: 20,
+    maxBitrate: 1_400_000,
+    contentHint: 'detail'
+  },
+  {
+    key: 'smooth',
+    label: '高流畅演示',
+    desc: '1080p · 30fps · 适合视频与动画',
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    maxBitrate: 2_800_000,
+    contentHint: 'motion'
+  }
+];
+
+interface ShareableUser {
+  id: string;
+  username: string;
+  name: string;
+  role: string;
+}
+
+interface ActiveRoomSummary {
+  roomId: string;
+  hostName: string;
+  hostUsername: string;
+  allowMode: 'code' | 'users';
+  qualityLabel: string;
+  createdAt: string;
+  isSelfDevice: boolean;
+  viewerCount: number;
+}
+
+interface ViewerEntry {
+  clientId: string;
+  userId: string;
+  name: string;
+  username: string;
+  role: string;
+  joinedAt: string;
+  connState: string;
+}
+
+interface HostPeerSlot {
+  pc: RTCPeerConnection;
+  pendingIce: RTCIceCandidateInit[];
+  viewer: ViewerEntry;
+}
+
+export default function ScreenShare() {
+  const { currentUser } = useAuthStore();
+  const isGuest = currentUser?.role === 'guest';
+  const canCaptureScreen =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+
+  // 当前工作模式：idle (大厅) | host (正在共享) | viewer (正在观看)
+  const [mode, setMode] = useState<'idle' | 'host' | 'viewer'>('idle');
+  const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // 大厅状态：可邀请用户列表、可一键加入的活跃房间、6位房间码输入框
+  const [shareableUsers, setShareableUsers] = useState<ShareableUser[]>([]);
+  const [activeRooms, setActiveRooms] = useState<ActiveRoomSummary[]>([]);
+  const [isLoadingRooms, setIsLoadingRooms] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
+
+  // 发起共享配置
+  const [qualityKey, setQualityKey] = useState<QualityPresetKey>('doc');
+  const [shareAudio, setShareAudio] = useState(false);
+  const [allowMode, setAllowMode] = useState<'code' | 'users'>(isGuest ? 'code' : 'code');
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+
+  // 共享方（Host）运行态
+  const [hostRoomId, setHostRoomId] = useState('');
+  const [hostPaused, setHostPaused] = useState(false);
+  const [viewers, setViewers] = useState<ViewerEntry[]>([]);
+  const [copiedRoomCode, setCopiedRoomCode] = useState(false);
+
+  // 观看方（Viewer）运行态
+  const [viewerRoomId, setViewerRoomId] = useState('');
+  const [viewerHostInfo, setViewerHostInfo] = useState<{
+    name: string;
+    username: string;
+    qualityLabel: string;
+  } | null>(null);
+  const [viewerConnState, setViewerConnState] = useState<string>('正在连接...');
+  const [remotePaused, setRemotePaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const [zoomMode, setZoomMode] = useState<'fit' | 'actual'>('fit');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [liveStats, setLiveStats] = useState<{
+    width: number;
+    height: number;
+    fps: number;
+    transport: string;
+  }>({ width: 0, height: 0, fps: 0, transport: '检测中' });
+
+  // 底层 Ref 管理（媒体流、WebSocket、PeerConnections、ICE 队列）
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const viewerStageRef = useRef<HTMLDivElement>(null);
+
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const statsTimerRef = useRef<number | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>([]);
+
+  const hostPeersRef = useRef<Map<string, HostPeerSlot>>(new Map());
+  const viewerPcRef = useRef<RTCPeerConnection | null>(null);
+  const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const hostRoomIdRef = useRef<string>('');
+  const hostPausedRef = useRef<boolean>(false);
+
+  const showToast = useCallback((msg: string, ms = 2500) => {
+    setStatusToast(msg);
+    window.setTimeout(() => setStatusToast(null), ms);
+  }, []);
+
+  // 拉取可共享用户列表与活跃房间列表
+  const fetchRooms = useCallback(async (silent = false) => {
+    if (isGuest) {
+      setActiveRooms([]);
+      return;
+    }
+    if (!silent) setIsLoadingRooms(true);
+    try {
+      const list = await api.screen.listRooms();
+      setActiveRooms(list || []);
+    } catch {
+      // ignore
+    } finally {
+      if (!silent) setIsLoadingRooms(false);
+    }
+  }, [isGuest]);
+
+  useEffect(() => {
+    if (!isGuest) {
+      api.files.getShareableUsers().then(setShareableUsers).catch(() => {});
+      void Promise.resolve().then(() => {
+        void fetchRooms();
+      });
+    }
+  }, [isGuest, fetchRooms]);
+
+  // 大厅模式下每 4 秒自动刷新待加入会话（方便同账号设备或被邀请者即时看到）
+  useEffect(() => {
+    if (mode !== 'idle' || isGuest) return;
+    const timer = window.setInterval(() => fetchRooms(true), 4000);
+    return () => window.clearInterval(timer);
+  }, [mode, isGuest, fetchRooms]);
+
+  // 监听浏览器全屏状态变化
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // 统一清理所有 WebRTC / WebSocket / 媒体流资源
+  const cleanupSession = useCallback((notifyServerClose = false) => {
+    if (pingTimerRef.current) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (statsTimerRef.current) {
+      window.clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
+
+    if (wsRef.current) {
+      try {
+        if (notifyServerClose && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'stop_share' }));
+        }
+        wsRef.current.close();
+      } catch {
+        // ignore
+      }
+      wsRef.current = null;
+    }
+
+    hostPeersRef.current.forEach((slot) => {
+      try {
+        slot.pc.close();
+      } catch {
+        // ignore
+      }
+    });
+    hostPeersRef.current.clear();
+
+    if (viewerPcRef.current) {
+      try {
+        viewerPcRef.current.close();
+      } catch {
+        // ignore
+      }
+      viewerPcRef.current = null;
+    }
+    viewerPendingIceRef.current = [];
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+
+    if (notifyServerClose && hostRoomIdRef.current) {
+      api.screen.closeRoom(hostRoomIdRef.current).catch(() => {});
+    }
+    hostRoomIdRef.current = '';
+    hostPausedRef.current = false;
+
+    setHostRoomId('');
+    setHostPaused(false);
+    setViewers([]);
+    setViewerRoomId('');
+    setViewerHostInfo(null);
+    setRemotePaused(false);
+    setLiveStats({ width: 0, height: 0, fps: 0, transport: '检测中' });
+    setMode('idle');
+  }, []);
+
+  // 页面卸载时彻底释放屏幕采集与连接
+  useEffect(() => {
+    return () => {
+      cleanupSession(true);
+    };
+  }, [cleanupSession]);
+
+  // 共享方挂载本地预览视频
+  useEffect(() => {
+    if (mode === 'host' && localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+      localVideoRef.current.play().catch(() => {});
+    }
+  }, [mode]);
+
+  const syncViewersState = () => {
+    const arr = Array.from(hostPeersRef.current.values()).map((s) => s.viewer);
+    setViewers(arr);
+  };
+
+  // 为共享方单个观看者建立点对点连接并发送 Offer
+  const createHostPeerForViewer = async (viewer: ViewerEntry) => {
+    const stream = localStreamRef.current;
+    const ws = wsRef.current;
+    if (!stream || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const existing = hostPeersRef.current.get(viewer.clientId);
+    if (existing) {
+      try {
+        existing.pc.close();
+      } catch {
+        // ignore
+      }
+      hostPeersRef.current.delete(viewer.clientId);
+    }
+
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
+
+    const slot: HostPeerSlot = {
+      pc,
+      pendingIce: [],
+      viewer: { ...viewer, connState: '建立连接中' }
+    };
+    hostPeersRef.current.set(viewer.clientId, slot);
+    syncViewersState();
+
+    stream.getTracks().forEach((track) => {
+      if (track.kind === 'video' && 'contentHint' in track) {
+        try {
+          (track as MediaStreamTrack & { contentHint: string }).contentHint = preset.contentHint;
+        } catch {
+          // ignore
+        }
+      }
+      const sender = pc.addTrack(track, stream);
+      if (track.kind === 'video') {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        params.encodings[0].maxBitrate = preset.maxBitrate;
+        params.encodings[0].maxFramerate = preset.fps;
+        sender.setParameters(params).catch(() => {});
+      }
+    });
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'ice',
+            targetClientId: viewer.clientId,
+            candidate: event.candidate.toJSON()
+          })
+        );
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      const target = hostPeersRef.current.get(viewer.clientId);
+      if (!target) return;
+      const st = pc.connectionState;
+      const map: Record<string, string> = {
+        new: '初始化',
+        connecting: '建立连接中',
+        connected: '已连接',
+        disconnected: '连接波动',
+        failed: '连接失败',
+        closed: '已断开'
+      };
+      target.viewer = { ...target.viewer, connState: map[st] || st };
+      syncViewersState();
+    };
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(
+        JSON.stringify({
+          type: 'offer',
+          targetClientId: viewer.clientId,
+          sdp: offer
+        })
+      );
+      if (hostPausedRef.current) {
+        ws.send(JSON.stringify({ type: 'host_paused', paused: true }));
+      }
+    } catch (err) {
+      console.error('创建 Offer 失败:', err);
+    }
+  };
+
+  // ============================================================================
+  // 1. 发起屏幕共享（Host 模式）
+  // ============================================================================
+  const handleStartHosting = async () => {
+    if (!canCaptureScreen) {
+      setErrorMsg('当前设备浏览器不支持发起桌面屏幕采集，请使用电脑端浏览器发起共享。');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsBusy(true);
+    const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
+
+    try {
+      // 第一步：请求系统屏幕/窗口采集权限
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: preset.width },
+          height: { ideal: preset.height },
+          frameRate: { ideal: preset.fps, max: preset.fps + 2 }
+        },
+        audio: shareAudio
+      });
+
+      localStreamRef.current = stream;
+
+      // 监听浏览器原生“停止共享”悬浮条点击
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          cleanupSession(true);
+          showToast('屏幕共享已停止');
+          fetchRooms(true);
+        };
+      }
+
+      // 第二步：拉取动态 ICE / TURN 配置并向后端申请房间
+      const iceRes = await api.screen.getIceConfig();
+      iceServersRef.current = iceRes.iceServers || [];
+
+      const roomRes = await api.screen.createRoom({
+        allow_mode: isGuest ? 'code' : allowMode,
+        allowed_user_ids: allowMode === 'users' ? selectedUserIds : [],
+        quality_label: `${preset.width === 1920 ? '1080p' : '720p'} · ${preset.fps}fps`
+      });
+
+      hostRoomIdRef.current = roomRes.roomId;
+      setHostRoomId(roomRes.roomId);
+
+      // 第三步：建立 WebSocket 信令连接
+      const ws = new WebSocket(api.screen.getWsUrl(roomRes.roomId, roomRes.wsTicket));
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setMode('host');
+        setIsBusy(false);
+        showToast(`✅ 投屏房间已开启：${roomRes.roomId}`);
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'viewer_joined' && msg.viewer) {
+            showToast(`👀 ${msg.viewer.name} 加入了观看`);
+            await createHostPeerForViewer(msg.viewer);
+          } else if (msg.type === 'viewer_left' && msg.clientId) {
+            const slot = hostPeersRef.current.get(msg.clientId);
+            if (slot) {
+              try {
+                slot.pc.close();
+              } catch {
+                // ignore
+              }
+              hostPeersRef.current.delete(msg.clientId);
+              syncViewersState();
+            }
+          } else if (msg.type === 'answer' && msg.fromClientId && msg.sdp) {
+            const slot = hostPeersRef.current.get(msg.fromClientId);
+            if (slot) {
+              await slot.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+              for (const cand of slot.pendingIce) {
+                await slot.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              }
+              slot.pendingIce = [];
+            }
+          } else if (msg.type === 'ice' && msg.fromClientId && msg.candidate) {
+            const slot = hostPeersRef.current.get(msg.fromClientId);
+            if (slot) {
+              if (slot.pc.remoteDescription) {
+                await slot.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+              } else {
+                slot.pendingIce.push(msg.candidate);
+              }
+            }
+          }
+        } catch (err) {
+          console.error('处理共享方信令异常:', err);
+        }
+      };
+
+      ws.onerror = () => {
+        setErrorMsg('信令通道连接失败，请确认服务器 Nginx WebSocket 代理与 Redis 服务运行正常。');
+        cleanupSession(true);
+        setIsBusy(false);
+      };
+
+      ws.onclose = () => {
+        if (hostRoomIdRef.current) {
+          cleanupSession(false);
+          fetchRooms(true);
+        }
+      };
+    } catch (err) {
+      cleanupSession(true);
+      setIsBusy(false);
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        showToast('已取消选择共享屏幕');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : '启动屏幕共享失败');
+      }
+    }
+  };
+
+  // 共享方：无缝切换共享窗口/屏幕（replaceTrack，观看端不断线）
+  const handleSwitchWindow = async () => {
+    if (!canCaptureScreen || !localStreamRef.current) return;
+    const preset = QUALITY_PRESETS.find((p) => p.key === qualityKey) || QUALITY_PRESETS[0];
+    try {
+      const newStream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: preset.width },
+          height: { ideal: preset.height },
+          frameRate: { ideal: preset.fps, max: preset.fps + 2 }
+        },
+        audio: shareAudio
+      });
+
+      const newVideoTrack = newStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      newVideoTrack.enabled = !hostPausedRef.current;
+      newVideoTrack.onended = () => {
+        cleanupSession(true);
+        showToast('屏幕共享已停止');
+        fetchRooms(true);
+      };
+
+      // 替换所有在线观看者连接中的视频轨道
+      for (const slot of hostPeersRef.current.values()) {
+        const sender = slot.pc.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(newVideoTrack);
+        }
+      }
+
+      // 停掉旧媒体流并更新本地预览
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = newStream;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = newStream;
+        localVideoRef.current.play().catch(() => {});
+      }
+      showToast('已无缝切换共享画面');
+    } catch {
+      // 用户取消切窗时不中断原有共享
+    }
+  };
+
+  // 共享方：暂停 / 恢复画面
+  const handleTogglePause = () => {
+    const nextPaused = !hostPaused;
+    setHostPaused(nextPaused);
+    hostPausedRef.current = nextPaused;
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !nextPaused;
+      });
+    }
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'host_paused', paused: nextPaused }));
+    }
+  };
+
+  // 共享方：踢出指定观看者
+  const handleKickViewer = (clientId: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'kick', targetClientId: clientId }));
+    }
+    const slot = hostPeersRef.current.get(clientId);
+    if (slot) {
+      try {
+        slot.pc.close();
+      } catch {
+        // ignore
+      }
+      hostPeersRef.current.delete(clientId);
+      syncViewersState();
+    }
+  };
+
+  // ============================================================================
+  // 2. 加入观看共享（Viewer 模式）
+  // ============================================================================
+  const handleJoinRoom = async (roomId: string) => {
+    const cleanId = roomId.trim();
+    if (!cleanId) {
+      setErrorMsg('请输入 6 位房间号');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsBusy(true);
+
+    try {
+      const iceRes = await api.screen.getIceConfig();
+      iceServersRef.current = iceRes.iceServers || [];
+
+      const joinRes = await api.screen.joinRoom(cleanId);
+      setViewerRoomId(joinRes.roomId);
+      setViewerHostInfo({
+        name: joinRes.hostName,
+        username: joinRes.hostUsername,
+        qualityLabel: joinRes.qualityLabel
+      });
+      setViewerConnState('正在握手建立通道...');
+
+      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      viewerPcRef.current = pc;
+      viewerPendingIceRef.current = [];
+
+      const ws = new WebSocket(api.screen.getWsUrl(joinRes.roomId, joinRes.wsTicket));
+      wsRef.current = ws;
+
+      pc.ontrack = (event) => {
+        const [stream] = event.streams;
+        if (remoteVideoRef.current && stream) {
+          remoteVideoRef.current.srcObject = stream;
+          remoteVideoRef.current.play().catch(() => {
+            // 若浏览器策略阻止带声音自动播放，自动静音保底确保画面立即呈现
+            if (remoteVideoRef.current) {
+              remoteVideoRef.current.muted = true;
+              setIsMuted(true);
+              remoteVideoRef.current.play().catch(() => {});
+            }
+          });
+        }
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'ice',
+              targetClientId: joinRes.hostClientId,
+              candidate: event.candidate.toJSON()
+            })
+          );
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        const st = pc.connectionState;
+        const map: Record<string, string> = {
+          new: '初始化通道',
+          connecting: '正在穿透连接...',
+          connected: '实时连接中',
+          disconnected: '网络波动，尝试恢复...',
+          failed: '连接失败（请检查服务器 3478/UDP 防火墙）',
+          closed: '连接已关闭'
+        };
+        setViewerConnState(map[st] || st);
+      };
+
+      ws.onopen = () => {
+        setMode('viewer');
+        setIsBusy(false);
+
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
+
+        // 每 2 秒采集分辨率、FPS 及连接通道类型（P2P 直连 vs TURN 中继）
+        statsTimerRef.current = window.setInterval(async () => {
+          if (!viewerPcRef.current) return;
+          try {
+            const stats = await viewerPcRef.current.getStats();
+            let width = 0;
+            let height = 0;
+            let fps = 0;
+            let transport = '连接中';
+            type RtcStatRecord = Record<string, unknown> & {
+              id?: string;
+              type?: string;
+              kind?: string;
+              frameWidth?: number;
+              frameHeight?: number;
+              framesPerSecond?: number;
+              state?: string;
+              nominated?: boolean;
+              localCandidateId?: string;
+              remoteCandidateId?: string;
+              candidateType?: string;
+              protocol?: string;
+            };
+            const candidates = new Map<string, RtcStatRecord>();
+            let selectedPair: RtcStatRecord | null = null;
+
+            stats.forEach((rawReport) => {
+              const report = rawReport as RtcStatRecord;
+              if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                width = Number(report.frameWidth || width);
+                height = Number(report.frameHeight || height);
+                fps = Math.round(Number(report.framesPerSecond || 0));
+              } else if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+                if (report.id) candidates.set(report.id, report);
+              } else if (
+                report.type === 'candidate-pair' &&
+                (report.selected || report.nominated) &&
+                report.state === 'succeeded'
+              ) {
+                selectedPair = report;
+              }
+            });
+
+            const pair = selectedPair as RtcStatRecord | null;
+            if (pair) {
+              const localCand = pair.localCandidateId ? candidates.get(pair.localCandidateId) : undefined;
+              const remoteCand = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId) : undefined;
+              if (
+                localCand?.candidateType === 'relay' ||
+                remoteCand?.candidateType === 'relay'
+              ) {
+                transport = 'TURN 中继';
+              } else {
+                transport = 'P2P 直连';
+              }
+            }
+            setLiveStats({ width, height, fps, transport });
+          } catch {
+            // ignore
+          }
+        }, 2000);
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'offer' && msg.sdp && viewerPcRef.current) {
+            await viewerPcRef.current.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            for (const cand of viewerPendingIceRef.current) {
+              await viewerPcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
+            viewerPendingIceRef.current = [];
+            const answer = await viewerPcRef.current.createAnswer();
+            await viewerPcRef.current.setLocalDescription(answer);
+            ws.send(
+              JSON.stringify({
+                type: 'answer',
+                targetClientId: msg.fromClientId || joinRes.hostClientId,
+                sdp: answer
+              })
+            );
+          } else if (msg.type === 'ice' && msg.candidate && viewerPcRef.current) {
+            if (viewerPcRef.current.remoteDescription) {
+              await viewerPcRef.current
+                .addIceCandidate(new RTCIceCandidate(msg.candidate))
+                .catch(() => {});
+            } else {
+              viewerPendingIceRef.current.push(msg.candidate);
+            }
+          } else if (msg.type === 'host_paused') {
+            setRemotePaused(Boolean(msg.paused));
+          } else if (msg.type === 'room_closed') {
+            cleanupSession(false);
+            showToast(msg.reason || '共享方已结束投屏', 3000);
+            fetchRooms(true);
+          } else if (msg.type === 'kicked') {
+            cleanupSession(false);
+            setErrorMsg(msg.reason || '您已被共享方移出房间');
+            fetchRooms(true);
+          }
+        } catch (err) {
+          console.error('处理观看端信令异常:', err);
+        }
+      };
+
+      ws.onerror = () => {
+        setErrorMsg('无法连接屏幕共享信令通道');
+        cleanupSession(false);
+        setIsBusy(false);
+      };
+    } catch (err) {
+      cleanupSession(false);
+      setIsBusy(false);
+      setErrorMsg(err instanceof Error ? err.message : '加入房间失败');
+    }
+  };
+
+  // 观看方：全屏切换
+  const handleToggleFullscreen = () => {
+    if (!viewerStageRef.current) return;
+    if (!document.fullscreenElement) {
+      viewerStageRef.current.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  // 观看方：一键截屏下载当前画面
+  const handleTakeScreenshot = () => {
+    const video = remoteVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `DCM投屏截图_${viewerRoomId}_${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    showToast('📸 已保存当前画面截图');
+  };
+
+  const handleCopyRoomCode = () => {
+    if (!hostRoomId) return;
+    navigator.clipboard.writeText(hostRoomId);
+    setCopiedRoomCode(true);
+    setTimeout(() => setCopiedRoomCode(false), 1600);
+  };
+
+  return (
+    <div className="h-full w-full bg-[#1e2128] text-gray-200 p-3 md:p-6 pb-16 md:pb-6 flex flex-col overflow-hidden select-none">
+      {/* 顶部标题栏 */}
+      <header className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
+        <div className="flex items-center gap-2.5">
+          <MonitorPlay size={22} className="text-blue-400" />
+          <div>
+            <h1 className="text-lg md:text-2xl font-bold text-blue-400 leading-tight">
+              实时屏幕共享
+            </h1>
+            <p className="text-[11px] text-gray-400">
+              支持跨账号协作、同账号多设备互投、访客房间码观看及 TURN 防火墙自动穿透
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {statusToast && (
+            <span className="text-xs bg-green-950/60 text-green-400 border border-green-700/50 px-3 py-1.5 rounded-xl">
+              {statusToast}
+            </span>
+          )}
+          {mode === 'idle' && !isGuest && (
+            <button
+              onClick={() => fetchRooms(false)}
+              className="flex items-center gap-1.5 text-xs bg-[#2a2d35] hover:bg-[#323640] border border-gray-700 px-3 py-2 rounded-xl text-gray-300 transition-colors"
+            >
+              <RefreshCw size={13} className={isLoadingRooms ? 'animate-spin text-blue-400' : 'text-blue-400'} />
+              <span>刷新会话</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* 错误提示横幅 */}
+      {errorMsg && (
+        <div className="mb-4 px-4 py-2.5 bg-red-950/40 border border-red-800/60 rounded-xl flex items-center justify-between text-xs text-red-400 shrink-0">
+          <span className="flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{errorMsg}</span>
+          </span>
+          <button onClick={() => setErrorMsg(null)} className="hover:underline ml-3 shrink-0">
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* ====================================================================
+          视图 A：大厅模式（左侧发起共享配置 + 右侧输入房间码/一键加入会话）
+          ==================================================================== */}
+      {mode === 'idle' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 flex-1 overflow-y-auto pr-1">
+          {/* 左卡：发起屏幕共享 */}
+          <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-5 flex flex-col justify-between shadow-lg">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-700 pb-3">
+                <h2 className="text-base font-bold text-gray-100 flex items-center gap-2">
+                  <Radio size={18} className="text-blue-400" />
+                  <span>发起屏幕共享</span>
+                </h2>
+                {!canCaptureScreen && (
+                  <span className="text-[11px] bg-yellow-950/40 text-yellow-300 border border-yellow-600/50 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                    <Smartphone size={12} /> 移动端仅支持观看
+                  </span>
+                )}
+              </div>
+
+              {/* 画质档位选择 */}
+              <div>
+                <div className="text-xs font-semibold text-gray-300 mb-2">1. 选择画质与带宽档位</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {QUALITY_PRESETS.map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => setQualityKey(p.key)}
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        qualityKey === p.key
+                          ? 'bg-blue-600/20 border-blue-500/60 text-blue-300 shadow'
+                          : 'bg-[#1e2128] border-gray-700 text-gray-300 hover:bg-[#323640]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{p.label}</div>
+                      <div className="text-[10px] text-gray-400 mt-1">{p.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 音频选项 */}
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#1e2128] border border-gray-700/80 cursor-pointer text-xs">
+                <input
+                  type="checkbox"
+                  checked={shareAudio}
+                  onChange={(e) => setShareAudio(e.target.checked)}
+                />
+                <span className="text-gray-200 font-medium">同步共享系统/标签页音频</span>
+                <span className="text-[11px] text-gray-500">（需浏览器弹窗勾选“共享音频”）</span>
+              </label>
+
+              {/* 观看权限范围 */}
+              <div>
+                <div className="text-xs font-semibold text-gray-300 mb-2">2. 设置谁可以观看</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setAllowMode('code')}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      allowMode === 'code'
+                        ? 'bg-green-950/30 border-green-500/60 text-green-300'
+                        : 'bg-[#1e2128] border-gray-700 text-gray-400 hover:bg-[#323640]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <Globe size={14} /> 凭 6 位房间码加入
+                    </div>
+                    <div className="text-[10px] text-gray-400 mt-1">
+                      支持任意成员、同账号多设备及访客凭房间号观看
+                    </div>
+                  </button>
+
+                  {!isGuest && (
+                    <button
+                      type="button"
+                      onClick={() => setAllowMode('users')}
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        allowMode === 'users'
+                          ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
+                          : 'bg-[#1e2128] border-gray-700 text-gray-400 hover:bg-[#323640]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Lock size={14} /> 仅指定账号 / 本人设备
+                      </div>
+                      <div className="text-[10px] text-gray-400 mt-1">
+                        仅允许本人其他设备及下方勾选的成员一键加入
+                      </div>
+                    </button>
+                  )}
+                </div>
+
+                {/* 可选邀请成员列表 */}
+                {!isGuest && (
+                  <div className="bg-[#1e2128] border border-gray-700/80 rounded-xl p-3">
+                    <div className="flex items-center justify-between text-[11px] text-gray-400 mb-2">
+                      <span>
+                        {allowMode === 'users'
+                          ? '选择允许观看的成员（不选则仅限自己另一台设备）：'
+                          : '可选邀请成员（勾选后对方大厅将直接显示一键加入入口）：'}
+                      </span>
+                      {selectedUserIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUserIds([])}
+                          className="text-red-400 hover:underline"
+                        >
+                          清空
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {shareableUsers
+                        .filter((u) => u.id !== currentUser?.id)
+                        .map((u) => {
+                          const active = selectedUserIds.includes(u.id);
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedUserIds((prev) =>
+                                  prev.includes(u.id)
+                                    ? prev.filter((id) => id !== u.id)
+                                    : [...prev, u.id]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                                active
+                                  ? 'bg-blue-600/25 border-blue-500/60 text-blue-300 font-medium'
+                                  : 'bg-[#252830] border-gray-700 text-gray-400 hover:text-gray-200'
+                              }`}
+                            >
+                              {active ? '✓ ' : '+ '}
+                              {u.name} (@{u.username})
+                            </button>
+                          );
+                        })}
+                      {shareableUsers.filter((u) => u.id !== currentUser?.id).length === 0 && (
+                        <span className="text-[11px] text-gray-500">
+                          暂无其他成员，可直接用于本账号多设备间实时投屏
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={!canCaptureScreen || isBusy}
+              onClick={handleStartHosting}
+              className="mt-5 w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-xl text-sm transition-colors shadow-lg shadow-blue-600/20"
+            >
+              <MonitorPlay size={17} />
+              <span>{isBusy ? '正在初始化投屏房间...' : '开始共享我的屏幕'}</span>
+            </button>
+          </div>
+
+          {/* 右卡：观看屏幕共享（房间码加入 + 待加入会话列表） */}
+          <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-5 flex flex-col gap-4 shadow-lg">
+            <div className="border-b border-gray-700 pb-3">
+              <h2 className="text-base font-bold text-gray-100 flex items-center gap-2">
+                <Users size={18} className="text-emerald-400" />
+                <span>加入观看屏幕</span>
+              </h2>
+            </div>
+
+            {/* 6 位房间码直连入口（全角色含访客可用） */}
+            <div className="bg-[#1e2128] border border-gray-700/80 rounded-xl p-4">
+              <div className="text-xs font-semibold text-gray-300 mb-2">
+                输入 6 位房间号加入观看
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={6}
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value.replace(/\D/g, ''))}
+                  onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom(joinCodeInput)}
+                  placeholder="例如：482910"
+                  className="flex-1 bg-[#16181d] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm font-mono tracking-widest text-gray-100 focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  disabled={isBusy || joinCodeInput.length < 6}
+                  onClick={() => handleJoinRoom(joinCodeInput)}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-700 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-colors shrink-0"
+                >
+                  {isBusy ? '连接中...' : '加入观看'}
+                </button>
+              </div>
+            </div>
+
+            {/* 待加入的共享会话列表（同账号跨设备 & 被定向邀请的会话） */}
+            <div className="flex-1 flex flex-col min-h-[200px]">
+              <div className="flex items-center justify-between text-xs font-semibold text-gray-300 mb-2">
+                <span>可一键加入的活跃共享</span>
+                {!isGuest && (
+                  <span className="text-[11px] text-gray-500 font-normal">每 4 秒自动发现</span>
+                )}
+              </div>
+
+              {isGuest ? (
+                <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl p-6 flex flex-col items-center justify-center text-center text-xs text-gray-400 gap-2">
+                  <Lock size={22} className="text-gray-500" />
+                  <p>当前为访客模式，请输入共享方提供的 6 位房间号直接观看。</p>
+                </div>
+              ) : activeRooms.length === 0 ? (
+                <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl p-6 flex flex-col items-center justify-center text-center text-xs text-gray-500 gap-1.5">
+                  <MonitorPlay size={24} className="text-gray-600 mb-1" />
+                  <p>当前暂无共享给您的活跃会话</p>
+                  <p className="text-[11px]">
+                    同一账号在另一台电脑开启投屏后，这里会自动出现一键观看入口
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 overflow-y-auto max-h-72 pr-1">
+                  {activeRooms.map((room) => (
+                    <div
+                      key={room.roomId}
+                      className="p-3.5 bg-[#1e2128] border border-gray-700/80 hover:border-blue-500/50 rounded-xl flex items-center justify-between gap-3 transition-all"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-gray-100">
+                            {room.isSelfDevice
+                              ? '我的另一台设备'
+                              : `${room.hostName} (@${room.hostUsername})`}
+                          </span>
+                          <span className="text-[10px] font-mono bg-blue-600/20 text-blue-300 border border-blue-500/40 px-1.5 py-0.5 rounded">
+                            房间 #{room.roomId}
+                          </span>
+                          {room.qualityLabel && (
+                            <span className="text-[10px] text-gray-400">{room.qualityLabel}</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-gray-500 mt-1">
+                          开始于 {room.createdAt} · 当前 {room.viewerCount} 人观看
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleJoinRoom(room.roomId)}
+                        className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-xl transition-colors shrink-0 shadow"
+                      >
+                        加入观看
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          视图 B：共享方实时控制工作台（Host 模式）
+          ==================================================================== */}
+      {mode === 'host' && (
+        <div className="flex-1 flex flex-col gap-4 overflow-hidden">
+          {/* 顶部红色呼吸控制条 */}
+          <div className="bg-[#252830] border border-red-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="flex items-center gap-2 text-xs font-bold text-red-400">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
+                <span>{hostPaused ? '画面已暂停' : '正在共享屏幕'}</span>
+              </span>
+
+              <div className="flex items-center gap-1.5 bg-[#1a1c23] border border-gray-700 px-3 py-1 rounded-xl">
+                <span className="text-[11px] text-gray-400">房间号:</span>
+                <span className="text-sm font-mono font-bold text-blue-400 tracking-widest">
+                  {hostRoomId}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyRoomCode}
+                  className="ml-1 text-gray-400 hover:text-white"
+                  title="复制房间号"
+                >
+                  {copiedRoomCode ? (
+                    <Check size={14} className="text-green-400" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
+                </button>
+              </div>
+
+              <span className="text-xs text-gray-400">
+                在线观看：{viewers.length} 人
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSwitchWindow}
+                className="flex items-center gap-1.5 text-xs bg-[#1a1c23] hover:bg-[#323640] border border-gray-700 text-gray-200 px-3 py-2 rounded-xl transition-colors"
+              >
+                <ArrowLeftRight size={14} className="text-blue-400" />
+                <span>切换共享窗口</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTogglePause}
+                className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl border transition-colors ${
+                  hostPaused
+                    ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
+                    : 'bg-yellow-950/40 border-yellow-600/50 text-yellow-300'
+                }`}
+              >
+                {hostPaused ? <Play size={14} /> : <Pause size={14} />}
+                <span>{hostPaused ? '恢复画面' : '暂停画面'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  cleanupSession(true);
+                  showToast('已停止屏幕共享');
+                  fetchRooms(true);
+                }}
+                className="flex items-center gap-1.5 text-xs bg-red-600 hover:bg-red-700 text-white font-medium px-3.5 py-2 rounded-xl transition-colors shadow"
+              >
+                <Square size={13} />
+                <span>停止共享</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 下方：本地画面预览 + 在线观看者列表 */}
+          <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 overflow-hidden">
+            <div className="lg:col-span-3 bg-[#111318] border border-gray-800 rounded-2xl overflow-hidden flex items-center justify-center relative">
+              <video
+                ref={localVideoRef}
+                autoPlay
+                muted
+                playsInline
+                className="max-w-full max-h-full object-contain"
+              />
+              {hostPaused && (
+                <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center text-gray-200 gap-2">
+                  <Pause size={36} className="text-yellow-400" />
+                  <p className="text-sm font-semibold">共享画面已暂停，观看端当前不可见最新内容</p>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-[#2a2d35] border border-gray-700/60 rounded-2xl p-4 flex flex-col overflow-hidden">
+              <h3 className="text-xs font-bold text-gray-200 border-b border-gray-700 pb-2.5 mb-3 flex items-center justify-between">
+                <span>当前观看成员 ({viewers.length})</span>
+                <span className="text-[10px] font-normal text-gray-400">支持多端同时观看</span>
+              </h3>
+              <div className="flex-1 overflow-y-auto space-y-2">
+                {viewers.length === 0 ? (
+                  <div className="text-center text-xs text-gray-500 py-10 leading-relaxed">
+                    等待对方加入...
+                    <br />
+                    请将房间号 <span className="text-blue-400 font-mono font-bold">{hostRoomId}</span> 发给对方
+                  </div>
+                ) : (
+                  viewers.map((v) => (
+                    <div
+                      key={v.clientId}
+                      className="p-2.5 bg-[#1e2128] border border-gray-700/80 rounded-xl flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-gray-200 truncate">
+                          {v.name} {v.role === 'guest' ? '(访客)' : `(@${v.username})`}
+                        </div>
+                        <div className="text-[10px] text-gray-400 mt-0.5">
+                          {v.connState} · {v.joinedAt} 加入
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleKickViewer(v.clientId)}
+                        className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg hover:bg-red-950/30 shrink-0"
+                        title="移出该观看者"
+                      >
+                        <UserX size={14} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          视图 C：观看方实时画布（Viewer 模式）
+          ==================================================================== */}
+      {mode === 'viewer' && (
+        <div
+          ref={viewerStageRef}
+          className="flex-1 flex flex-col bg-[#111318] border border-gray-800 rounded-2xl overflow-hidden"
+        >
+          {/* 顶部观看控制工具栏 */}
+          <div className="px-4 py-2.5 bg-[#1c2029] border-b border-gray-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 flex-wrap text-xs">
+              <span className="font-bold text-gray-100">
+                正在观看：{viewerHostInfo?.name || '共享屏幕'}
+              </span>
+              <span className="font-mono text-[11px] bg-blue-600/20 text-blue-300 border border-blue-500/40 px-2 py-0.5 rounded">
+                #{viewerRoomId}
+              </span>
+              <span className="text-[11px] text-gray-400">{viewerConnState}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {/* 实时连接质量胶囊 */}
+              <span className="hidden sm:flex items-center gap-1.5 text-[11px] bg-[#14161b] border border-gray-700 px-2.5 py-1 rounded-lg text-gray-300 font-mono">
+                <Wifi
+                  size={12}
+                  className={
+                    liveStats.transport === 'P2P 直连' ? 'text-green-400' : 'text-blue-400'
+                  }
+                />
+                <span>{liveStats.transport}</span>
+                {liveStats.width > 0 && (
+                  <span>
+                    · {liveStats.width}×{liveStats.height} · {liveStats.fps}fps
+                  </span>
+                )}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !isMuted;
+                  setIsMuted(next);
+                  if (remoteVideoRef.current) remoteVideoRef.current.muted = next;
+                }}
+                className="p-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
+                title={isMuted ? '开启声音' : '静音'}
+              >
+                {isMuted ? <VolumeX size={14} className="text-gray-400" /> : <Volume2 size={14} className="text-green-400" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setZoomMode((prev) => (prev === 'fit' ? 'actual' : 'fit'))}
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
+                title="切换自适应窗口 / 1:1 原始像素查看代码细节"
+              >
+                {zoomMode === 'fit' ? <ZoomIn size={13} /> : <ZoomOut size={13} />}
+                <span>{zoomMode === 'fit' ? '1:1 原尺寸' : '适应窗口'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTakeScreenshot}
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
+                title="保存当前投屏画面为 PNG 图片"
+              >
+                <Camera size={13} className="text-emerald-400" />
+                <span className="hidden sm:inline">截屏</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200"
+                title="全屏 / 退出全屏"
+              >
+                {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                <span className="hidden sm:inline">{isFullscreen ? '退出全屏' : '全屏'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  cleanupSession(false);
+                  fetchRooms(true);
+                }}
+                className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium"
+              >
+                <LogOut size={13} />
+                <span>退出观看</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 视频主显示画布 */}
+          <div
+            className={`flex-1 relative bg-[#0c0e12] ${
+              zoomMode === 'actual'
+                ? 'overflow-auto'
+                : 'overflow-hidden flex items-center justify-center'
+            }`}
+          >
+            <video
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              muted={isMuted}
+              className={
+                zoomMode === 'actual'
+                  ? 'max-w-none block'
+                  : 'max-w-full max-h-full object-contain'
+              }
+            />
+
+            {remotePaused && (
+              <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center text-gray-200 gap-2">
+                <Pause size={36} className="text-yellow-400" />
+                <p className="text-sm font-semibold">共享方已暂时暂停画面</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+### <<< FILE END: src/pages/ScreenShare/index.tsx >>> ###

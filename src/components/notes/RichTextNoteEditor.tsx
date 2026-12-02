@@ -36,7 +36,9 @@ import {
   Palette,
   Image as ImageIcon,
   Code2,
-  Contrast
+  Contrast,
+  ChevronUp,
+  ChevronDown
 } from 'lucide-react';
 import {
   PriorityTaskItem,
@@ -44,6 +46,7 @@ import {
   CollapsibleImageBlock
 } from './RichNoteExtensions';
 import { api } from '../../utils/api';
+import { useAuthStore } from '../../store/useAuthStore';
 
 const TEXT_COLORS = [
   { label: '默认', value: '' },
@@ -82,7 +85,9 @@ function parseCssColor(raw: string): RgbaColor | null {
   if (!s || s === 'transparent' || s === 'inherit' || s === 'initial' || s === 'currentcolor') {
     return null;
   }
-  const rgbMatch = s.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+  const rgbMatch = s.match(
+    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/
+  );
   if (rgbMatch) {
     return {
       r: Math.min(255, Math.max(0, Number(rgbMatch[1]))),
@@ -198,13 +203,11 @@ function resolveEffectiveBgColor(el: HTMLElement, stopAt: HTMLElement, fallback:
 
 function computeReadableDarkBgColor(fg: RgbaColor, bgLum: number): string {
   const [h, s, l] = rgbToHsl(fg.r, fg.g, fg.b);
-  // 黑/深灰系：直接反转为柔和清晰浅灰白，兼顾高对比与防刺眼
   if (s < 0.14) {
     const targetL = Math.min(0.94, Math.max(0.84, 1 - l));
     const [r, g, b] = hslToRgb(215, 0.12, targetL);
     return `rgb(${r}, ${g}, ${b})`;
   }
-  // 彩色系：保留原始色相，逐步反转并提升亮度直至对比度 >= 4.8
   let targetL = Math.max(0.68, 1 - l);
   const targetS = Math.min(0.92, Math.max(s, 0.55));
   for (let step = 0; step < 8; step++) {
@@ -231,6 +234,7 @@ export default function RichTextNoteEditor({
   onChange,
   onNotify
 }: RichTextNoteEditorProps) {
+  const { noteToolbarCollapsed, setNoteToolbarCollapsed } = useAuthStore();
   const containerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const lastEmittedRef = useRef<string>(content);
@@ -264,7 +268,6 @@ export default function RichTextNoteEditor({
       const currentInline = el.style.color || '';
       const applied = el.dataset.appliedContrastColor || '';
 
-      // 若 ProseMirror / 用户主动修改了文字颜色，则刷新原始色记录
       if (el.dataset.origColor === undefined || (applied && currentInline !== applied)) {
         if (currentInline) {
           el.dataset.origColor = currentInline;
@@ -286,11 +289,9 @@ export default function RichTextNoteEditor({
         return;
       }
 
-      // 先临时以原始色计算，再判定与实际有效背景（含高亮底色）的色差
       const effectiveBg = resolveEffectiveBgColor(el, wrap, canvasBg);
       const effectiveBgLum = relativeLuminance(effectiveBg.r, effectiveBg.g, effectiveBg.b);
       if (effectiveBgLum >= 0.42) {
-        // 元素本身处于浅色高亮底块内，保持原色以免亮底白字
         if (el.dataset.appliedContrastColor) {
           el.style.color = origColor;
           delete el.dataset.appliedContrastColor;
@@ -448,7 +449,6 @@ export default function RichTextNoteEditor({
     }
   }, [editor, content, scheduleContrastPass]);
 
-  // 监听开关变化、主题切换及编辑器内容重绘，实时执行暗色对比度自适应
   useEffect(() => {
     scheduleContrastPass();
     const themeObserver = new MutationObserver(() => scheduleContrastPass());
@@ -470,6 +470,12 @@ export default function RichTextNoteEditor({
       );
       return next;
     });
+  };
+
+  const handleToggleToolbarCollapsed = () => {
+    const next = !noteToolbarCollapsed;
+    setOpenPicker(null);
+    void setNoteToolbarCollapsed(next);
   };
 
   if (!editor) return null;
@@ -512,11 +518,30 @@ export default function RichTextNoteEditor({
         : 'text-gray-300 hover:bg-[#323640] hover:text-white border border-transparent'
     }`;
 
+  // 暗色增亮纯图标按钮（固定黑底白图 + 悬浮弱发光 + 自定义浮动提示框）
+  const renderDarkBoostButton = () => (
+    <div className="relative group/boost inline-flex items-center">
+      <button
+        type="button"
+        onClick={handleToggleAutoContrast}
+        aria-label="暗色增亮"
+        className={`dark-boost-icon-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+          autoContrast ? 'is-active' : 'opacity-80 hover:opacity-100'
+        }`}
+      >
+        <Contrast size={14} />
+      </button>
+      <div className="dark-boost-tooltip pointer-events-none opacity-0 group-hover/boost:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-2 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shadow-xl z-50">
+        暗色增亮{autoContrast ? ' · 已开启' : ' · 已关闭'}
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
       onClick={() => setOpenPicker(null)}
-      className="max-w-5xl mx-auto min-h-full bg-[#1b1e26] border border-gray-800/80 rounded-2xl shadow-inner flex flex-col overflow-visible"
+      className="max-w-5xl mx-auto h-full bg-[#1b1e26] border border-gray-800/80 rounded-2xl shadow-inner flex flex-col"
     >
       <input
         type="file"
@@ -530,10 +555,26 @@ export default function RichTextNoteEditor({
         }}
       />
 
-      {/* 完整富文本编辑器工具栏 */}
-      <div className="rich-editor-toolbar sticky top-0 z-20 px-3 py-2 border-b border-gray-800 rounded-t-2xl flex items-center flex-wrap gap-1 select-none">
-        {editable && (
-          <>
+      {/* 顶部固定编辑栏（不随文档滚动，彻底杜绝内容透出到编辑栏上方；支持账户级折叠收起） */}
+      {editable ? (
+        noteToolbarCollapsed ? (
+          <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-gray-400">富文本编辑栏已收起</span>
+              {renderDarkBoostButton()}
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleToolbarCollapsed}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-gray-300 hover:bg-[#323640] hover:text-white border border-gray-700/80 transition-colors"
+              title="展开富文本编辑栏（对当前账号全局生效）"
+            >
+              <ChevronDown size={13} />
+              <span>展开编辑栏</span>
+            </button>
+          </div>
+        ) : (
+          <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-2 border-b border-gray-800 rounded-t-2xl flex items-center flex-wrap gap-1 select-none">
             <button
               type="button"
               onClick={() => editor.chain().focus().undo().run()}
@@ -881,27 +922,30 @@ export default function RichTextNoteEditor({
               <Code2 size={13} />
               <span>代码块</span>
             </button>
-          </>
-        )}
 
-        {/* 暗色背景文字自适应增亮开关（只读与编辑模式均可用） */}
-        <button
-          type="button"
-          onClick={handleToggleAutoContrast}
-          className={`ml-auto flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-colors ${
-            autoContrast
-              ? 'bg-amber-500/20 border-amber-400/60 text-amber-300 font-medium'
-              : 'bg-[#252830] border-gray-700 text-gray-400 hover:text-gray-200'
-          }`}
-          title="开启后：暗色背景下自动计算文字与背景色差，低对比深色文本自动反转增亮，不改动原始文档颜色"
-        >
-          <Contrast size={13} />
-          <span>暗色增亮</span>
-        </button>
-      </div>
+            {/* 暗色增亮纯图标按钮紧跟在代码块按钮右侧 */}
+            {renderDarkBoostButton()}
 
-      {/* 主画布编辑区域 */}
-      <div className="flex-1 px-5 md:px-10 py-6">
+            {/* 收起编辑栏按钮（账户级全局持久化） */}
+            <button
+              type="button"
+              onClick={handleToggleToolbarCollapsed}
+              className="ml-auto p-1.5 rounded-lg text-gray-400 hover:bg-[#323640] hover:text-white transition-colors"
+              title="收起编辑栏（对当前账号全局生效）"
+            >
+              <ChevronUp size={14} />
+            </button>
+          </div>
+        )
+      ) : (
+        <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
+          <span className="text-[11px] text-gray-400">只读预览模式</span>
+          {renderDarkBoostButton()}
+        </div>
+      )}
+
+      {/* 独立滚动的主画布编辑区域 */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 md:px-10 py-6 rounded-b-2xl">
         <EditorContent editor={editor} />
       </div>
     </div>

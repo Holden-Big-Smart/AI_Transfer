@@ -123,6 +123,13 @@ export const api = {
         body: JSON.stringify({ note_auto_save })
       }).then(handleResponse<{ message: string; noteAutoSave: boolean }>),
 
+    updateNoteToolbarCollapsed: (note_toolbar_collapsed: boolean) =>
+      fetch(`${API_BASE_URL}/api/auth/note-toolbar-collapsed`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ note_toolbar_collapsed })
+      }).then(handleResponse<{ message: string; noteToolbarCollapsed: boolean }>),
+
     getUsers: () =>
       fetch(`${API_BASE_URL}/api/auth/users`, {
         headers: getAuthHeaders()

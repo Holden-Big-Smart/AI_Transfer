@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { API_BASE_URL } from '../../utils/api';
+import ViewStatePanel from '../../components/common/ViewStatePanel';
 
 interface AiSession {
   id: string;
@@ -192,6 +193,13 @@ export default function AICopilot() {
   const [sessions, setSessions] = useState<AiSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [messages, setMessages] = useState<AiMessage[]>([]);
+  const [isLoadingSessions, setIsLoadingSessions] = useState<boolean>(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [isLoadingKb, setIsLoadingKb] = useState<boolean>(false);
+  const [kbError, setKbError] = useState<string | null>(null);
+  const [memoriesError, setMemoriesError] = useState<string | null>(null);
 
   const [kbFiles, setKbFiles] = useState<KbFileEntry[]>([]);
   const [outputFiles, setOutputFiles] = useState<KbFileEntry[]>([]);
@@ -269,24 +277,33 @@ export default function AICopilot() {
   }, [selectedProject]);
 
   const loadKbTree = useCallback(async () => {
+    setIsLoadingKb(true);
+    setKbError(null);
     try {
       const res = await fetch(
         `${API_BASE_URL}/api/ai/kb/tree?project=${encodeURIComponent(selectedProject)}`,
         { headers: getTokenHeaders() }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setKbError(err.detail || `知识库目录加载失败 (HTTP ${res.status})`);
+        return;
+      }
       const data = await res.json();
       setKbFiles(Array.isArray(data.kbFiles) ? data.kbFiles : []);
       setOutputFiles(Array.isArray(data.outputFiles) ? data.outputFiles : []);
       setLastSync(data.lastSync || '尚未同步');
       setChunkCount(Number(data.chunkCount || 0));
     } catch {
-      // 离线时不中断界面
+      setKbError('无法连接本地知识库服务，请确认算力已在线');
+    } finally {
+      setIsLoadingKb(false);
     }
   }, [selectedProject]);
 
   const loadMemories = useCallback(async () => {
     setIsLoadingMemories(true);
+    setMemoriesError(null);
     try {
       const res = await fetch(
         `${API_BASE_URL}/api/ai/memories?project=${encodeURIComponent(selectedProject)}`,
@@ -294,7 +311,9 @@ export default function AICopilot() {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast('err', data.detail || '加载我的记忆失败');
+        const msg = data.detail || '加载我的记忆失败';
+        setMemoriesError(msg);
+        showToast('err', msg);
         return;
       }
       const rawList = Array.isArray(data.memories)
@@ -308,10 +327,16 @@ export default function AICopilot() {
         preview: String(m.preview || m.content || '').slice(0, 160),
         content: String(m.content || ''),
         size: Number(m.size || 0),
-        updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : typeof m.updated_at === 'string' ? m.updated_at : undefined
+        updatedAt:
+          typeof m.updatedAt === 'string'
+            ? m.updatedAt
+            : typeof m.updated_at === 'string'
+            ? m.updated_at
+            : undefined
       }));
       setMemories(list);
     } catch {
+      setMemoriesError('加载我的记忆网络异常，请检查连接后重试');
       showToast('err', '加载我的记忆网络异常');
     } finally {
       setIsLoadingMemories(false);
@@ -321,18 +346,27 @@ export default function AICopilot() {
   const loadMessages = useCallback(async (sessionId: string) => {
     if (!sessionId) {
       setMessages([]);
+      setMessagesError(null);
       return;
     }
+    setIsLoadingMessages(true);
+    setMessagesError(null);
     try {
       const res = await fetch(
         `${API_BASE_URL}/api/ai/sessions/${encodeURIComponent(sessionId)}/messages`,
         { headers: getTokenHeaders() }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setMessagesError(err.detail || `会话记录加载失败 (HTTP ${res.status})`);
+        return;
+      }
       const data = await res.json();
       setMessages(Array.isArray(data.messages) ? data.messages : []);
     } catch {
-      // ignore
+      setMessagesError('对话记录加载失败，请检查网络连接');
+    } finally {
+      setIsLoadingMessages(false);
     }
   }, []);
 
@@ -359,29 +393,42 @@ export default function AICopilot() {
     }
   }, [selectedProject, showToast]);
 
-  const loadSessions = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/ai/sessions?project=${encodeURIComponent(selectedProject)}`,
-        { headers: getTokenHeaders() }
-      );
-      if (!res.ok) return;
-      const data = await res.json();
-      const list: AiSession[] = Array.isArray(data.sessions) ? data.sessions : [];
-      setSessions(list);
-      if (list.length > 0) {
-        const currentExists = list.some((s) => s.id === activeSessionId);
-        const targetId = currentExists ? activeSessionId : list[0].id;
-        setActiveSessionId(targetId);
-        await loadMessages(targetId);
-      } else {
-        setActiveSessionId('');
-        setMessages([]);
+  const loadSessions = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setIsLoadingSessions(true);
+        setSessionsError(null);
       }
-    } catch {
-      // ignore
-    }
-  }, [selectedProject, activeSessionId, loadMessages]);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/ai/sessions?project=${encodeURIComponent(selectedProject)}`,
+          { headers: getTokenHeaders() }
+        );
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          if (!silent) setSessionsError(err.detail || `加载会话失败 (HTTP ${res.status})`);
+          return;
+        }
+        const data = await res.json();
+        const list: AiSession[] = Array.isArray(data.sessions) ? data.sessions : [];
+        setSessions(list);
+        if (list.length > 0) {
+          const currentExists = list.some((s) => s.id === activeSessionId);
+          const targetId = currentExists ? activeSessionId : list[0].id;
+          setActiveSessionId(targetId);
+          await loadMessages(targetId);
+        } else {
+          setActiveSessionId('');
+          setMessages([]);
+        }
+      } catch {
+        if (!silent) setSessionsError('会话列表加载失败，请检查网络连接');
+      } finally {
+        if (!silent) setIsLoadingSessions(false);
+      }
+    },
+    [selectedProject, activeSessionId, loadMessages]
+  );
 
   useEffect(() => {
     void Promise.resolve().then(() => {
@@ -805,7 +852,7 @@ export default function AICopilot() {
         }
       }
 
-      await loadSessions();
+      await loadSessions(true);
       await loadMessages(currentSid);
     } catch {
       setIsOnline(false);
@@ -908,7 +955,17 @@ export default function AICopilot() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {sessions.length === 0 ? (
+          {isLoadingSessions && sessions.length === 0 ? (
+            <ViewStatePanel status="loading" compact title="加载会话中..." message="同步历史对话列表" />
+          ) : sessionsError && sessions.length === 0 ? (
+            <ViewStatePanel
+              status="error"
+              compact
+              title="会话加载失败"
+              message={sessionsError}
+              onRetry={() => void loadSessions(false)}
+            />
+          ) : sessions.length === 0 ? (
             <div className="text-center text-xs text-gray-500 py-8">暂无历史会话</div>
           ) : (
             sessions.map((s) => {
@@ -981,7 +1038,22 @@ export default function AICopilot() {
         </header>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {messages.length === 0 ? (
+          {isLoadingMessages && messages.length === 0 ? (
+            <ViewStatePanel
+              status="loading"
+              className="h-full"
+              title="正在加载对话记录..."
+              message="拉取当前会话上下文中"
+            />
+          ) : messagesError && messages.length === 0 ? (
+            <ViewStatePanel
+              status="error"
+              className="h-full"
+              title="对话记录加载失败"
+              message={messagesError}
+              onRetry={() => void loadMessages(activeSessionId)}
+            />
+          ) : messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-gray-400 max-w-md mx-auto">
               <Bot size={36} className="text-blue-400 mb-3 opacity-80" />
               <p className="text-sm font-medium text-gray-200 mb-1">
@@ -1230,6 +1302,17 @@ export default function AICopilot() {
 
         <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
           {rightTab === 'kb' ? (
+            isLoadingKb && kbFiles.length === 0 && outputFiles.length === 0 ? (
+              <ViewStatePanel status="loading" compact title="加载知识库..." message="读取项目文件列表" />
+            ) : kbError && kbFiles.length === 0 && outputFiles.length === 0 ? (
+              <ViewStatePanel
+                status="error"
+                compact
+                title="知识库加载失败"
+                message={kbError}
+                onRetry={() => void loadKbTree()}
+              />
+            ) : (
             <>
               <div>
                 <div className="text-[11px] font-medium text-gray-400 mb-2">
@@ -1297,6 +1380,7 @@ export default function AICopilot() {
                 )}
               </div>
             </>
+            )
           ) : (
             <div>
               <div className="text-[11px] font-medium text-gray-400 mb-2 flex items-center justify-between">
@@ -1312,8 +1396,16 @@ export default function AICopilot() {
                   <span>刷新</span>
                 </button>
               </div>
-              {isLoadingMemories ? (
-                <div className="text-[11px] text-gray-500 py-2">正在加载记忆...</div>
+              {isLoadingMemories && memories.length === 0 ? (
+                <ViewStatePanel status="loading" compact title="加载记忆中..." message="读取项目记忆文件" />
+              ) : memoriesError && memories.length === 0 ? (
+                <ViewStatePanel
+                  status="error"
+                  compact
+                  title="记忆加载失败"
+                  message={memoriesError}
+                  onRetry={() => void loadMemories()}
+                />
               ) : memories.length === 0 ? (
                 <div className="text-[11px] text-gray-500 py-2">暂无记忆，可点击右上角新建或记入 AI 回复</div>
               ) : (

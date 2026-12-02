@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../utils/api';
 import { useAuthStore } from '../../store/useAuthStore';
+import ViewStatePanel from '../../components/common/ViewStatePanel';
 
 type QualityPresetKey = 'doc' | 'balanced' | 'smooth';
 
@@ -125,6 +126,9 @@ export default function ScreenShare() {
   const [shareableUsers, setShareableUsers] = useState<ShareableUser[]>([]);
   const [activeRooms, setActiveRooms] = useState<ActiveRoomSummary[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState(false);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
+  const [hasLoadedRooms, setHasLoadedRooms] = useState(false);
+  const hasLoadedRoomsRef = useRef(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
@@ -185,14 +189,25 @@ export default function ScreenShare() {
   const fetchRooms = useCallback(async (silent = false) => {
     if (isGuest) {
       setActiveRooms([]);
+      hasLoadedRoomsRef.current = true;
+      setHasLoadedRooms(true);
+      setRoomsError(null);
       return;
     }
-    if (!silent) setIsLoadingRooms(true);
+    if (!silent) {
+      setIsLoadingRooms(true);
+      setRoomsError(null);
+    }
     try {
       const list = await api.screen.listRooms();
       setActiveRooms(list || []);
-    } catch {
-      // ignore
+      hasLoadedRoomsRef.current = true;
+      setHasLoadedRooms(true);
+      setRoomsError(null);
+    } catch (err) {
+      if (!silent || !hasLoadedRoomsRef.current) {
+        setRoomsError(err instanceof Error ? err.message : '加载活跃共享会话失败，请稍后重试');
+      }
     } finally {
       if (!silent) setIsLoadingRooms(false);
     }
@@ -1102,6 +1117,25 @@ export default function ScreenShare() {
                 <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl p-6 flex flex-col items-center justify-center text-center text-xs text-gray-400 gap-2">
                   <Lock size={22} className="text-gray-500" />
                   <p>当前为访客模式，请输入共享方提供的 6 位房间号直接观看。</p>
+                </div>
+              ) : isLoadingRooms && !hasLoadedRooms && activeRooms.length === 0 ? (
+                <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl flex items-center justify-center">
+                  <ViewStatePanel
+                    status="loading"
+                    compact
+                    title="正在发现活跃共享..."
+                    message="检索本账号其他设备及邀请您的在线房间"
+                  />
+                </div>
+              ) : roomsError && activeRooms.length === 0 ? (
+                <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl flex items-center justify-center">
+                  <ViewStatePanel
+                    status="error"
+                    compact
+                    title="活跃会话加载失败"
+                    message={roomsError}
+                    onRetry={() => void fetchRooms(false)}
+                  />
                 </div>
               ) : activeRooms.length === 0 ? (
                 <div className="flex-1 bg-[#1e2128] border border-gray-800 rounded-xl p-6 flex flex-col items-center justify-center text-center text-xs text-gray-500 gap-1.5">

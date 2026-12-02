@@ -251,7 +251,7 @@ export function normalizeNoteItem(raw: unknown): NoteItem {
       ? rawPerm
       : isOwner
         ? 'owner'
-        : Boolean(src.isPublic)
+        : src.isPublic
           ? 'public'
           : 'read';
   const canEdit =
@@ -305,6 +305,8 @@ interface NoteStore {
   selectedFolderId: string | null;
   activeNoteId: string | null;
   isLoading: boolean;
+  loadError: string | null;
+  hasLoaded: boolean;
   serverVersion: string;
   conflictState: NoteConflictInfo | null;
 
@@ -373,6 +375,8 @@ export const useNoteStore = create<NoteStore>((set, get) => ({
   selectedFolderId: null,
   activeNoteId: null,
   isLoading: false,
+  loadError: null,
+  hasLoaded: false,
   serverVersion: '',
   conflictState: null,
 
@@ -459,7 +463,7 @@ export const useNoteStore = create<NoteStore>((set, get) => ({
 
   // 静默同步时复用未变化笔记的对象引用，彻底杜绝 B 端更新不跳页/不丢光标
   loadNotesData: async (silent = false) => {
-    if (!silent) set({ isLoading: true });
+    if (!silent) set({ isLoading: true, loadError: null });
     try {
       const data = await api.notes.getAll();
       const incoming = (data.notes || []).map(normalizeNoteItem);
@@ -483,11 +487,17 @@ export const useNoteStore = create<NoteStore>((set, get) => ({
           folders: data.folders || [],
           notes: merged,
           activeNoteId: keepActive ? state.activeNoteId : (merged[0]?.id ?? null),
-          serverVersion: data.version || state.serverVersion
+          serverVersion: data.version || state.serverVersion,
+          hasLoaded: true,
+          loadError: null
         };
       });
     } catch (err) {
       console.error('加载云端笔记失败:', err);
+      const msg = err instanceof Error ? err.message : '加载云端笔记失败，请检查网络连接';
+      if (!silent || !get().hasLoaded) {
+        set({ loadError: msg });
+      }
     } finally {
       if (!silent) set({ isLoading: false });
     }

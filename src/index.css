@@ -956,3 +956,34 @@ html, body, #root {
 :is([data-theme="dark"], [data-theme="custom"]) [data-theme-popover="true"] button:hover {
   background-color: var(--bg-hover);
 }
+
+/* ============================================================================
+   9. 暗色增亮纯图标按钮（全主题保持黑底白图 + 悬浮弱发光 + 浮动提示）
+   ============================================================================ */
+.dark-boost-icon-btn {
+  background-color: #111318 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: box-shadow 0.22s ease, border-color 0.22s ease, transform 0.18s ease, opacity 0.18s ease;
+}
+
+.dark-boost-icon-btn.is-active {
+  border-color: rgba(251, 191, 36, 0.72);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.28);
+}
+
+.dark-boost-icon-btn:hover {
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.32), 0 0 6px rgba(96, 165, 250, 0.45);
+}
+
+.dark-boost-icon-btn.is-active:hover {
+  border-color: rgba(251, 191, 36, 0.95);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.45), 0 0 6px rgba(255, 255, 255, 0.3);
+}
+
+.dark-boost-tooltip {
+  background-color: #111318 !important;
+  color: #f3f4f6 !important;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}

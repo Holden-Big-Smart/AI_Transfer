@@ -7,11 +7,13 @@ import {
   ChevronRight, X, CheckCircle2, Clock, HardDrive, FileUp, FolderUp,
   Edit2, Scissors, Copy, ClipboardPaste, Share2, ClipboardList,
   PieChart as PieChartIcon, Globe, Lock, CheckSquare, Square,
-  ArrowUp, ArrowDown, ArrowUpDown, ChevronDown, ChevronUp, RefreshCw
+  ArrowUp, ArrowDown, ArrowUpDown, ChevronDown, ChevronUp, RefreshCw,
+  GripVertical, AlertTriangle
 } from 'lucide-react';
 import { useFileStore } from '../../store/useFileStore';
 import type { FileNode, ClipboardItemNode } from '../../store/useFileStore';
 import { useAuthStore, isAnyAdmin } from '../../store/useAuthStore';
+import ViewStatePanel from '../../components/common/ViewStatePanel';
 
 interface StagedItem {
   file: File;
@@ -93,6 +95,8 @@ export default function FileCenter() {
     files = [],
     currentPath = [],
     tasks = [],
+    isLoading,
+    loadError,
     clipboard, setClipboard, renameNode, moveNode, pasteClipboard,
     enterFolder, goToBreadcrumb, deleteFile, batchDeleteFiles, createFolder,
     addTask, updateTaskProgress, removeTask,
@@ -110,13 +114,18 @@ export default function FileCenter() {
     usedBytes: 0,
     totalQuotaBytes: 50 * 1024 * 1024 * 1024
   });
+  const [storageLoaded, setStorageLoaded] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
   const loadStorageStats = async () => {
     try {
+      setStorageError(null);
       const stats = await api.files.getStorageStats();
       setStorageStats(stats);
+      setStorageLoaded(true);
     } catch (err) {
       console.error('获取存储空间统计失败', err);
+      setStorageError(err instanceof Error ? err.message : '空间统计加载失败');
     }
   };
 
@@ -130,7 +139,9 @@ export default function FileCenter() {
   const [draggedNodeIds, setDraggedNodeIds] = useState<string[]>([]);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
 
-  const [shareableUsers, setShareableUsers] = useState<Array<{ id: string; username: string; name: string; role: string }>>([]);
+  const [shareableUsers, setShareableUsers] = useState<
+    Array<{ id: string; username: string; name: string; role: string }>
+  >([]);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
 
   const [sortField, setSortField] = useState<SortField>('name');
@@ -199,7 +210,6 @@ export default function FileCenter() {
     currentPath[0]?.id === 'folder_public_root' ||
     !!currentParentNode?.isPublicFolder;
 
-  // 允许登录用户在全空间勾选，也允许访客在公共空间勾选以执行批量打包下载
   const canSelectItems = !isGuest || isInPublicSpace;
 
   const sortedDisplayFiles = useMemo(() => {
@@ -241,6 +251,12 @@ export default function FileCenter() {
     [sortedDisplayFiles]
   );
 
+  // 区分除内置公共空间入口外，当前目录是否已拿到真实条目
+  const realDisplayCount = useMemo(
+    () => sortedDisplayFiles.filter((f) => f.id !== 'folder_public_root').length,
+    [sortedDisplayFiles]
+  );
+
   const handleToggleSort = (field: SortField) => {
     if (sortField === field) {
       setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -268,7 +284,7 @@ export default function FileCenter() {
       currentFolderId && currentFolderId !== 'folder_public_root'
         ? currentFolderId.replace(/^(pub_|pri_)/, '')
         : '';
-    loadServerFiles(isInPublicSpace, virtualSubPath);
+    loadServerFiles(isInPublicSpace, virtualSubPath, false);
     if (isAdmin) loadAuditLogs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentFolderId, isInPublicSpace, currentUser]);
@@ -282,24 +298,22 @@ export default function FileCenter() {
         ? currentFolderId.replace(/^(pub_|pri_)/, '')
         : '';
     try {
-      await loadServerFiles(isInPublicSpace, virtualSubPath);
+      await loadServerFiles(isInPublicSpace, virtualSubPath, false);
       await loadStorageStats();
       if (isAdmin) {
         await loadAuditLogs();
       }
     } finally {
-      setTimeout(() => setIsRefreshing(false), 500);
+      setTimeout(() => setIsRefreshing(false), 400);
     }
   };
 
-  // 批量打包 ZIP 下载（支持多文件与文件夹混合勾选）
   const handleBatchDownload = async (targetIds: string[]) => {
     const targets = files.filter(
       (f) => targetIds.includes(f.id) && f.id !== 'folder_public_root'
     );
     if (targets.length === 0) return;
 
-    // 若仅选中了单个普通文件，直接走原生单文件流下载更快捷
     if (targets.length === 1 && !targets[0].isFolder) {
       const singlePath = targets[0].virtualPath || targets[0].name;
       window.open(api.files.getDownloadUrl(singlePath, isInPublicSpace), '_blank');
@@ -482,7 +496,7 @@ export default function FileCenter() {
           );
         }
         updateTaskProgress(taskId, 100, 'success');
-        loadServerFiles(isInPublicSpace, virtualParent);
+        loadServerFiles(isInPublicSpace, virtualParent, true);
         if (isInPublicSpace && isAdmin) loadAuditLogs();
       } catch (err) {
         console.error('上传失败', err);
@@ -519,20 +533,29 @@ export default function FileCenter() {
     gridTemplateColumns: `${colWidths.name}px ${colWidths.type}px ${colWidths.size}px ${colWidths.uploadTime}px minmax(155px, 1fr)`
   };
 
+  // 双层空间环形图：底层静态空轨道立即呈现；上层按真实占比从 0° 平滑绘制已用部分，彻底消除满条回缩跳变
   const freeBytes = Math.max(0, storageStats.totalQuotaBytes - storageStats.usedBytes);
-  const freeSliceColor = 'var(--chart-free, #374151)';
-
-  const storageChartData = [
+  const trackData = [
+    {
+      name: '剩余空间',
+      value: storageLoaded ? Math.max(1, freeBytes) : storageStats.totalQuotaBytes
+    }
+  ];
+  const usageSlices = [
     ...(storageStats.filesBytes > 0
       ? [{ name: '文件占用', value: storageStats.filesBytes, color: '#3b82f6' }]
       : []),
     ...(storageStats.notesBytes > 0
       ? [{ name: '笔记占用', value: storageStats.notesBytes, color: '#10b981' }]
-      : []),
-    ...(freeBytes > 0 || storageStats.usedBytes === 0
-      ? [{ name: '剩余空间', value: freeBytes > 0 ? freeBytes : storageStats.totalQuotaBytes, color: freeSliceColor }]
       : [])
   ];
+  const rawUsedRatio = storageStats.totalQuotaBytes > 0
+    ? Math.min(1, storageStats.usedBytes / storageStats.totalQuotaBytes)
+    : 0;
+  const minVisibleSweep =
+    (storageStats.filesBytes > 0 ? 5 : 0) + (storageStats.notesBytes > 0 ? 5 : 0);
+  const usedSweepDeg =
+    usageSlices.length > 0 ? Math.min(360, Math.max(minVisibleSweep, rawUsedRatio * 360)) : 0;
 
   return (
     <div className="h-full w-full bg-[#1e2128] text-gray-200 p-3 md:p-6 pb-16 md:pb-6 flex flex-col relative select-none overflow-hidden">
@@ -564,47 +587,94 @@ export default function FileCenter() {
         </button>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-6 flex-1 overflow-hidden">
-        {/* 左侧控制区 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-6 flex-1 min-h-0 overflow-hidden">
+        {/* 左侧控制区（单一外层滚动条，包含存储仪表盘 + 上传面板 + 传输队列） */}
         <div
           className={`
             ${
-              showMobileUploadPanel ? 'flex max-h-96 lg:max-h-none' : 'hidden lg:flex'
-            } flex-col gap-4 md:gap-5 overflow-y-auto pr-1 shrink-0`}
+              showMobileUploadPanel ? 'flex max-h-[55vh] lg:max-h-none' : 'hidden lg:flex'
+            } flex-col gap-4 md:gap-5 overflow-y-auto pr-1 min-h-0`}
         >
-          {/* 存储空间仪表盘 */}
+          {/* 存储空间仪表盘（双层结构：首屏即有空轨道，数据到达后从 0° 直接绘制真实用量） */}
           <div className="bg-[#2a2d35] p-4 md:p-5 rounded-lg shadow-lg shrink-0">
-            <h2
-              style={{ color: 'var(--text-primary)', borderColor: 'var(--border-main)' }}
-              className="text-sm md:text-base font-semibold mb-3 border-b pb-2"
+            <div
+              style={{ borderColor: 'var(--border-main)' }}
+              className="flex items-center justify-between mb-3 border-b pb-2"
             >
-              存储空间使用情况
-            </h2>
+              <h2
+                style={{ color: 'var(--text-primary)' }}
+                className="text-sm md:text-base font-semibold"
+              >
+                存储空间使用情况
+              </h2>
+              {storageError && (
+                <button
+                  type="button"
+                  onClick={() => void loadStorageStats()}
+                  className="inline-flex items-center gap-1 text-[11px] text-rose-400 hover:text-rose-300"
+                  title={storageError}
+                >
+                  <RefreshCw size={11} />
+                  <span>重试统计</span>
+                </button>
+              )}
+            </div>
+
             <div className="h-36 md:h-40 relative">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
+                  {/* 底层完整 360° 静态空轨道，首屏渲染即就绪 */}
                   <Pie
-                    data={storageChartData}
+                    data={trackData}
+                    dataKey="value"
                     innerRadius="68%"
                     outerRadius="90%"
-                    dataKey="value"
+                    startAngle={90}
+                    endAngle={-270}
                     stroke="none"
-                    minAngle={storageStats.usedBytes > 0 ? 4 : 0}
-                    paddingAngle={storageStats.filesBytes > 0 && storageStats.notesBytes > 0 ? 1 : 0}
+                    isAnimationActive={false}
                   >
-                    {storageChartData.map((entry, index) => (
-                      <Cell
-                        key={`cell-${index}`}
-                        fill={entry.color}
-                        style={entry.name === '剩余空间' ? { fill: 'var(--chart-free, #374151)' } : undefined}
-                      />
-                    ))}
+                    <Cell fill="var(--chart-free, #374151)" />
                   </Pie>
+
+                  {/* 上层真实用量扇区：数据到达后再从 0° 平滑绘制至真实占比 */}
+                  {storageLoaded && usageSlices.length > 0 && (
+                    <Pie
+                      data={usageSlices}
+                      dataKey="value"
+                      innerRadius="68%"
+                      outerRadius="90%"
+                      startAngle={90}
+                      endAngle={90 - usedSweepDeg}
+                      stroke="none"
+                      minAngle={4}
+                      paddingAngle={usageSlices.length > 1 ? 1 : 0}
+                      isAnimationActive={true}
+                      animationBegin={0}
+                      animationDuration={550}
+                      animationEasing="ease-out"
+                    >
+                      {usageSlices.map((entry, index) => (
+                        <Cell key={`usage-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                  )}
+
                   <Tooltip
-                    formatter={(value: unknown, name: unknown) => [
-                      `${formatBytes(Number(value) || 0)} (${formatQuotaPercent(Number(value) || 0, storageStats.totalQuotaBytes)})`,
-                      String(name ?? '')
-                    ]}
+                    formatter={(value: unknown, name: unknown) => {
+                      const label = String(name ?? '');
+                      if (label === '剩余空间') {
+                        return [
+                          `${formatBytes(freeBytes)} (${formatQuotaPercent(freeBytes, storageStats.totalQuotaBytes)})`,
+                          label
+                        ];
+                      }
+                      const num = Number(value) || 0;
+                      return [
+                        `${formatBytes(num)} (${formatQuotaPercent(num, storageStats.totalQuotaBytes)})`,
+                        label
+                      ];
+                    }}
                     contentStyle={{
                       backgroundColor: 'var(--bg-surface-alt)',
                       borderColor: 'var(--border-main)',
@@ -621,11 +691,17 @@ export default function FileCenter() {
                   style={{ color: 'var(--text-primary)' }}
                   className="text-base md:text-lg font-bold"
                 >
-                  {formatBytes(storageStats.usedBytes)}
+                  {storageLoaded ? formatBytes(storageStats.usedBytes) : '加载中...'}
                 </span>
                 <span style={{ color: 'var(--text-secondary)' }} className="text-[11px]">
-                  / {formatBytes(storageStats.totalQuotaBytes)} (
-                  {formatQuotaPercent(storageStats.usedBytes, storageStats.totalQuotaBytes)})
+                  {storageLoaded
+                    ? `/ ${formatBytes(storageStats.totalQuotaBytes)} (${formatQuotaPercent(
+                        storageStats.usedBytes,
+                        storageStats.totalQuotaBytes
+                      )})`
+                    : storageError
+                      ? '统计获取失败'
+                      : `/ ${formatBytes(storageStats.totalQuotaBytes)}`}
                 </span>
               </div>
             </div>
@@ -643,7 +719,7 @@ export default function FileCenter() {
                   <span>文件</span>
                 </span>
                 <span style={{ color: 'var(--text-primary)' }} className="font-semibold truncate ml-1">
-                  {formatBytes(storageStats.filesBytes)}
+                  {storageLoaded ? formatBytes(storageStats.filesBytes) : '--'}
                 </span>
               </div>
               <div
@@ -655,7 +731,7 @@ export default function FileCenter() {
                   <span>笔记</span>
                 </span>
                 <span style={{ color: 'var(--text-primary)' }} className="font-semibold truncate ml-1">
-                  {formatBytes(storageStats.notesBytes)}
+                  {storageLoaded ? formatBytes(storageStats.notesBytes) : '--'}
                 </span>
               </div>
             </div>
@@ -754,9 +830,9 @@ export default function FileCenter() {
             )}
           </div>
 
-          {/* 实时传输队列看板 */}
+          {/* 实时传输队列看板（取消内部独立滚动条，自然撑开并与左侧父容器共用同一滚动条） */}
           {myTasks.length > 0 && (
-            <div className="bg-[#2a2d35] p-4 md:p-5 rounded-lg shadow-lg flex-1 overflow-y-auto">
+            <div className="bg-[#2a2d35] p-4 md:p-5 rounded-lg shadow-lg shrink-0">
               <div className="flex justify-between items-center mb-3 border-b border-gray-600 pb-2">
                 <h2 className="text-sm md:text-base font-semibold">传输队列</h2>
                 <span className="text-xs text-blue-400">
@@ -797,8 +873,8 @@ export default function FileCenter() {
         </div>
 
         {/* 右侧文件列表主区 */}
-        <div className="lg:col-span-2 bg-[#2a2d35] p-3 md:p-5 rounded-lg shadow-lg flex flex-col overflow-hidden">
-          <div className="flex flex-wrap justify-between items-center gap-2 mb-3 border-b border-gray-600 pb-2.5">
+        <div className="lg:col-span-2 bg-[#2a2d35] p-3 md:p-5 rounded-lg shadow-lg flex flex-col min-h-0 overflow-hidden">
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3 border-b border-gray-600 pb-2.5 shrink-0">
             {/* 面包屑路径导航 */}
             <div className="flex items-center flex-wrap text-xs md:text-sm font-semibold text-gray-300">
               <button
@@ -864,7 +940,6 @@ export default function FileCenter() {
 
             {/* 右侧功能与批量操作按钮组 */}
             <div className="flex items-center flex-wrap gap-1.5">
-              {/* 批量选中操作栏：新增批量打包下载（支持文件与多级文件夹混合勾选） */}
               {selectedFileIds.length > 0 && canSelectItems && (
                 <div className="flex items-center flex-wrap gap-1.5 bg-[#1e2128] border border-blue-500/40 px-2 py-1 rounded-lg">
                   <span className="text-[11px] text-blue-400 font-medium px-1">
@@ -931,7 +1006,6 @@ export default function FileCenter() {
                 </div>
               )}
 
-              {/* 剪贴板粘贴状态栏 */}
               {clipboard && clipboard.items.length > 0 && !isGuest && (
                 <div className="flex items-center gap-1 bg-yellow-950/40 border border-yellow-600/50 px-2.5 py-1 rounded-lg">
                   <button
@@ -963,7 +1037,7 @@ export default function FileCenter() {
                   className="text-gray-300 hover:text-white flex items-center gap-1 text-xs bg-[#323640] hover:bg-[#3d424e] px-2.5 py-1.5 rounded transition-colors"
                   title="刷新当前文件夹内容"
                 >
-                  <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-blue-400' : 'text-blue-400'} />
+                  <RefreshCw size={13} className={isRefreshing || isLoading ? 'animate-spin text-blue-400' : 'text-blue-400'} />
                   <span>刷新</span>
                 </button>
               )}
@@ -990,14 +1064,35 @@ export default function FileCenter() {
             </div>
           </div>
 
+          {/* 已有缓存列表但手动刷新失败时的顶部轻提示 */}
+          {loadError && realDisplayCount > 0 && (
+            <div className="mb-2 px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-300 shrink-0">
+              <span className="flex items-center gap-1.5 truncate">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span className="truncate">刷新失败：{loadError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleManualRefresh}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 shrink-0"
+              >
+                <RefreshCw size={11} />
+                <span>重试</span>
+              </button>
+            </div>
+          )}
+
           {/* 表格横向滚动与可拖拽列宽容器 */}
-          <div className="flex-1 overflow-auto">
+          <div className="flex-1 overflow-auto min-h-0">
             <div className="min-w-max">
               <div
                 style={gridTemplateStyle}
                 className="grid items-center text-xs text-gray-400 font-semibold border-b border-gray-700 pb-2 mb-1 sticky top-0 bg-[#2a2d35] z-10"
               >
                 <div className="relative flex items-center gap-2 pr-3 overflow-hidden">
+                  {/* 拖拽手柄列占位，保证表头勾选框与列表行勾选框严格垂直对齐 */}
+                  {!isGuest && <span className="w-4 shrink-0" />}
+
                   {canSelectItems && selectableIds.length > 0 && (
                     <button
                       onClick={() =>
@@ -1077,7 +1172,21 @@ export default function FileCenter() {
                 <div className="text-right pr-2">操作</div>
               </div>
 
-              {sortedDisplayFiles.length === 0 ? (
+              {/* 加载中 / 加载失败 / 文件行列表 */}
+              {isLoading && realDisplayCount === 0 ? (
+                <ViewStatePanel
+                  status="loading"
+                  title="正在加载文件列表..."
+                  message="正在从云端同步当前目录内容，请稍候"
+                />
+              ) : loadError && realDisplayCount === 0 ? (
+                <ViewStatePanel
+                  status="error"
+                  title="文件列表加载失败"
+                  message={loadError}
+                  onRetry={handleManualRefresh}
+                />
+              ) : sortedDisplayFiles.length === 0 ? (
                 <div className="text-center text-gray-500 py-12 text-sm">当前文件夹为空</div>
               ) : (
                 sortedDisplayFiles.map((file) => {
@@ -1087,22 +1196,24 @@ export default function FileCenter() {
                   const isBeingDragged = draggedNodeIds.includes(file.id);
                   const isSelected = selectedFileIds.includes(file.id);
                   const isInClipboard = clipboard?.items.some((i) => i.id === file.id);
+                  const isRowClickable =
+                    file.isFolder || (canSelectItems && file.id !== 'folder_public_root');
 
                   return (
                     <div
                       key={file.id}
+                      data-file-row="true"
                       style={gridTemplateStyle}
-                      draggable={isItemDraggable}
-                      onDragStart={(e) => {
-                        e.stopPropagation();
-                        const batchIds = isSelected ? selectedFileIds : [file.id];
-                        e.dataTransfer.setData('text/plain', JSON.stringify(batchIds));
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggedNodeIds(batchIds);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedNodeIds([]);
-                        setDropTargetId(null);
+                      onClick={() => {
+                        if (file.isFolder) {
+                          enterFolder?.(file.id, file.name);
+                        } else if (canSelectItems && file.id !== 'folder_public_root') {
+                          setSelectedFileIds((prev) =>
+                            prev.includes(file.id)
+                              ? prev.filter((id) => id !== file.id)
+                              : [...prev, file.id]
+                          );
+                        }
                       }}
                       onDragOver={(e) => {
                         if (
@@ -1146,29 +1257,65 @@ export default function FileCenter() {
                           ? 'bg-blue-950/30 border-gray-700/60 hover:bg-[#323640]'
                           : 'border-gray-700/60 hover:bg-[#323640]'
                       } ${isBeingDragged ? 'opacity-35 border-dashed border-gray-500' : ''} ${
-                        isItemDraggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+                        isRowClickable ? 'cursor-pointer' : 'cursor-default'
                       }`}
                     >
                       <div className="flex items-center gap-2 text-gray-300 truncate pr-3">
-                        {canSelectItems && file.id !== 'folder_public_root' && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedFileIds((prev) =>
-                                prev.includes(file.id)
-                                  ? prev.filter((id) => id !== file.id)
-                                  : [...prev, file.id]
-                              );
-                            }}
-                            className="text-gray-400 hover:text-blue-400 shrink-0"
-                          >
-                            {isSelected ? (
-                              <CheckSquare size={14} className="text-blue-400" />
-                            ) : (
-                              <Square size={14} />
-                            )}
-                          </button>
-                        )}
+                        {/* 专属 6 点拖拽手柄（放在复选框左侧，仅悬停手柄显示拖拽手势） */}
+                        {!isGuest &&
+                          (isItemDraggable ? (
+                            <div
+                              draggable
+                              onClick={(e) => e.stopPropagation()}
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                const batchIds = isSelected ? selectedFileIds : [file.id];
+                                e.dataTransfer.setData('text/plain', JSON.stringify(batchIds));
+                                e.dataTransfer.effectAllowed = 'move';
+                                const rowEl = e.currentTarget.closest(
+                                  '[data-file-row="true"]'
+                                ) as HTMLElement | null;
+                                if (rowEl && e.dataTransfer.setDragImage) {
+                                  e.dataTransfer.setDragImage(rowEl, 24, 18);
+                                }
+                                setDraggedNodeIds(batchIds);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedNodeIds([]);
+                                setDropTargetId(null);
+                              }}
+                              className="w-4 h-5 flex items-center justify-center text-gray-500 hover:text-gray-200 cursor-grab active:cursor-grabbing shrink-0 rounded hover:bg-gray-700/40 transition-colors"
+                              title="按住拖动以移动文件或文件夹"
+                            >
+                              <GripVertical size={13} />
+                            </div>
+                          ) : (
+                            <span className="w-4 shrink-0" />
+                          ))}
+
+                        {canSelectItems &&
+                          (file.id !== 'folder_public_root' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedFileIds((prev) =>
+                                  prev.includes(file.id)
+                                    ? prev.filter((id) => id !== file.id)
+                                    : [...prev, file.id]
+                                );
+                              }}
+                              className="text-gray-400 hover:text-blue-400 shrink-0"
+                            >
+                              {isSelected ? (
+                                <CheckSquare size={14} className="text-blue-400" />
+                              ) : (
+                                <Square size={14} />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="w-3.5 shrink-0" />
+                          ))}
 
                         {file.isFolder ? (
                           <span className="text-yellow-500 text-sm shrink-0">📁</span>
@@ -1178,12 +1325,9 @@ export default function FileCenter() {
                         <span
                           className={`truncate ${
                             file.isFolder
-                              ? 'cursor-pointer hover:text-blue-400 hover:underline font-medium'
+                              ? 'group-hover:text-blue-400 font-medium transition-colors'
                               : ''
                           }`}
-                          onClick={() =>
-                            file.isFolder && enterFolder && enterFolder(file.id, file.name)
-                          }
                           title={file.name}
                         >
                           {file.name}
@@ -1210,7 +1354,10 @@ export default function FileCenter() {
                       <div className="px-2 text-gray-400 truncate">{formatBytes(file.size)}</div>
                       <div className="px-2 text-gray-500 truncate">{file.uploadTime}</div>
 
-                      <div className="pr-2 text-right opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity flex items-center justify-end gap-2">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="pr-2 text-right opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity flex items-center justify-end gap-2"
+                      >
                         {file.id !== 'folder_public_root' && (
                           <button
                             type="button"

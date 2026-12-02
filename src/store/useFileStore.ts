@@ -59,6 +59,9 @@ export interface FileStore {
   tasks: UploadTask[];
   clipboard: ClipboardState | null;
   operationLogs: OperationLog[];
+  isLoading: boolean;
+  loadError: string | null;
+  hasLoaded: boolean;
 
   enterFolder: (id: string, name: string) => void;
   goToBreadcrumb: (index: number) => void;
@@ -80,7 +83,7 @@ export interface FileStore {
   ) => Promise<void>;
   pasteClipboard: (targetParentId: string | null) => Promise<void>;
   updateFileShare: (ids: string | string[], sharedWithUserIds: string[]) => Promise<void>;
-  loadServerFiles: (isPublic: boolean, subPath?: string) => Promise<void>;
+  loadServerFiles: (isPublic: boolean, subPath?: string, silent?: boolean) => Promise<void>;
   loadAuditLogs: () => Promise<void>;
   setClipboard: (item: ClipboardState | null) => void;
   addTask: (task: UploadTask) => void;
@@ -173,6 +176,8 @@ function savePersistedPath(path: PathNode[]) {
   }
 }
 
+let latestFileLoadSeq = 0;
+
 export const useFileStore = create<FileStore>((set, get) => ({
   files: [
     {
@@ -190,6 +195,9 @@ export const useFileStore = create<FileStore>((set, get) => ({
   tasks: [],
   clipboard: null,
   operationLogs: [],
+  isLoading: false,
+  loadError: null,
+  hasLoaded: false,
 
   enterFolder: (id, name) =>
     set((state) => {
@@ -205,9 +213,14 @@ export const useFileStore = create<FileStore>((set, get) => ({
       return { currentPath: nextPath };
     }),
 
-  loadServerFiles: async (isPublic, subPath = '') => {
+  loadServerFiles: async (isPublic, subPath = '', silent = false) => {
+    const seq = ++latestFileLoadSeq;
+    if (!silent) {
+      set({ isLoading: true, loadError: null });
+    }
     try {
       const serverNodes = (await api.files.list(isPublic, subPath)) as unknown as FileNode[];
+      if (seq !== latestFileLoadSeq) return;
       set((state) => {
         const targetParentId = subPath
           ? isPublic
@@ -219,10 +232,20 @@ export const useFileStore = create<FileStore>((set, get) => ({
         const filtered = state.files.filter(
           (f) => f.id === 'folder_public_root' || f.parentId !== targetParentId
         );
-        return { files: [...filtered, ...serverNodes] };
+        return {
+          files: [...filtered, ...serverNodes],
+          isLoading: false,
+          loadError: null,
+          hasLoaded: true
+        };
       });
     } catch (err) {
+      if (seq !== latestFileLoadSeq) return;
       console.error('同步服务器文件失败', err);
+      set({
+        isLoading: false,
+        loadError: err instanceof Error ? err.message : '加载目录文件失败，请检查网络连接'
+      });
     }
   },
 

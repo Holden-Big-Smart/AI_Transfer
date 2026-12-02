@@ -390,6 +390,7 @@ function CollapsibleCodeBlockView({
           <div className="p-2 bg-[#111318]">
             <SyntaxHighlightEditor
               value={code}
+              language={language}
               readOnly={!editor.isEditable}
               wordWrap={wordWrap}
               onChange={(val) => updateAttributes({ code: val })}

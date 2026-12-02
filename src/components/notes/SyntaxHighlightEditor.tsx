@@ -1,63 +1,138 @@
 /* eslint-disable react-refresh/only-export-components */
 // src/components/notes/SyntaxHighlightEditor.tsx
-import { useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import { Compartment, EditorState, type Extension } from '@codemirror/state';
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  placeholder as cmPlaceholder
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  HighlightStyle,
+  StreamLanguage,
+  bracketMatching,
+  indentUnit,
+  syntaxHighlighting
+} from '@codemirror/language';
+import { tags } from '@lezer/highlight';
+import { python } from '@codemirror/lang-python';
+import { javascript } from '@codemirror/lang-javascript';
+import { sql } from '@codemirror/lang-sql';
+import { json } from '@codemirror/lang-json';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
 
-const TOKEN_REGEX =
-  /("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(#[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/|--[^\n]*)|(@[a-zA-Z_]\w*)|\b(def|class|return|import|from|as|if|elif|else|for|while|try|except|finally|with|async|await|yield|lambda|pass|break|continue|in|is|not|and|or|True|False|None|self|const|let|var|function|export|default|interface|type|SELECT|FROM|WHERE|INSERT|INTO|UPDATE|DELETE|JOIN|LEFT|RIGHT|ON|GROUP|BY|ORDER|LIMIT|CREATE|TABLE|DROP|ALTER|VALUES|SET|AND|OR|NOT|NULL)\b|\b(print|len|range|str|int|float|list|dict|set|tuple|open|super|isinstance|enumerate|zip|map|filter|Exception|Promise|Array|Object|String|Number|Boolean|console|window|document)\b|\b([a-zA-Z_]\w*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/g;
-
-function escapeHtml(str: string): string {
-  return str
+// 保留导出以兼容任何历史引用
+export function highlightCodeToHtml(code: string): string {
+  return (code || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
 
-export function highlightCodeToHtml(code: string): string {
-  if (!code) return '';
-  let result = '';
-  let lastIndex = 0;
-  TOKEN_REGEX.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = TOKEN_REGEX.exec(code)) !== null) {
-    if (match.index > lastIndex) {
-      result += escapeHtml(code.slice(lastIndex, match.index));
-    }
-    const [full, strTok, commentTok, decoratorTok, kwTok, builtinTok, funcTok, numTok] = match;
-    const safe = escapeHtml(full);
-
-    if (strTok) {
-      result += `<span class="code-tok-str">${safe}</span>`;
-    } else if (commentTok) {
-      result += `<span class="code-tok-comment">${safe}</span>`;
-    } else if (decoratorTok) {
-      result += `<span class="code-tok-decorator">${safe}</span>`;
-    } else if (kwTok) {
-      result += `<span class="code-tok-kw">${safe}</span>`;
-    } else if (builtinTok) {
-      result += `<span class="code-tok-builtin">${safe}</span>`;
-    } else if (funcTok) {
-      result += `<span class="code-tok-func">${safe}</span>`;
-    } else if (numTok) {
-      result += `<span class="code-tok-num">${safe}</span>`;
-    } else {
-      result += safe;
-    }
-    lastIndex = TOKEN_REGEX.lastIndex;
+function resolveLanguageExtension(lang?: string): Extension {
+  const key = (lang || 'python').toLowerCase().trim();
+  if (key === 'typescript' || key === 'ts' || key === 'tsx') {
+    return javascript({ typescript: true, jsx: true });
   }
-
-  if (lastIndex < code.length) {
-    result += escapeHtml(code.slice(lastIndex));
+  if (key === 'javascript' || key === 'js' || key === 'jsx') {
+    return javascript({ typescript: false, jsx: true });
   }
-  if (code.endsWith('\n')) {
-    result += ' ';
+  if (key === 'sql') {
+    return sql();
   }
-  return result;
+  if (key === 'json') {
+    return json();
+  }
+  if (key === 'bash' || key === 'sh' || key === 'shell') {
+    return StreamLanguage.define(shell);
+  }
+  return python();
 }
+
+const themeHighlightStyle = HighlightStyle.define([
+  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: 'var(--tok-str)' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: 'var(--tok-comment)', fontStyle: 'italic' },
+  { tag: [tags.meta, tags.annotation], color: 'var(--tok-decorator)' },
+  {
+    tag: [
+      tags.keyword,
+      tags.controlKeyword,
+      tags.definitionKeyword,
+      tags.moduleKeyword,
+      tags.operatorKeyword,
+      tags.bool,
+      tags.null
+    ],
+    color: 'var(--tok-kw)',
+    fontWeight: '600'
+  },
+  { tag: [tags.standard(tags.variableName), tags.typeName, tags.className], color: 'var(--tok-builtin)' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: 'var(--tok-func)' },
+  { tag: [tags.number, tags.integer, tags.float], color: 'var(--tok-num)' },
+  { tag: [tags.propertyName, tags.attributeName], color: 'var(--tok-func)' }
+]);
+
+const baseEditorTheme = EditorView.theme({
+  '&': {
+    backgroundColor: 'var(--bg-code)',
+    color: 'var(--code-text)',
+    fontSize: '12px',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+    width: '100%'
+  },
+  '.cm-scroller': {
+    overflow: 'auto',
+    fontFamily: 'inherit',
+    lineHeight: '1.6'
+  },
+  '.cm-content': {
+    padding: '12px 14px',
+    caretColor: 'var(--code-caret)'
+  },
+  '.cm-line': {
+    padding: '0 2px'
+  },
+  '.cm-gutters': {
+    backgroundColor: 'var(--bg-code-gutter)',
+    color: 'var(--text-subtle)',
+    borderRight: '1px solid var(--border-subtle)',
+    userSelect: 'none'
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    padding: '0 10px 0 12px',
+    minWidth: '40px'
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'rgba(59, 130, 246, 0.08)'
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'rgba(59, 130, 246, 0.14)',
+    color: 'var(--text-secondary)'
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--code-caret)',
+    borderLeftWidth: '1.5px'
+  },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': {
+    backgroundColor: 'rgba(59, 130, 246, 0.34) !important'
+  },
+  '.cm-placeholder': {
+    color: 'var(--code-placeholder)'
+  },
+  '&.cm-focused': {
+    outline: 'none'
+  }
+});
 
 export interface HighlightEditorProps {
   value: string;
   onChange: (val: string) => void;
+  language?: string;
   placeholder?: string;
   minHeightClass?: string;
   autoHeight?: boolean;
@@ -68,95 +143,142 @@ export interface HighlightEditorProps {
 export function SyntaxHighlightEditor({
   value,
   onChange,
+  language = 'python',
   placeholder = '# 在此输入或粘贴代码...',
   minHeightClass = 'h-full',
   autoHeight = false,
   wordWrap = false,
   readOnly = false
 }: HighlightEditorProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const preRef = useRef<HTMLPreElement>(null);
-  const gutterRef = useRef<HTMLDivElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const onChangeRef = useRef(onChange);
+  const applyingExternalRef = useRef(false);
 
-  const handleScroll = () => {
-    if (!textareaRef.current) return;
-    const { scrollTop, scrollLeft } = textareaRef.current;
-    if (preRef.current) {
-      preRef.current.scrollTop = scrollTop;
-      preRef.current.scrollLeft = scrollLeft;
-    }
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = scrollTop;
-    }
-  };
+  const langComp = useMemo(() => new Compartment(), []);
+  const wrapComp = useMemo(() => new Compartment(), []);
+  const readOnlyComp = useMemo(() => new Compartment(), []);
+  const placeholderComp = useMemo(() => new Compartment(), []);
+  const layoutComp = useMemo(() => new Compartment(), []);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (readOnly) return;
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const el = e.currentTarget;
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      const next = value.substring(0, start) + '    ' + value.substring(end);
-      onChange(next);
-      setTimeout(() => {
-        el.selectionStart = el.selectionEnd = start + 4;
-      }, 0);
-    }
-  };
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
 
-  const lineCount = Math.max(1, value.split('\n').length);
-  const extraWrapLines = wordWrap
-    ? value.split('\n').reduce((acc, l) => acc + Math.floor(l.length / 75), 0)
-    : 0;
-  const computedHeight = autoHeight
-    ? `${Math.min(560, Math.max(130, (lineCount + extraWrapLines) * 24 + 36))}px`
-    : undefined;
+  const buildLayoutTheme = (isAutoHeight: boolean) =>
+    EditorView.theme(
+      isAutoHeight
+        ? {
+            '&': { maxHeight: '560px', minHeight: '130px' },
+            '.cm-scroller': { maxHeight: '560px', minHeight: '130px' },
+            '.cm-content': { minHeight: '106px' }
+          }
+        : {
+            '&': { height: '100%' },
+            '.cm-scroller': { height: '100%' }
+          }
+    );
+
+  // 初始化 CodeMirror 6 实例
+  useEffect(() => {
+    const parent = hostRef.current;
+    if (!parent) return;
+
+    const state = EditorState.create({
+      doc: value || '',
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        drawSelection(),
+        bracketMatching(),
+        indentUnit.of('    '),
+        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
+        syntaxHighlighting(themeHighlightStyle),
+        baseEditorTheme,
+        layoutComp.of(buildLayoutTheme(autoHeight)),
+        langComp.of(resolveLanguageExtension(language)),
+        wrapComp.of(wordWrap ? EditorView.lineWrapping : []),
+        readOnlyComp.of([
+          EditorState.readOnly.of(readOnly),
+          EditorView.editable.of(!readOnly)
+        ]),
+        placeholderComp.of(cmPlaceholder(placeholder)),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !applyingExternalRef.current) {
+            onChangeRef.current(update.state.doc.toString());
+          }
+        })
+      ]
+    });
+
+    const view = new EditorView({ state, parent });
+    viewRef.current = view;
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 同步外部文档内容（切换页签或远端更新时无损同步，不打断本地编辑）
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    const next = value || '';
+    if (next !== current) {
+      applyingExternalRef.current = true;
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: next }
+      });
+      applyingExternalRef.current = false;
+    }
+  }, [value]);
+
+  // 动态切换语法语言、自动换行、只读态、占位文案与高度模式
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: langComp.reconfigure(resolveLanguageExtension(language))
+    });
+  }, [language, langComp]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: wrapComp.reconfigure(wordWrap ? EditorView.lineWrapping : [])
+    });
+  }, [wordWrap, wrapComp]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlyComp.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly)
+      ])
+    });
+  }, [readOnly, readOnlyComp]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: placeholderComp.reconfigure(cmPlaceholder(placeholder))
+    });
+  }, [placeholder, placeholderComp]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: layoutComp.reconfigure(buildLayoutTheme(autoHeight))
+    });
+  }, [autoHeight, layoutComp]);
 
   return (
     <div
-      style={computedHeight ? { height: computedHeight } : undefined}
-      className={`relative w-full ${minHeightClass} bg-[#111318] border border-gray-800 rounded-xl overflow-hidden flex focus-within:border-blue-500/60 transition-colors`}
+      className={`cm-code-wrapper relative w-full ${
+        autoHeight ? '' : minHeightClass
+      } bg-[#111318] border border-gray-800 rounded-xl overflow-hidden focus-within:border-blue-500/60 transition-colors`}
     >
-      {!wordWrap && (
-        <div
-          ref={gutterRef}
-          className="w-11 py-4 bg-[#151820] border-r border-gray-800/80 text-right pr-2.5 font-mono text-xs leading-6 text-gray-600 select-none overflow-hidden shrink-0"
-        >
-          {Array.from({ length: lineCount }).map((_, idx) => (
-            <div key={idx}>{idx + 1}</div>
-          ))}
-        </div>
-      )}
-
-      <div className="relative flex-1 h-full overflow-hidden">
-        <pre
-          ref={preRef}
-          aria-hidden="true"
-          className={`code-editor-pre absolute inset-0 m-0 p-4 font-mono text-xs leading-6 overflow-hidden pointer-events-none select-none ${
-            wordWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
-          }`}
-          dangerouslySetInnerHTML={{
-            __html: value
-              ? highlightCodeToHtml(value)
-              : `<span class="code-editor-placeholder">${escapeHtml(placeholder)}</span>`
-          }}
-        />
-        <textarea
-          ref={textareaRef}
-          value={value}
-          readOnly={readOnly}
-          onChange={(e) => !readOnly && onChange(e.target.value)}
-          onScroll={handleScroll}
-          onKeyDown={handleKeyDown}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoComplete="off"
-          className={`code-editor-textarea absolute inset-0 w-full h-full m-0 p-4 font-mono text-xs leading-6 bg-transparent text-transparent resize-none focus:outline-none select-text ${
-            wordWrap ? 'whitespace-pre-wrap break-all overflow-y-auto overflow-x-hidden' : 'whitespace-pre overflow-auto'
-          }`}
-        />
-      </div>
+      <div ref={hostRef} className={autoHeight ? 'w-full' : 'w-full h-full'} />
     </div>
   );
 }
