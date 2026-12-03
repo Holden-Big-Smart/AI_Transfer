@@ -987,3 +987,10 @@ html, body, #root {
   color: #f3f4f6 !important;
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
+
+/* ProseMirror Decoration.inline 暗色文字对比度自适应（仅作用于视图层，不污染存储 HTML） */
+.tiptap-editor .dark-contrast-boosted,
+.tiptap-editor .dark-contrast-boosted span,
+.tiptap-editor .dark-contrast-boosted mark {
+  color: var(--boosted-color) !important;
+}
