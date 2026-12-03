@@ -2,10 +2,10 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   FolderPlus, Plus, Trash2, Save, Copy, Check, Code2, FileText,
-  ChevronLeft, ChevronRight, Folder, Sparkles, RefreshCw, GripVertical,
+  Folder, RefreshCw, GripVertical,
   PanelLeftClose, PanelLeftOpen, WrapText, Globe, Lock, Download, Upload, X,
   Users, Eye, Pencil, Search, History, RotateCcw, AlertTriangle, FileArchive,
-  BookmarkPlus
+  BookmarkPlus, FilePlus2, FileCode2
 } from 'lucide-react';
 import {
   useNoteStore,
@@ -404,7 +404,7 @@ export default function Notes() {
   const { currentUser, noteAutoSave, setNoteAutoSave } = useAuthStore();
   const {
     folders, notes, selectedFolderId, activeNoteId, conflictState,
-    isLoading, loadError, hasLoaded,
+    isLoading, loadError, hasLoaded, codeWordWrap, toggleCodeWordWrap,
     clearConflictState, loadNotesData, checkRemoteVersion,
     setSelectedFolderId, setActiveNoteId,
     createFolder, deleteFolder, saveNote, moveNoteToFolder, movePageToNote,
@@ -439,17 +439,6 @@ export default function Notes() {
     return localStorage.getItem('notes_sidebar_collapsed') === 'true';
   });
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [wordWrap, setWordWrap] = useState<boolean>(() => {
-    return localStorage.getItem('notes_code_word_wrap') === 'true';
-  });
-
-  useEffect(() => {
-    const syncWrap = () => {
-      setWordWrap(localStorage.getItem('notes_code_word_wrap') === 'true');
-    };
-    window.addEventListener('notes_word_wrap_change', syncWrap);
-    return () => window.removeEventListener('notes_word_wrap_change', syncWrap);
-  }, []);
 
   // 导入 / 导出
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -491,6 +480,114 @@ export default function Notes() {
     targetNoteTitle: string;
     page: CodePage;
   } | null>(null);
+
+  // 双击页签原地改名 + 空名拦截弹窗状态
+  const [editingTab, setEditingTab] = useState<{
+    idx: number;
+    pageId: string;
+    originalTitle: string;
+  } | null>(null);
+  const [editingTabDraft, setEditingTabDraft] = useState('');
+  const [emptyTitleModalOpen, setEmptyTitleModalOpen] = useState(false);
+
+  const tabRenameInputRef = useRef<HTMLInputElement>(null);
+  const emptyTitleConfirmBtnRef = useRef<HTMLButtonElement>(null);
+  const emptyTitleModalOpenRef = useRef(false);
+  const skipNextRenameBlurRef = useRef(false);
+
+  // 切换笔记时自动退出页签改名状态
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEditingTab(null);
+    setEditingTabDraft('');
+    emptyTitleModalOpenRef.current = false;
+    setEmptyTitleModalOpen(false);
+  }, [activeNoteId]);
+
+  // 进入改名模式时自动聚焦并全选当前页签名
+  useEffect(() => {
+    if (!editingTab) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const el = tabRenameInputRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [editingTab]);
+
+  const startTabRename = (idx: number, page: CodePage) => {
+    if (!canEditActiveNote) return;
+    setActiveTabIdx(idx);
+    setEditingTab({ idx, pageId: page.id, originalTitle: page.title });
+    setEditingTabDraft(page.title);
+  };
+
+  const cancelTabRename = () => {
+    skipNextRenameBlurRef.current = true;
+    setEditingTab(null);
+    setEditingTabDraft('');
+    window.setTimeout(() => {
+      skipNextRenameBlurRef.current = false;
+    }, 0);
+  };
+
+  const commitTabRename = () => {
+    if (!editingTab || emptyTitleModalOpenRef.current) return;
+    const trimmed = editingTabDraft.trim();
+    if (!trimmed) {
+      emptyTitleModalOpenRef.current = true;
+      setEmptyTitleModalOpen(true);
+      return;
+    }
+
+    const targetId = editingTab.pageId;
+    const prevTitle = editingTab.originalTitle;
+    skipNextRenameBlurRef.current = true;
+    if (trimmed !== prevTitle) {
+      setCodePages((prev) =>
+        prev.map((p) => (p.id === targetId ? { ...p, title: trimmed } : p))
+      );
+      markDirty();
+    }
+    setEditingTab(null);
+    setEditingTabDraft('');
+    window.setTimeout(() => {
+      skipNextRenameBlurRef.current = false;
+    }, 0);
+  };
+
+  const handleConfirmEmptyTitleModal = () => {
+    emptyTitleModalOpenRef.current = false;
+    setEmptyTitleModalOpen(false);
+    if (!editingTab) return;
+    setEditingTabDraft(editingTab.originalTitle);
+    window.requestAnimationFrame(() => {
+      const el = tabRenameInputRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    });
+  };
+
+  // 空名弹窗打开时支持直接按 Enter 确认并自动聚焦全选复原后的名字
+  useEffect(() => {
+    if (!emptyTitleModalOpen) return;
+    window.requestAnimationFrame(() => {
+      emptyTitleConfirmBtnRef.current?.focus();
+    });
+    const onModalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleConfirmEmptyTitleModal();
+      }
+    };
+    window.addEventListener('keydown', onModalKeyDown, true);
+    return () => window.removeEventListener('keydown', onModalKeyDown, true);
+  });
 
   const importFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -908,15 +1005,6 @@ export default function Notes() {
         return next;
       });
     }
-  };
-
-  const handleToggleWordWrap = () => {
-    setWordWrap((prev) => {
-      const next = !prev;
-      localStorage.setItem('notes_code_word_wrap', String(next));
-      window.dispatchEvent(new CustomEvent('notes_word_wrap_change'));
-      return next;
-    });
   };
 
   const handleToggleAutoSave = async () => {
@@ -1562,14 +1650,6 @@ export default function Notes() {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1500);
-  };
-
-  const handleCopyAndNextPage = () => {
-    if (!currentPage) return;
-    copyText(getPageCopyableText(currentPage), `page_next_${activeTabIdx}`);
-    if (activeTabIdx < codePages.length - 1) {
-      setActiveTabIdx(activeTabIdx + 1);
-    }
   };
 
   return (
@@ -2268,8 +2348,8 @@ export default function Notes() {
           </div>
         )}
 
-        {/* 页面标签栏（支持同笔记排序 & 拖到左侧其他笔记卡片迁移） */}
-        <div className="px-3 md:px-6 py-2 bg-[#1d2027] border-b border-gray-800 flex items-center justify-between gap-2">
+        {/* 页面标签栏（6点手柄专属拖拽 + 双击页签原地改名 + 右侧统一开关风格操作组） */}
+        <div className="px-3 md:px-6 py-2 bg-[#1d2027] border-b border-gray-800 flex items-center justify-between gap-2 relative z-30">
           <div
             key={activeNoteId || 'empty'}
             onWheel={(e) => {
@@ -2277,24 +2357,18 @@ export default function Notes() {
                 e.currentTarget.scrollLeft += e.deltaY;
               }
             }}
-            className="flex items-center gap-1.5 overflow-x-auto py-1 flex-1"
+            className="flex items-center gap-1.5 overflow-x-auto py-1 flex-1 min-w-0"
           >
             {codePages.map((page, idx) => {
               const isNotePage = page.pageType === 'note';
               const isActive = activeTabIdx === idx;
               const isDragOver = dragOverTabIdx === idx && dragTabIdx !== idx;
+              const isEditingThis = editingTab?.pageId === page.id;
 
               return (
                 <div
                   key={page.id}
-                  draggable={canEditActiveNote}
-                  onDragStart={(e) => {
-                    if (!canEditActiveNote) return;
-                    setDraggedNoteId(null);
-                    setDragTabIdx(idx);
-                    e.dataTransfer.setData('application/x-note-page', page.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
+                  data-note-tab="true"
                   onDragOver={(e) => {
                     if (!canEditActiveNote || dragTabIdx === null) return;
                     e.preventDefault();
@@ -2308,13 +2382,19 @@ export default function Notes() {
                     e.preventDefault();
                     handleTabDrop(idx);
                   }}
-                  onDragEnd={() => {
-                    setDragTabIdx(null);
-                    setDragOverTabIdx(null);
-                    setDragOverNoteIdForPage(null);
+                  onClick={() => {
+                    if (!isEditingThis) setActiveTabIdx(idx);
                   }}
-                  onClick={() => setActiveTabIdx(idx)}
-                  title="可拖动调整页签顺序，或直接拖到左侧其他笔记中迁移该页"
+                  onDoubleClick={(e) => {
+                    if (!canEditActiveNote || isEditingThis) return;
+                    e.stopPropagation();
+                    startTabRename(idx, page);
+                  }}
+                  title={
+                    canEditActiveNote
+                      ? '双击修改页签名称；按住左侧六点图标可拖动排序或拖至左侧其他笔记'
+                      : page.title
+                  }
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs cursor-pointer border transition-all shrink-0 ${
                     isDragOver
                       ? 'border-yellow-400 bg-yellow-500/20 scale-105'
@@ -2325,21 +2405,97 @@ export default function Notes() {
                       : 'bg-[#14161b] border-gray-800 text-gray-400 hover:bg-[#252830] hover:text-gray-200'
                   }`}
                 >
-                  {canEditActiveNote && <GripVertical size={12} className="text-gray-500 -ml-1" />}
+                  {/* 仅 6 点图标触发拖拽（支持同笔记排序与拖至左侧其他笔记迁移） */}
+                  {canEditActiveNote && (
+                    <span
+                      draggable={!isEditingThis}
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onDragStart={(e) => {
+                        if (isEditingThis) {
+                          e.preventDefault();
+                          return;
+                        }
+                        e.stopPropagation();
+                        setDraggedNoteId(null);
+                        setDragTabIdx(idx);
+                        e.dataTransfer.setData('application/x-note-page', page.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        const tabEl = e.currentTarget.closest(
+                          '[data-note-tab="true"]'
+                        ) as HTMLElement | null;
+                        if (tabEl && e.dataTransfer.setDragImage) {
+                          e.dataTransfer.setDragImage(tabEl, 18, 14);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDragTabIdx(null);
+                        setDragOverTabIdx(null);
+                        setDragOverNoteIdForPage(null);
+                      }}
+                      className="inline-flex items-center justify-center -ml-1 px-0.5 py-0.5 rounded text-gray-500 hover:text-gray-200 cursor-grab active:cursor-grabbing shrink-0"
+                      title="按住拖动以调整页签顺序，或拖至左侧其他笔记卡片迁移该页"
+                    >
+                      <GripVertical size={12} />
+                    </span>
+                  )}
+
                   {isNotePage ? (
                     <FileText size={13} className="text-indigo-400 shrink-0" />
                   ) : (
                     <Code2 size={13} className="text-blue-400 shrink-0" />
                   )}
-                  <span>
-                    第 {idx + 1} 页: {page.title}
-                  </span>
-                  {canEditActiveNote && codePages.length > 1 && (
+
+                  {isEditingThis ? (
+                    <div
+                      className="flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <span className="shrink-0 opacity-75">第 {idx + 1} 页:</span>
+                      <input
+                        ref={tabRenameInputRef}
+                        type="text"
+                        value={editingTabDraft}
+                        onChange={(e) => setEditingTabDraft(e.target.value)}
+                        onCopy={(e) => e.stopPropagation()}
+                        onCut={(e) => e.stopPropagation()}
+                        onPaste={(e) => e.stopPropagation()}
+                        onBlur={() => {
+                          if (skipNextRenameBlurRef.current || emptyTitleModalOpenRef.current) {
+                            return;
+                          }
+                          commitTabRename();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            commitTabRename();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelTabRename();
+                          }
+                        }}
+                        className="w-32 md:w-40 bg-[#111318] border border-blue-500 rounded px-1.5 py-0.5 text-xs text-gray-100 font-normal focus:outline-none select-text"
+                      />
+                    </div>
+                  ) : (
+                    <span>
+                      第 {idx + 1} 页: {page.title}
+                    </span>
+                  )}
+
+                  {canEditActiveNote && codePages.length > 1 && !isEditingThis && (
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         handleRemovePage(idx);
                       }}
+                      onDoubleClick={(e) => e.stopPropagation()}
                       className="text-gray-500 hover:text-red-400 ml-1 px-0.5"
                       title="删除此页"
                     >
@@ -2351,112 +2507,94 @@ export default function Notes() {
             })}
           </div>
 
-          {canEditActiveNote && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                onClick={() => handleAddPageToFront('note')}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 transition-colors"
-              >
-                <Plus size={13} />
-                <span className="hidden sm:inline">新增笔记页</span>
-                <span className="sm:hidden">笔记页</span>
-              </button>
-              <button
-                onClick={() => handleAddPageToFront('code')}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 transition-colors"
-              >
-                <Plus size={13} />
-                <span className="hidden sm:inline">新增代码页</span>
-                <span className="sm:hidden">代码页</span>
-              </button>
-            </div>
-          )}
+          {/* 右侧统一"开关风格"图标按钮组：代码自动换行 / 一键复制本页 / 新增笔记页 / 新增代码页 */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {currentPage && (
+              <>
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={toggleCodeWordWrap}
+                    aria-label="代码自动换行"
+                    className={`theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      codeWordWrap ? 'is-active' : 'opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    <WrapText size={14} />
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-2 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+                    代码自动换行{codeWordWrap ? ' · 已开启' : ' · 已关闭'}
+                  </div>
+                </div>
+
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(getPageCopyableText(currentPage), `tab_${activeTabIdx}`)
+                    }
+                    aria-label="一键复制本页"
+                    className={`theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      copiedKey === `tab_${activeTabIdx}`
+                        ? 'is-active'
+                        : 'opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    {copiedKey === `tab_${activeTabIdx}` ? (
+                      <Check size={14} />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-2 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+                    {copiedKey === `tab_${activeTabIdx}` ? '已复制本页' : '一键复制本页'}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {canEditActiveNote && (
+              <>
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => handleAddPageToFront('note')}
+                    aria-label="新增笔记页"
+                    className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer opacity-85 hover:opacity-100"
+                  >
+                    <FilePlus2 size={14} />
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-2 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+                    新增笔记页
+                  </div>
+                </div>
+
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => handleAddPageToFront('code')}
+                    aria-label="新增代码页"
+                    className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer opacity-85 hover:opacity-100"
+                  >
+                    <FileCode2 size={14} />
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-2 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+                    新增代码页
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
-        {/* 次级页签信息与跨端复制控制条 */}
-        {currentPage && (
-          <div className="px-3 md:px-6 py-2 bg-[#191c23] border-b border-gray-800 flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] px-2 py-0.5 rounded bg-gray-800 text-gray-300">
-                {currentPage.pageType === 'note' ? '📝 富文本笔记页' : '💻 代码页'}
-              </span>
-              <input
-                type="text"
-                value={currentPage.title}
-                readOnly={!canEditActiveNote}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  updateCurrentPage((p) => ({ ...p, title: val }));
-                }}
-                className="bg-[#111318] border border-gray-700 rounded-lg px-2.5 py-1 text-xs text-blue-300 font-mono focus:outline-none focus:border-blue-500 w-36 md:w-44"
-              />
-              <span className="text-xs text-gray-500">
-                ({activeTabIdx + 1}/{codePages.length})
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                onClick={handleToggleWordWrap}
-                className={`flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${
-                  wordWrap
-                    ? 'bg-blue-600/25 border-blue-500/60 text-blue-300 font-medium'
-                    : 'bg-[#252830] border-gray-700 text-gray-400 hover:text-gray-200'
-                }`}
-                title="切换代码区域是否自动折行"
-              >
-                <WrapText size={13} />
-                <span>自动换行</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTabIdx((prev) => Math.max(0, prev - 1))}
-                disabled={activeTabIdx === 0}
-                className="p-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 disabled:opacity-40 text-gray-300"
-                title="上一页"
-              >
-                <ChevronLeft size={15} />
-              </button>
-              <button
-                onClick={() => setActiveTabIdx((prev) => Math.min(codePages.length - 1, prev + 1))}
-                disabled={activeTabIdx >= codePages.length - 1}
-                className="p-1.5 rounded-lg bg-[#252830] hover:bg-gray-700 disabled:opacity-40 text-gray-300"
-                title="下一页"
-              >
-                <ChevronRight size={15} />
-              </button>
-
-              <button
-                onClick={() => copyText(getPageCopyableText(currentPage), `tab_${activeTabIdx}`)}
-                className="flex items-center gap-1 bg-[#252830] hover:bg-gray-700 border border-gray-700 text-gray-200 text-xs px-2.5 py-1.5 rounded-lg transition-colors"
-              >
-                {copiedKey === `tab_${activeTabIdx}` ? (
-                  <Check size={13} className="text-green-400" />
-                ) : (
-                  <Copy size={13} />
-                )}
-                <span>{copiedKey === `tab_${activeTabIdx}` ? '已复制!' : '一键复制本页'}</span>
-              </button>
-
-              {codePages.length > 1 && (
-                <button
-                  onClick={handleCopyAndNextPage}
-                  className="flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors shadow"
-                >
-                  <Sparkles size={13} />
-                  <span>
-                    {copiedKey === `page_next_${activeTabIdx}` ? '已复制并翻页!' : '复制并翻下一页'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 主体统一编辑画布（改为 overflow-hidden，将滚动下沉至编辑框内部，彻底杜绝内容滚到编辑栏上方） */}
+        {/* 主体统一编辑画布 */}
         <div
           onClick={() => setShowExportMenu(false)}
-          className="flex-1 min-h-0 p-3 md:p-6 overflow-hidden flex flex-col"
+          className={`flex-1 min-h-0 overflow-hidden flex flex-col ${
+            currentPage?.pageType === 'note' && canEditActiveNote
+              ? 'pt-1 px-3 pb-3 md:pt-1.5 md:px-6 md:pb-6'
+              : 'p-3 md:p-6'
+          }`}
         >
           {loadError && notes.length > 0 && (
             <div className="mb-2.5 px-3 py-2 rounded-xl bg-rose-950/50 border border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200 shrink-0">
@@ -2502,7 +2640,7 @@ export default function Notes() {
                 value={currentPage.code}
                 language={currentPage.language}
                 readOnly={!canEditActiveNote}
-                wordWrap={wordWrap}
+                wordWrap={codeWordWrap}
                 onChange={(val) => updateCurrentPage((p) => ({ ...p, code: val }))}
                 placeholder="# 在此输入或粘贴代码（支持三主题语法颜色标注、Tab 缩进与右上角自动换行切换）..."
                 minHeightClass="h-full"
@@ -2932,6 +3070,41 @@ export default function Notes() {
                 className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-medium shadow"
               >
                 确认导入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 页签名不能为空悬浮提示弹窗（支持点击"确定"或按 Enter 复原原名并聚焦全选） */}
+      {emptyTitleModalOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[80] p-4">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)'
+            }}
+            className="border rounded-2xl w-full max-w-xs p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+              <AlertTriangle size={17} className="shrink-0" />
+              <span>笔记名不能为空</span>
+            </div>
+            <p
+              style={{ color: 'var(--text-secondary)' }}
+              className="text-xs leading-relaxed"
+            >
+              页签名称不能为空。点击"确定"或按 Enter 将复原原名称并选中，方便直接重新输入。
+            </p>
+            <div className="flex justify-end">
+              <button
+                ref={emptyTitleConfirmBtnRef}
+                type="button"
+                onClick={handleConfirmEmptyTitleModal}
+                className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium shadow focus:outline-none focus:ring-2 focus:ring-blue-400"
+              >
+                确定
               </button>
             </div>
           </div>

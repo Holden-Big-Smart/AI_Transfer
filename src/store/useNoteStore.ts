@@ -309,6 +309,8 @@ interface NoteStore {
   hasLoaded: boolean;
   serverVersion: string;
   conflictState: NoteConflictInfo | null;
+  codeWordWrap: boolean;
+  toggleCodeWordWrap: () => void;
 
   loadNotesData: (silent?: boolean) => Promise<void>;
   checkRemoteVersion: () => Promise<boolean>;
@@ -379,6 +381,18 @@ export const useNoteStore = create<NoteStore>((set, get) => ({
   hasLoaded: false,
   serverVersion: '',
   conflictState: null,
+  codeWordWrap: localStorage.getItem('notes_code_word_wrap') === 'true',
+
+  toggleCodeWordWrap: () =>
+    set((state) => {
+      const next = !state.codeWordWrap;
+      try {
+        localStorage.setItem('notes_code_word_wrap', String(next));
+      } catch {
+        // ignore
+      }
+      return { codeWordWrap: next };
+    }),
 
   hasUnsavedChanges: false,
   unsavedGuardOpen: false,

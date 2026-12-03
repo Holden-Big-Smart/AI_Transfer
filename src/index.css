@@ -958,34 +958,53 @@ html, body, #root {
 }
 
 /* ============================================================================
-   9. 暗色增亮纯图标按钮（全主题保持黑底白图 + 悬浮弱发光 + 浮动提示）
+   9. 统一"开关风格"图标按钮与浮动提示框（跟随主题 侧边栏 / 主文字 / 悬浮底 动态适配）
    ============================================================================ */
-.dark-boost-icon-btn {
-  background-color: #111318 !important;
-  color: #ffffff !important;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  transition: box-shadow 0.22s ease, border-color 0.22s ease, transform 0.18s ease, opacity 0.18s ease;
+.dark-boost-icon-btn,
+.theme-switch-btn {
+  background-color: var(--bg-sidebar) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-main);
+  transition:
+    background-color 0.18s ease,
+    box-shadow 0.22s ease,
+    border-color 0.22s ease,
+    transform 0.16s ease,
+    opacity 0.18s ease;
 }
 
-.dark-boost-icon-btn.is-active {
-  border-color: rgba(251, 191, 36, 0.72);
-  box-shadow: 0 0 8px rgba(251, 191, 36, 0.28);
+.dark-boost-icon-btn:hover,
+.theme-switch-btn:hover {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 62%, var(--bg-hover) 38%) !important;
+  border-color: color-mix(in srgb, var(--text-primary) 55%, var(--border-main) 45%);
+  box-shadow:
+    0 0 10px color-mix(in srgb, var(--text-primary) 26%, transparent),
+    0 2px 6px color-mix(in srgb, var(--bg-hover-strong) 35%, transparent);
+  transform: translateY(-0.5px);
 }
 
-.dark-boost-icon-btn:hover {
-  border-color: rgba(255, 255, 255, 0.65);
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.32), 0 0 6px rgba(96, 165, 250, 0.45);
+.dark-boost-icon-btn.is-active,
+.theme-switch-btn.is-active {
+  border-color: color-mix(in srgb, var(--text-primary) 78%, transparent);
+  box-shadow:
+    0 0 10px color-mix(in srgb, var(--text-primary) 42%, transparent),
+    inset 0 0 6px color-mix(in srgb, var(--text-primary) 18%, transparent);
 }
 
-.dark-boost-icon-btn.is-active:hover {
-  border-color: rgba(251, 191, 36, 0.95);
-  box-shadow: 0 0 14px rgba(251, 191, 36, 0.45), 0 0 6px rgba(255, 255, 255, 0.3);
+.dark-boost-icon-btn.is-active:hover,
+.theme-switch-btn.is-active:hover {
+  border-color: var(--text-primary);
+  box-shadow:
+    0 0 14px color-mix(in srgb, var(--text-primary) 56%, transparent),
+    inset 0 0 8px color-mix(in srgb, var(--text-primary) 24%, transparent);
 }
 
-.dark-boost-tooltip {
-  background-color: #111318 !important;
-  color: #f3f4f6 !important;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+.dark-boost-tooltip,
+.theme-switch-tooltip {
+  background-color: var(--bg-sidebar) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-main);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
 }
 
 /* ProseMirror Decoration.inline 暗色文字对比度自适应（仅作用于视图层，不污染存储 HTML） */

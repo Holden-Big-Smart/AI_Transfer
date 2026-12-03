@@ -696,47 +696,53 @@ export default function RichTextNoteEditor({
 
   return (
     <div
-      ref={containerRef}
       onClick={() => setOpenPicker(null)}
-      className="max-w-5xl mx-auto h-full bg-[#1b1e26] border border-gray-800/80 rounded-2xl shadow-inner flex flex-col"
+      className="max-w-5xl mx-auto h-full flex flex-col"
     >
-      <input
-        type="file"
-        ref={imageInputRef}
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) uploadAndInsertImage(file);
-          e.target.value = '';
-        }}
-      />
+      {/* 顶部外置居中扁平折叠/展开拉手（位于编辑框上方留白区，不再占用编辑框内部高度） */}
+      {editable && (
+        <div className="shrink-0 flex items-center justify-center h-4 mb-1 select-none">
+          <button
+            type="button"
+            onClick={handleToggleToolbarCollapsed}
+            aria-label={noteToolbarCollapsed ? '展开编辑栏' : '收起编辑栏'}
+            title={
+              noteToolbarCollapsed
+                ? '展开富文本编辑栏（对当前账号全局生效）'
+                : '收起富文本编辑栏（对当前账号全局生效）'
+            }
+            className="group/handle inline-flex items-center justify-center w-24 h-4 rounded-full bg-[#2a2d35] hover:bg-[#323640] border border-gray-700 hover:border-blue-500/60 text-gray-200 hover:text-blue-400 shadow-xs transition-all cursor-pointer"
+          >
+            {noteToolbarCollapsed ? (
+              <ChevronDown size={12} className="transition-transform group-hover/handle:translate-y-0.5" />
+            ) : (
+              <ChevronUp size={12} className="transition-transform group-hover/handle:-translate-y-0.5" />
+            )}
+          </button>
+        </div>
+      )}
 
-      {/* 顶部居中扁平收起/展开拉手 + 固定工具栏（收起时暗色增亮按钮随工具栏一并隐藏） */}
-      {editable ? (
-        <div className="rich-editor-toolbar shrink-0 relative z-20 border-b border-gray-800 rounded-t-2xl select-none">
-          <div className="flex items-center justify-center px-3 py-1">
-            <button
-              type="button"
-              onClick={handleToggleToolbarCollapsed}
-              aria-label={noteToolbarCollapsed ? '展开编辑栏' : '收起编辑栏'}
-              title={
-                noteToolbarCollapsed
-                  ? '展开富文本编辑栏（对当前账号全局生效）'
-                  : '收起富文本编辑栏（对当前账号全局生效）'
-              }
-              className="group/handle inline-flex items-center justify-center w-24 h-4 rounded-full bg-[#2a2d35]/80 hover:bg-blue-600/30 border border-gray-700/80 hover:border-blue-500/60 text-gray-400 hover:text-blue-300 transition-all cursor-pointer"
-            >
-              {noteToolbarCollapsed ? (
-                <ChevronDown size={12} className="transition-transform group-hover/handle:translate-y-0.5" />
-              ) : (
-                <ChevronUp size={12} className="transition-transform group-hover/handle:-translate-y-0.5" />
-              )}
-            </button>
-          </div>
+      {/* 富文本编辑卡片主体 */}
+      <div
+        ref={containerRef}
+        className="flex-1 min-h-0 bg-[#1b1e26] border border-gray-800/80 rounded-2xl shadow-inner flex flex-col"
+      >
+        <input
+          type="file"
+          ref={imageInputRef}
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) uploadAndInsertImage(file);
+            e.target.value = '';
+          }}
+        />
 
-          {!noteToolbarCollapsed && (
-            <div className="px-3 pb-2 pt-0.5 flex items-center flex-wrap gap-1">
+        {/* 固定工具栏：收起时不渲染此区域，彻底释放整行高度 */}
+        {editable ? (
+          !noteToolbarCollapsed && (
+            <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-2 border-b border-gray-800 rounded-t-2xl flex items-center flex-wrap gap-1 select-none">
               <button
                 type="button"
                 onClick={() => editor.chain().focus().undo().run()}
@@ -1087,18 +1093,22 @@ export default function RichTextNoteEditor({
 
               {renderDarkBoostButton()}
             </div>
-          )}
-        </div>
-      ) : (
-        <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
-          <span className="text-[11px] text-gray-400">只读预览模式</span>
-          {renderDarkBoostButton()}
-        </div>
-      )}
+          )
+        ) : (
+          <div className="rich-editor-toolbar shrink-0 relative z-20 px-3 py-1.5 border-b border-gray-800 rounded-t-2xl flex items-center justify-between gap-2 select-none">
+            <span className="text-[11px] text-gray-400">只读预览模式</span>
+            {renderDarkBoostButton()}
+          </div>
+        )}
 
-      {/* 独立滚动的主画布编辑区域 */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 md:px-10 py-6 rounded-b-2xl">
-        <EditorContent editor={editor} />
+        {/* 独立滚动的主画布编辑区域 */}
+        <div
+          className={`flex-1 min-h-0 overflow-y-auto px-5 md:px-10 py-6 ${
+            editable && noteToolbarCollapsed ? 'rounded-2xl' : 'rounded-b-2xl'
+          }`}
+        >
+          <EditorContent editor={editor} />
+        </div>
       </div>
     </div>
   );

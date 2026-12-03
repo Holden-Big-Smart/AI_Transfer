@@ -17,10 +17,10 @@ import {
   Image as ImageIcon,
   ListPlus,
   Scissors,
-  Trash2,
-  WrapText
+  Trash2
 } from 'lucide-react';
 import { SyntaxHighlightEditor } from './SyntaxHighlightEditor';
+import { useNoteStore } from '../../store/useNoteStore';
 
 // ============================================================================
 // 1. 4 级重要度多级待办事项节点 (PriorityTaskItem)
@@ -266,17 +266,7 @@ function CollapsibleCodeBlockView({
   editor
 }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
-  const [wordWrap, setWordWrap] = useState<boolean>(
-    () => localStorage.getItem('notes_code_word_wrap') === 'true'
-  );
-
-  useEffect(() => {
-    const syncWrap = () => {
-      setWordWrap(localStorage.getItem('notes_code_word_wrap') === 'true');
-    };
-    window.addEventListener('notes_word_wrap_change', syncWrap);
-    return () => window.removeEventListener('notes_word_wrap_change', syncWrap);
-  }, []);
+  const wordWrap = useNoteStore((s) => s.codeWordWrap);
 
   const code = String(node.attrs.code || '');
   const language = String(node.attrs.language || 'python');
@@ -286,13 +276,6 @@ function CollapsibleCodeBlockView({
   const lineCount = Math.max(1, code.split('\n').length);
   const firstLinePreview =
     code.split('\n').find((l) => l.trim().length > 0) || '空代码块';
-
-  const handleToggleWrap = () => {
-    const next = !wordWrap;
-    localStorage.setItem('notes_code_word_wrap', String(next));
-    setWordWrap(next);
-    window.dispatchEvent(new CustomEvent('notes_word_wrap_change'));
-  };
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code);
@@ -326,7 +309,7 @@ function CollapsibleCodeBlockView({
               value={title}
               onChange={(e) => updateAttributes({ title: e.target.value })}
               placeholder="代码块说明..."
-              className="bg-[#111318] border border-gray-700 rounded px-2 py-0.5 text-xs text-gray-200 focus:outline-none focus:border-indigo-500 w-36 shrink-0"
+              className="bg-[#111318] border border-gray-700 rounded px-2 py-0.5 text-xs text-gray-200 focus:outline-none focus:border-indigo-500 w-36 shrink-0 select-text"
             />
 
             <select
@@ -350,20 +333,6 @@ function CollapsibleCodeBlockView({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleWrap}
-              className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded border transition-colors ${
-                wordWrap
-                  ? 'bg-blue-600/25 border-blue-500/50 text-blue-300'
-                  : 'bg-[#252830] border-gray-700 text-gray-400 hover:text-gray-200'
-              }`}
-              title="切换自动换行"
-            >
-              <WrapText size={12} />
-              <span>换行</span>
-            </button>
-
             <button
               type="button"
               onClick={handleCopy}
