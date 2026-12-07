@@ -1,0 +1,599 @@
+{
+    "data": {
+        "LineList": [
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702478/EPin_Flow_In",
+                    "Px": "3148",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702475/EPin_Sub_Out|1",
+                    "Px": "3040",
+                    "Py": "2460"
+                },
+                "LineTag": "20261117154451702467",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702477/EPin_Flow_In",
+                    "Px": "3384",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702478/EPin_Flow_Out",
+                    "Px": "3278",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702466",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702476/EPin_Flow_In",
+                    "Px": "2676",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702479/EPin_Flow_Out",
+                    "Px": "2570",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702470",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702475/EPin_Flow_In",
+                    "Px": "2910",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702476/EPin_Flow_Out",
+                    "Px": "2806",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702469",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702475/EPin_Par|1",
+                    "Px": "2909",
+                    "Py": "2436"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702476/EPin_Ret1",
+                    "Px": "2807",
+                    "Py": "2436"
+                },
+                "LineTag": "20261117154451702468",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702480/EPC_upass",
+                    "Px": "3850",
+                    "Py": "2440"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702473/EPin_Ret1",
+                    "Px": "3769",
+                    "Py": "2436"
+                },
+                "LineTag": "20261117154451702462",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702480/EPin_Flow_In",
+                    "Px": "3851",
+                    "Py": "2412"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702473/EPin_Flow_Out",
+                    "Px": "3768",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702463",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702472/EPin_Flow_In",
+                    "Px": "4075",
+                    "Py": "2412"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702480/EPin_Flow_Out",
+                    "Px": "3981",
+                    "Py": "2412"
+                },
+                "LineTag": "20261117154451702461",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702473/EPin_Flow_In",
+                    "Px": "3638",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702477/EPin_Flow_Out",
+                    "Px": "3514",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702464",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702479/EPin_Flow_In",
+                    "Px": "2440",
+                    "Py": "2408"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702481/EPin_Flow_Out",
+                    "Px": "2294",
+                    "Py": "2408"
+                },
+                "LineTag": "20261117154451702465",
+                "LineType": 0
+            },
+            {
+                "LineColor": "255, 255, 255",
+                "LineEnd": {
+                    "Pidx": "20261117154451702474/EPin_Flow_In",
+                    "Px": "3148",
+                    "Py": "2614"
+                },
+                "LineNote": "",
+                "LineSplit": {
+                    "Px": "",
+                    "Py": ""
+                },
+                "LineStart": {
+                    "Pidx": "20261117154451702475/EPin_Sub_Out|2",
+                    "Px": "3040",
+                    "Py": "2484"
+                },
+                "LineTag": "20261117154451702471",
+                "LineType": 0
+            }
+        ],
+        "NodeList": [
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": [
+                        {
+                            "Pin_EnumID": "EPin_Ret1",
+                            "Pin_TVarName": "tvar_202611131137272502080"
+                        }
+                    ]
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EPC_wait_time": "{\n    \"val\": \"Mw==\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_RET": {
+                        "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "4078",
+                    "NodePy": "2396",
+                    "NodeSubType": "Custom_time1",
+                    "NodeTag": "20261117154451702472",
+                    "NodeTitle": "等待时间"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": [
+                        {
+                            "Pin_EnumID": "EPin_Ret1",
+                            "Pin_TVarName": "tvar_202611131132180151989"
+                        }
+                    ]
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EP_CONTROL_NAME": "{\n    \"val\": \"J1BDX1Bhc3N3b3JkX0tZQic=\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_INPUT": {
+                        "EP_INPUT_EDIT_TimeOut": "{\n    \"val\": \"NQ==\"\n}\n"
+                    },
+                    "EP_RET": {
+                        "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "3641",
+                    "NodePy": "2392",
+                    "NodeSubType": "EnumWidget_Cloud_GetVar",
+                    "NodeTag": "20261117154451702473",
+                    "NodeTitle": "获取变量"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": []
+                },
+                "NodeProperty": {
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_INPUT": {
+                        "EP_NOUTPUTINFO": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoyLCJuYW1lIjoiT3V0cHV0IiwidmFsdWUiOiJcIkN1cnJlbnQgUEMgaXMgbm90IExva2VkXCIifQ==\\\",\\n    \\\"val\\\": \\\"IkN1cnJlbnQgUEMgaXMgbm90IExva2VkIg==\\\"\\n}\\n\"\n    }\n]\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePins": [
+                        {
+                            "Pin_EnumID": "EPin_Par|1",
+                            "Pin_EnumPID": "EP_NOUTPUTINFO",
+                            "Pin_GroupID": "-1",
+                            "Pin_ItemName": "输出",
+                            "Pin_Side": "L",
+                            "Pin_Type": "EPin_Par"
+                        }
+                    ],
+                    "NodePinsDynamicCount": "1",
+                    "NodePropErr": false,
+                    "NodePx": "3151",
+                    "NodePy": "2598",
+                    "NodeSubType": "EnumWidget_Win_IPrint",
+                    "NodeTag": "20261117154451702474",
+                    "NodeTitle": "输出日志"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": []
+                },
+                "NodeProperty": {
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_INPUT": {
+                        "EP_IFNELSE_V2": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoyLCJuYW1lIjoiQ29uZGl0aW9uIDEiLCJ2YWx1ZSI6IlRydWUifQ==\\\",\\n    \\\"val\\\": \\\"VHJ1ZQ==\\\"\\n}\\n\"\n    }\n]\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePins": [
+                        {
+                            "Pin_EnumID": "EPin_Par|1",
+                            "Pin_EnumPID": "EP_IFNELSE_V2",
+                            "Pin_GroupID": "-1",
+                            "Pin_ItemName": "条件1",
+                            "Pin_Side": "L",
+                            "Pin_Type": "EPin_Par"
+                        },
+                        {
+                            "Pin_EnumID": "EPin_Sub_Out|1",
+                            "Pin_GroupID": "-1",
+                            "Pin_ItemName": "为真时",
+                            "Pin_Side": "R",
+                            "Pin_Type": "EPin_Sub_Out"
+                        },
+                        {
+                            "Pin_EnumID": "EPin_Sub_Out|2",
+                            "Pin_GroupID": "-1",
+                            "Pin_ItemName": "为假时",
+                            "Pin_Side": "R",
+                            "Pin_Type": "EPin_Sub_Out"
+                        }
+                    ],
+                    "NodePinsDynamicCount": "1",
+                    "NodePropErr": false,
+                    "NodePx": "2913",
+                    "NodePy": "2392",
+                    "NodeSubType": "EnumWidget_Syntax_elif_V2",
+                    "NodeTag": "20261117154451702475",
+                    "NodeTitle": "IF分支"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": [
+                        {
+                            "Pin_EnumID": "EPin_Ret1",
+                            "Pin_TVarName": "tvar_202611131132180151984"
+                        }
+                    ]
+                },
+                "NodeProperty": {
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_RET": {
+                        "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "2679",
+                    "NodePy": "2392",
+                    "NodeSubType": "EnumWidget_Program_GetScreenLock",
+                    "NodeTag": "20261117154451702476",
+                    "NodeTitle": "是否锁屏"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": [
+                        {
+                            "Pin_EnumID": "EPin_Ret1",
+                            "Pin_TVarName": "tvar_202611131132180151982"
+                        }
+                    ]
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EPC_wait_time": "{\n    \"val\": \"NQ==\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_RET": {
+                        "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "3387",
+                    "NodePy": "2392",
+                    "NodeSubType": "Custom_time1",
+                    "NodeTag": "20261117154451702477",
+                    "NodeTitle": "等待时间"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": []
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EP_CONTROL_TEXT": "{\n    \"val\": \"J3tBbHQrQ3RybCtEZWxldGV9Jw==\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                        "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                    },
+                    "EP_SNAP_SHOT": {
+                        "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_WINDOW": {
+                        "EP_INTERVAL_TIME": "{\n    \"val\": \"NTAw\"\n}\n",
+                        "EP_WINDOW_CLASS": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                        "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "3151",
+                    "NodePy": "2392",
+                    "NodeSubType": "EnumWidget_Key_WidgetInput",
+                    "NodeTag": "20261117154451702478",
+                    "NodeTitle": "控件输入(驱动级)"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": [
+                        {
+                            "Pin_EnumID": "EPin_Ret1",
+                            "Pin_TVarName": "tvar_202611131132180151979"
+                        }
+                    ]
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EPC_wait_time": "{\n    \"val\": \"Mw==\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_RET": {
+                        "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "2443",
+                    "NodePy": "2392",
+                    "NodeSubType": "Custom_time1",
+                    "NodeTag": "20261117154451702479",
+                    "NodeTitle": "等待时间"
+                }
+            },
+            {
+                "NodePanelData": {
+                    "ExpandedGroups": [],
+                    "InputProperty": {
+                        "mouse_x": 0,
+                        "mouse_y": 0
+                    },
+                    "PubProperty": "",
+                    "RetPins": []
+                },
+                "NodeProperty": {
+                    "EP_CONTROL": {
+                        "EPC_esc_wait_time": "{\n    \"val\": \"MjAwMA==\"\n}\n",
+                        "EPC_next_wait_time": "{\n    \"val\": \"MjAwMA==\"\n}\n",
+                        "EPC_try_times": "{\n    \"val\": \"Mw==\"\n}\n",
+                        "EPC_uname": "{\n    \"val\": \"\"\n}\n",
+                        "EPC_upass": "{\n    \"val\": \"\"\n}\n"
+                    },
+                    "EP_Gen": {
+                        "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                        "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                    }
+                },
+                "NodeUI": {
+                    "NodeElementID": "",
+                    "NodeModel": "2",
+                    "NodePropErr": false,
+                    "NodePx": "3854",
+                    "NodePy": "2396",
+                    "NodeSubType": "Custom_lock",
+                    "NodeTag": "20261117154451702480",
+                    "NodeTitle": "解锁屏"
+                }
+            }
+        ],
+        "ProDir": "D:/RPA/Project/net_down-1.0.0.4"
+    },
+    "name": "20261117154451678460",
+    "type": "flow_copy"
+}

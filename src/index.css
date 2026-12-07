@@ -1013,3 +1013,82 @@ html, body, #root {
 .tiptap-editor .dark-contrast-boosted mark {
   color: var(--boosted-color) !important;
 }
+
+/* ============================================================================
+   10. RPA 工作台 React Flow 画布与控件三主题（暗色 / 亮色 / 护眼 / 自定义）适配
+   ============================================================================ */
+.react-flow {
+  --xy-background-color: var(--bg-base);
+  --xy-background-color-default: var(--bg-base);
+  --xy-background-pattern-dots-color: var(--border-main);
+  --xy-background-pattern-dots-color-default: var(--border-main);
+  --xy-minimap-background-color: var(--bg-panel);
+  --xy-minimap-background-color-default: var(--bg-panel);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--bg-base) 55%, transparent);
+  --xy-minimap-mask-background-color-default: color-mix(in srgb, var(--bg-base) 55%, transparent);
+  --xy-minimap-node-background-color: var(--border-main);
+  --xy-minimap-node-background-color-default: var(--border-main);
+  --xy-controls-button-background-color: var(--bg-surface);
+  --xy-controls-button-background-color-default: var(--bg-surface);
+  --xy-controls-button-background-color-hover: var(--bg-hover);
+  --xy-controls-button-background-color-hover-default: var(--bg-hover);
+  --xy-controls-button-color: var(--text-primary);
+  --xy-controls-button-color-default: var(--text-primary);
+  --xy-controls-button-color-hover: var(--text-primary);
+  --xy-controls-button-color-hover-default: var(--text-primary);
+  --xy-controls-button-border-color: var(--border-subtle);
+  --xy-controls-button-border-color-default: var(--border-subtle);
+  background-color: var(--bg-base) !important;
+}
+
+.react-flow__background {
+  background-color: var(--bg-base) !important;
+}
+
+.react-flow__background pattern path,
+.react-flow__background pattern circle {
+  fill: var(--border-main);
+  stroke: var(--border-main);
+}
+
+.react-flow__controls {
+  background-color: var(--bg-surface) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
+.react-flow__controls-button {
+  background-color: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+}
+
+.react-flow__controls-button:hover {
+  background-color: var(--bg-hover) !important;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor !important;
+}
+
+.react-flow__minimap {
+  background-color: var(--bg-panel) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.react-flow__edge-textbg {
+  fill: var(--bg-surface);
+}
+
+.react-flow__edge-text {
+  fill: var(--text-secondary);
+  font-size: 10px;
+}
+
+.react-flow__attribution {
+  display: none;
+}

@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""RPA 自动化工作台 SQLite 建表与幂等迁移模块（Python 3.8 兼容，纯标准库）。"""
+
+import sqlite3
+
+
+def init_rpa_tables(conn: sqlite3.Connection) -> None:
+    """幂等初始化 rpa_* 相关表结构及索引（含 Phase 3 知识库预留表）。"""
+    cursor = conn.cursor()
+
+    # 1. RPA 项目主表
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_projects (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            owner_name TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            pro_dir TEXT NOT NULL DEFAULT 'D:/RPA/Project/default',
+            stage TEXT NOT NULL DEFAULT 'requirements',
+            agy_conversation_id TEXT NOT NULL DEFAULT '',
+            requirements_ledger_json TEXT NOT NULL DEFAULT '{}',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 2. 双层参数账本（config_ini / cloud_var / node_ptag / self_var）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_configs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            section TEXT NOT NULL DEFAULT '',
+            key_name TEXT NOT NULL,
+            default_value TEXT NOT NULL DEFAULT '',
+            var_type TEXT NOT NULL DEFAULT 'string',
+            description TEXT NOT NULL DEFAULT '',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(project_id, kind, section, key_name)
+        )
+        """
+    )
+
+    # 3. 标准 5 层子流程与 Flow IR 表
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_subflows (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            layer_code TEXT NOT NULL,
+            name TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            flow_ir_json TEXT NOT NULL DEFAULT '{}',
+            acceptance_status TEXT NOT NULL DEFAULT 'draft',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 4. 项目级 Python 模块表（modules/*.py）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_modules (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            code TEXT NOT NULL DEFAULT '',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(project_id, filename)
+        )
+        """
+    )
+
+    # 5. 项目 UIA 元素库（Phase 4 对接 DCM_RemoteAgent Capture Mode）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_ui_elements (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            process_name TEXT NOT NULL DEFAULT '',
+            window_class TEXT NOT NULL DEFAULT '',
+            window_title TEXT NOT NULL DEFAULT '',
+            control_path_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 6. RPA 工作台项目对话记录表
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_messages (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT 'development',
+            role TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            seq_no INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 7. Phase 3 预留：RPA 知识库资产与版本表（L1~L4）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_kb_assets (
+            id TEXT PRIMARY KEY,
+            layer TEXT NOT NULL,
+            name TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            content_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'draft',
+            use_count INTEGER NOT NULL DEFAULT 0,
+            current_version TEXT NOT NULL DEFAULT '1.0',
+            owner_user_id TEXT NOT NULL DEFAULT '',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_kb_versions (
+            id TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL,
+            version TEXT NOT NULL,
+            changelog TEXT NOT NULL DEFAULT '',
+            content_json TEXT NOT NULL DEFAULT '{}',
+            author_user_id TEXT NOT NULL DEFAULT '',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 常用查询索引
+    for idx_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_rpa_projects_owner ON rpa_projects(owner_user_id, updated_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_configs_proj ON rpa_configs(project_id, kind)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_subflows_proj ON rpa_subflows(project_id, sort_order ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_modules_proj ON rpa_modules(project_id, filename)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_ui_elements_proj ON rpa_ui_elements(project_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_messages_proj ON rpa_messages(project_id, seq_no ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_kb_versions_asset ON rpa_kb_versions(asset_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_kb_assets_layer_status ON rpa_kb_assets(layer, status, updated_at DESC)",
+    ):
+        cursor.execute(idx_sql)
+
+    # 幂等增量列迁移：支持 Main 主编排画布与子流程入出参契约
+    for alter_sql in (
+        "ALTER TABLE rpa_projects ADD COLUMN main_flow_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE rpa_subflows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE rpa_subflows ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE rpa_subflows ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '[]'",
+    ):
+        try:
+            cursor.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass

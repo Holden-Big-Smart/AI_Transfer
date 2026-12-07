@@ -1,0 +1,259 @@
+import json
+import re
+import sqlite3
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from pathlib import Path
+
+def _resolve_db_path() -> Path:
+    base_dir = Path(__file__).resolve().parents[2]
+    for candidate in (
+        base_dir / "netdisk.db",
+        Path("netdisk.db").resolve(),
+    ):
+        if candidate.exists():
+            return candidate
+    return base_dir / "netdisk.db"
+
+DB_PATH = _resolve_db_path()
+from app.routers.auth import get_current_user
+
+router = APIRouter(prefix="/api/themes", tags=["themes"])
+
+ALLOWED_CSS_VARS = {
+    "--bg-base",
+    "--bg-surface",
+    "--bg-surface-alt",
+    "--bg-sidebar",
+    "--bg-panel",
+    "--bg-input",
+    "--bg-hover",
+    "--bg-hover-strong",
+    "--text-primary",
+    "--text-secondary",
+    "--text-muted",
+    "--text-subtle",
+    "--border-main",
+    "--border-subtle",
+}
+
+HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+FUNC_COLOR_RE = re.compile(r"^(?:rgba?|hsla?)\(\s*[^;{}()]+\s*\)$", re.IGNORECASE)
+FORBIDDEN_RE = re.compile(r"[;{}()]|url\s*\(|expression\s*\(|javascript:", re.IGNORECASE)
+
+
+def _get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _init_table() -> None:
+    conn = _get_conn()
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS custom_themes (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                base_mode TEXT NOT NULL DEFAULT 'dark',
+                colors_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+_init_table()
+
+
+def _require_admin(current_user: Dict[str, Any]) -> None:
+    if (current_user.get("role") or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="仅超级管理员可管理全局风格配色")
+
+
+def _sanitize_base_mode(base_mode: Optional[str]) -> str:
+    mode = (base_mode or "dark").strip().lower()
+    if mode in ("dark", "light", "eyecare"):
+        return mode
+    return "dark"
+
+
+def _sanitize_colors(raw_colors: Any) -> Dict[str, str]:
+    if not isinstance(raw_colors, dict):
+        raise HTTPException(status_code=400, detail="colors 必须为键值对象")
+    cleaned: Dict[str, str] = {}
+    for k, v in raw_colors.items():
+        key = str(k or "").strip()
+        val = str(v or "").strip()
+        if key not in ALLOWED_CSS_VARS:
+            continue
+        if not val or FORBIDDEN_RE.search(val):
+            raise HTTPException(status_code=400, detail=f"非法色值配置: {key}")
+        if HEX_RE.match(val) or FUNC_COLOR_RE.match(val):
+            cleaned[key] = val
+        else:
+            raise HTTPException(status_code=400, detail=f"不支持的颜色格式 ({key}): {val}")
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="未包含任何有效的 CSS 颜色变量")
+    return cleaned
+
+
+class ThemePayload(BaseModel):
+    id: Optional[str] = None
+    name: str
+    description: Optional[str] = ""
+    baseMode: Optional[str] = "dark"
+    colors: Dict[str, str]
+
+
+@router.get("")
+def list_themes(current_user: Dict[str, Any] = Depends(get_current_user)):
+    _ = current_user
+    conn = _get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, name, description, base_mode, colors_json, updated_at FROM custom_themes ORDER BY updated_at DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            colors = json.loads(r["colors_json"] or "{}")
+        except Exception:
+            colors = {}
+        items.append({
+            "id": r["id"],
+            "name": r["name"],
+            "description": r["description"] or "",
+            "baseMode": _sanitize_base_mode(r["base_mode"]),
+            "colors": colors,
+            "updatedAt": r["updated_at"],
+            "isBuiltin": False,
+        })
+    return {"themes": items}
+
+
+@router.post("/import")
+def import_or_create_theme(
+    payload: ThemePayload,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    _require_admin(current_user)
+    name = (payload.name or "").strip()[:40]
+    if not name:
+        raise HTTPException(status_code=400, detail="风格名称不能为空")
+    desc = (payload.description or "").strip()[:100]
+    base_mode = _sanitize_base_mode(payload.baseMode)
+    colors = _sanitize_colors(payload.colors)
+
+    raw_id = (payload.id or "").strip()
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_id).strip("_")[:32]
+    if not slug or slug in ("dark", "light", "eyecare"):
+        slug = f"theme_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    theme_id = slug if slug.startswith("theme_") else f"theme_{slug}"
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = _get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO custom_themes (id, name, description, base_mode, colors_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                base_mode = excluded.base_mode,
+                colors_json = excluded.colors_json,
+                updated_at = excluded.updated_at
+            """,
+            (theme_id, name, desc, base_mode, json.dumps(colors, ensure_ascii=False), now_str),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "theme": {
+            "id": theme_id,
+            "name": name,
+            "description": desc,
+            "baseMode": base_mode,
+            "colors": colors,
+            "updatedAt": now_str,
+            "isBuiltin": False,
+        },
+    }
+
+
+@router.put("/{theme_id}")
+def update_theme(
+    theme_id: str,
+    payload: ThemePayload,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    _require_admin(current_user)
+    name = (payload.name or "").strip()[:40]
+    if not name:
+        raise HTTPException(status_code=400, detail="风格名称不能为空")
+    desc = (payload.description or "").strip()[:100]
+    base_mode = _sanitize_base_mode(payload.baseMode)
+    colors = _sanitize_colors(payload.colors)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = _get_conn()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE custom_themes
+            SET name = ?, description = ?, base_mode = ?, colors_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (name, desc, base_mode, json.dumps(colors, ensure_ascii=False), now_str, theme_id),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="目标自定义风格不存在")
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "theme": {
+            "id": theme_id,
+            "name": name,
+            "description": desc,
+            "baseMode": base_mode,
+            "colors": colors,
+            "updatedAt": now_str,
+            "isBuiltin": False,
+        },
+    }
+
+
+@router.delete("/{theme_id}")
+def delete_theme(
+    theme_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    _require_admin(current_user)
+    conn = _get_conn()
+    try:
+        cur = conn.execute("DELETE FROM custom_themes WHERE id = ?", (theme_id,))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="目标自定义风格不存在")
+    finally:
+        conn.close()
+    return {"ok": True, "deletedId": theme_id}

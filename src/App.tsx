@@ -7,6 +7,7 @@ import AICopilot from './pages/AICopilot';
 import Notes from './pages/Notes';
 import ScreenShare from './pages/ScreenShare';
 import UserManagement from './pages/UserManagement';
+import RPAWorkbench from './pages/RPAWorkbench';
 import Login from './pages/Login';
 import { useAuthStore, applyThemeToDom, isAnyAdmin } from './store/useAuthStore';
 import { useNoteStore } from './store/useNoteStore';
@@ -77,6 +78,7 @@ function App() {
   };
 
   const canUseAi = currentUser.role !== 'guest';
+  const canUseRpa = currentUser.role !== 'guest';
   const canManageUsers = isAnyAdmin(currentUser);
 
   return (
@@ -92,6 +94,10 @@ function App() {
             <Route
               path="/ai-copilot/*"
               element={canUseAi ? <AICopilot /> : <Navigate to="/file-center" replace />}
+            />
+            <Route
+              path="/rpa-workbench/*"
+              element={canUseRpa ? <RPAWorkbench /> : <Navigate to="/file-center" replace />}
             />
             <Route path="/notes/*" element={<Notes />} />
             <Route path="/screen-share/*" element={<ScreenShare />} />

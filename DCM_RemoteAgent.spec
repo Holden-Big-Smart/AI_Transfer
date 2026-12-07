@@ -3,10 +3,18 @@
 
 a = Analysis(
     ['tools\\remote_control_agent.py'],
-    pathex=[],
+    pathex=['tools'],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=[
+        'uia_capturer',
+        'comtypes',
+        'comtypes.client',
+        'comtypes.automation',
+        'comtypes.safearray',
+        'comtypes.typeinfo',
+        'comtypes.stream',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

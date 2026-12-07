@@ -1,0 +1,575 @@
+// src/utils/rpaApi.ts
+import { API_BASE_URL, ApiError } from './api';
+import type {
+  CompileResult,
+  DecompileResult,
+  RpaBridgeStatus,
+  RpaConfigItem,
+  RpaConfigKind,
+  RpaEngineMode,
+  RpaKbAsset,
+  RpaKbLayer,
+  RpaKbQualityGate,
+  RpaKbStatus,
+  RpaKbVersion,
+  RpaLegacyCandidate,
+  RpaMainFlow,
+  RpaManualExportResult,
+  RpaManualType,
+  RpaModuleItem,
+  RpaProjectDetail,
+  RpaProjectSummary,
+  RpaRequirementsLedger,
+  RpaSseEvent,
+  RpaStage,
+  RpaSubflowIr,
+  RpaSubflowItem,
+  RpaSubflowParamContract,
+  RpaUiElementItem,
+  SensitiveFinding,
+  SliceDebugResult,
+} from '../types/rpa';
+
+function getAuthHeaders(withJson = true): HeadersInit {
+  const token = localStorage.getItem('access_token');
+  return {
+    ...(withJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+async function parseJsonResponse<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    const rawDetail = errBody?.detail;
+    if (typeof rawDetail === 'string') {
+      throw new ApiError(rawDetail || `请求失败: HTTP ${res.status}`, res.status, rawDetail);
+    }
+    if (rawDetail && typeof rawDetail === 'object') {
+      const msg =
+        typeof rawDetail.message === 'string'
+          ? rawDetail.message
+          : `请求失败: HTTP ${res.status}`;
+      throw new ApiError(msg, res.status, msg, rawDetail);
+    }
+    throw new ApiError(`请求失败: HTTP ${res.status}`, res.status);
+  }
+  return res.json();
+}
+
+export type ProjectChatResult =
+  | {
+      kind: 'need_confirm';
+      findings: SensitiveFinding[];
+      message: string;
+    }
+  | {
+      kind: 'stream_finished';
+    };
+
+export const rpaApi = {
+  getBridgeStatus: (refresh = false): Promise<RpaBridgeStatus> =>
+    fetch(`${API_BASE_URL}/api/rpa/bridge/status${refresh ? '?refresh=1' : ''}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<RpaBridgeStatus>(res)),
+
+  cancelTask: (taskId: string): Promise<{ ok: boolean; task_id: string }> =>
+    fetch(`${API_BASE_URL}/api/rpa/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean; task_id: string }>(res)),
+
+  compileFlow: (payload: {
+    flow_ir: Record<string, unknown>;
+    pro_dir: string;
+    selected_node_ids?: string[];
+    strict_hardcode?: boolean;
+  }): Promise<CompileResult> =>
+    fetch(`${API_BASE_URL}/api/rpa/compile`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<CompileResult>(res)),
+
+  decompileFlow: (flowCopy: Record<string, unknown>): Promise<DecompileResult> =>
+    fetch(`${API_BASE_URL}/api/rpa/decompile`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ flow_copy: flowCopy }),
+    }).then((res) => parseJsonResponse<DecompileResult>(res)),
+
+  sliceDebug: (payload: {
+    flow_ir: Record<string, unknown>;
+    error_node_id: string;
+    error_traceback: string;
+    python_modules: Array<{ filename: string; summary: string; code: string }>;
+    configs: Array<Record<string, unknown>>;
+    upstream_hops?: number;
+    downstream_hops?: number;
+    max_tokens_budget?: number;
+  }): Promise<SliceDebugResult> =>
+    fetch(`${API_BASE_URL}/api/rpa/slice-debug`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<SliceDebugResult>(res)),
+
+  listProjects: (): Promise<{ projects: RpaProjectSummary[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ projects: RpaProjectSummary[] }>(res)),
+
+  createProject: (payload: {
+    name: string;
+    description?: string;
+    pro_dir?: string;
+  }): Promise<RpaProjectDetail> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaProjectDetail>(res)),
+
+  getProjectDetail: (projectId: string): Promise<RpaProjectDetail> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<RpaProjectDetail>(res)),
+
+  updateProject: (
+    projectId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      pro_dir?: string;
+      stage?: RpaStage;
+      requirements_ledger?: RpaRequirementsLedger;
+      main_flow?: RpaMainFlow;
+      reset_conversation?: boolean;
+    }
+  ): Promise<{ project: RpaProjectSummary }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ project: RpaProjectSummary }>(res)),
+
+  deleteProject: (projectId: string): Promise<{ ok: boolean }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  createSubflow: (
+    projectId: string,
+    payload: {
+      layer_code: string;
+      name: string;
+      description?: string;
+      inputs?: RpaSubflowParamContract[];
+      outputs?: RpaSubflowParamContract[];
+      sort_order?: number;
+      flow_ir?: RpaSubflowIr;
+    }
+  ): Promise<{ subflow: RpaSubflowItem; main_flow?: RpaMainFlow }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/subflows`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ subflow: RpaSubflowItem; main_flow?: RpaMainFlow }>(res)),
+
+  updateSubflow: (
+    projectId: string,
+    subflowId: string,
+    payload: {
+      name?: string;
+      layer_code?: string;
+      description?: string;
+      inputs?: RpaSubflowParamContract[];
+      outputs?: RpaSubflowParamContract[];
+      flow_ir?: RpaSubflowIr;
+      acceptance_status?: 'draft' | 'verified';
+    }
+  ): Promise<{ subflow: RpaSubflowItem }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/subflows/${encodeURIComponent(subflowId)}`,
+      {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    ).then((res) => parseJsonResponse<{ subflow: RpaSubflowItem }>(res)),
+
+  deleteSubflow: (projectId: string, subflowId: string): Promise<{ ok: boolean }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/subflows/${encodeURIComponent(subflowId)}`,
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  upsertConfig: (
+    projectId: string,
+    payload: {
+      kind: RpaConfigKind;
+      section: string;
+      key_name: string;
+      default_value: string;
+      var_type: string;
+      description: string;
+    }
+  ): Promise<{ config: RpaConfigItem }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/configs`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ config: RpaConfigItem }>(res)),
+
+  deleteConfig: (projectId: string, configId: string): Promise<{ ok: boolean }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/configs/${encodeURIComponent(configId)}`,
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  upsertModule: (
+    projectId: string,
+    payload: { filename: string; summary: string; code: string }
+  ): Promise<{ module: RpaModuleItem }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/modules`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ module: RpaModuleItem }>(res)),
+
+  updateModule: (
+    projectId: string,
+    moduleId: string,
+    payload: { filename: string; summary: string; code: string }
+  ): Promise<{ module: RpaModuleItem }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/modules/${encodeURIComponent(moduleId)}`,
+      {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    ).then((res) => parseJsonResponse<{ module: RpaModuleItem }>(res)),
+
+  deleteModule: (projectId: string, moduleId: string): Promise<{ ok: boolean }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/modules/${encodeURIComponent(moduleId)}`,
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  createUiElement: (
+    projectId: string,
+    payload: {
+      name: string;
+      process_name: string;
+      window_class: string;
+      window_title: string;
+      control_path: unknown;
+      notes: string;
+    }
+  ): Promise<{ ui_element: RpaUiElementItem }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/ui-elements`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ ui_element: RpaUiElementItem }>(res)),
+
+  deleteUiElement: (projectId: string, elementId: string): Promise<{ ok: boolean }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/ui-elements/${encodeURIComponent(elementId)}`,
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  clearMessages: (projectId: string): Promise<{ ok: boolean }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/messages`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  streamProjectChat: async (
+    projectId: string,
+    payload: {
+      message: string;
+      attachments?: Array<{ name: string; mime_type: string; content_base64: string }>;
+      stage?: RpaStage;
+      subflow_id?: string;
+      canvas_scope?: 'main' | 'subflow';
+      confirmed?: boolean;
+      engine?: RpaEngineMode;
+      model?: string;
+      use_flow_ir_schema?: boolean;
+      auto_apply_ir?: boolean;
+      reset_conversation?: boolean;
+    },
+    onEvent: (evt: RpaSseEvent) => void,
+    signal?: AbortSignal
+  ): Promise<ProjectChatResult> => {
+    const res = await fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/chat`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+        signal,
+      }
+    );
+
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('application/json')) {
+      const json = (await res.json()) as {
+        need_confirm?: boolean;
+        findings?: SensitiveFinding[];
+        message?: string;
+      };
+      if (json.need_confirm) {
+        return {
+          kind: 'need_confirm',
+          findings: json.findings || [],
+          message: json.message || '检测到潜在敏感信息，请确认后再发送',
+        };
+      }
+      return { kind: 'stream_finished' };
+    }
+
+    if (!res.body) {
+      throw new Error('SSE 响应流为空');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+
+      for (const part of parts) {
+        const lines = part.split('\n');
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(':')) continue;
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          try {
+            const evt = JSON.parse(jsonStr) as RpaSseEvent;
+            onEvent(evt);
+          } catch {
+            // ignore malformed chunk
+          }
+        }
+      }
+    }
+
+    return { kind: 'stream_finished' };
+  },
+
+  // ---------- Phase 3：RPA 知识库（L1~L4）与 Flow-to-Doc ----------
+
+  listKbAssets: (params?: {
+    layer?: RpaKbLayer | '';
+    status?: RpaKbStatus | '';
+    q?: string;
+    limit?: number;
+  }): Promise<{ assets: RpaKbAsset[]; total: number }> => {
+    const qs = new URLSearchParams();
+    if (params?.layer) qs.set('layer', params.layer);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return fetch(`${API_BASE_URL}/api/rpa/kb/assets${qStr ? `?${qStr}` : ''}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ assets: RpaKbAsset[]; total: number }>(res));
+  },
+
+  createKbAsset: (payload: {
+    layer: RpaKbLayer;
+    name: string;
+    summary?: string;
+    tags?: string[];
+    content: Record<string, unknown>;
+    user_confirmed?: boolean;
+    changelog?: string;
+  }): Promise<{
+    asset: RpaKbAsset;
+    sanitized_replacements: Array<{ field: string; rule: string; original: string; replaced: string }>;
+    quality_gate: RpaKbQualityGate;
+  }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/assets`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{
+        asset: RpaKbAsset;
+        sanitized_replacements: Array<{ field: string; rule: string; original: string; replaced: string }>;
+        quality_gate: RpaKbQualityGate;
+      }>(res)
+    ),
+
+  getKbAssetDetail: (assetId: string): Promise<{ asset: RpaKbAsset; versions: RpaKbVersion[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/assets/${encodeURIComponent(assetId)}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ asset: RpaKbAsset; versions: RpaKbVersion[] }>(res)),
+
+  updateKbAsset: (
+    assetId: string,
+    payload: {
+      name?: string;
+      summary?: string;
+      tags?: string[];
+      content?: Record<string, unknown>;
+      user_confirmed?: boolean;
+      changelog?: string;
+      force_status?: RpaKbStatus;
+    }
+  ): Promise<{
+    asset: RpaKbAsset;
+    versions: RpaKbVersion[];
+    sanitized_replacements: Array<{ field: string; rule: string; original: string; replaced: string }>;
+    quality_gate: RpaKbQualityGate;
+  }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/assets/${encodeURIComponent(assetId)}`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{
+        asset: RpaKbAsset;
+        versions: RpaKbVersion[];
+        sanitized_replacements: Array<{ field: string; rule: string; original: string; replaced: string }>;
+        quality_gate: RpaKbQualityGate;
+      }>(res)
+    ),
+
+  deleteKbAsset: (assetId: string): Promise<{ ok: boolean }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/assets/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
+
+  diffKbVersions: (
+    assetId: string,
+    fromVersion: string,
+    toVersion: string
+  ): Promise<{ asset_id: string; from_version: string; to_version: string; diff: string }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/kb/assets/${encodeURIComponent(assetId)}/diff?from_version=${encodeURIComponent(fromVersion)}&to_version=${encodeURIComponent(toVersion)}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) =>
+      parseJsonResponse<{ asset_id: string; from_version: string; to_version: string; diff: string }>(res)
+    ),
+
+  promoteProjectToKb: (payload: {
+    project_id: string;
+    subflow_id?: string;
+    module_ids?: string[];
+    ui_element_ids?: string[];
+    tags?: string[];
+    user_confirmed?: boolean;
+    dry_run?: boolean;
+  }): Promise<{
+    dry_run: boolean;
+    saved_count?: number;
+    assets?: RpaKbAsset[];
+    candidates: RpaLegacyCandidate[];
+  }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/promote-from-project`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{
+        dry_run: boolean;
+        saved_count?: number;
+        assets?: RpaKbAsset[];
+        candidates: RpaLegacyCandidate[];
+      }>(res)
+    ),
+
+  importLegacyKb: (payload: {
+    flow_copies?: Array<Record<string, unknown>>;
+    python_modules?: Array<{ filename: string; summary?: string; code: string }>;
+    tags?: string[];
+    user_confirmed?: boolean;
+    dry_run?: boolean;
+  }): Promise<{
+    dry_run: boolean;
+    saved_count?: number;
+    assets?: RpaKbAsset[];
+    candidates?: RpaLegacyCandidate[];
+  }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/import-legacy`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{
+        dry_run: boolean;
+        saved_count?: number;
+        assets?: RpaKbAsset[];
+        candidates?: RpaLegacyCandidate[];
+      }>(res)
+    ),
+
+  applyKbAsset: (
+    assetId: string,
+    payload: {
+      project_id: string;
+      target_subflow_id?: string;
+      create_new_subflow?: boolean;
+    }
+  ): Promise<{ ok: boolean; applied: Record<string, unknown> }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/assets/${encodeURIComponent(assetId)}/apply`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ ok: boolean; applied: Record<string, unknown> }>(res)),
+
+  exportProjectManual: (
+    projectId: string,
+    payload: {
+      manual_type?: RpaManualType;
+      title?: string;
+      save_to_notes?: boolean;
+      folder_name?: string;
+      include_module_code_pages?: boolean;
+      include_docx?: boolean;
+      include_xlsx?: boolean;
+    }
+  ): Promise<RpaManualExportResult> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/export-manual`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaManualExportResult>(res)),
+};

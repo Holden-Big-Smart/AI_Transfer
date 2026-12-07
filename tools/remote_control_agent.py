@@ -1,19 +1,30 @@
 # tools/remote_control_agent.py
-# DCM 投屏远程键鼠控制本机代理（纯 Python 标准库 + Win32 SendInput，支持 PyInstaller 打包为独立 exe）
+# DCM 远程控制与 RPA UIA 元素拾取本机代理（纯 Python 标准库 + Win32/UIA，支持 PyInstaller 打包为独立 exe）
 import asyncio
 import base64
 import ctypes
 from ctypes import wintypes
 import hashlib
 import json
+import os
 import struct
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import ttk
-from typing import Dict, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
+
+try:
+    from . import uia_capturer  # type: ignore
+except Exception:
+    _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+    if _TOOLS_DIR not in sys.path:
+        sys.path.insert(0, _TOOLS_DIR)
+    import uia_capturer  # type: ignore
+
+AGENT_VERSION = "2.0"
 
 # ================= 默认配置 =================
 DEFAULT_HOST = "127.0.0.1"
@@ -62,6 +73,9 @@ MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 VK_Q = 0x51
+VK_C = 0x43
+HOTKEY_ID_EMERGENCY = 1
+HOTKEY_ID_CAPTURE = 2
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -359,12 +373,15 @@ async def _read_ws_frame(reader: asyncio.StreamReader) -> Tuple[int, bytes]:
 
 
 class LocalControlServer:
-    def __init__(self, injector: WinInputInjector, on_log, on_conn_change) -> None:
+    def __init__(self, injector: WinInputInjector, on_log, on_conn_change, on_capture_result=None) -> None:
         self.injector = injector
         self.on_log = on_log
         self.on_conn_change = on_conn_change
+        self.on_capture_result = on_capture_result
         self.port = DEFAULT_PORT
         self.token = DEFAULT_TOKEN
+        self.capture_mode_enabled = True
+        self._capture_lock = threading.Lock()
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.server: Optional[asyncio.base_events.Server] = None
         self.clients: Set[asyncio.StreamWriter] = set()
@@ -445,7 +462,8 @@ class LocalControlServer:
             self.clients.add(writer)
             registered = True
             self.on_conn_change(len(self.clients))
-            self.on_log("浏览器投屏页已接入本地键鼠控制代理")
+            self.on_log("浏览器客户端已接入本地代理")
+            await self._send_json(writer, self._capabilities_payload())
 
             while True:
                 opcode, payload = await _read_ws_frame(reader)
@@ -458,7 +476,7 @@ class LocalControlServer:
                     await writer.drain()
                     continue
                 if opcode == 0x1:  # Text
-                    self._dispatch_command(payload.decode("utf-8", errors="ignore"))
+                    self._dispatch_command(payload.decode("utf-8", errors="ignore"), writer=writer)
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError):
             pass
         except Exception as exc:
@@ -474,7 +492,44 @@ class LocalControlServer:
             except Exception:
                 pass
 
-    def _dispatch_command(self, text: str) -> None:
+    def _capabilities_payload(self) -> Dict[str, Any]:
+        return {
+            "type": "capabilities",
+            "version": AGENT_VERSION,
+            "uia_supported": True,
+            "capture_mode": self.capture_mode_enabled,
+            "capture_hotkey": "Ctrl+Alt+Shift+C",
+            "emergency_hotkey": "Ctrl+Alt+Shift+Q",
+        }
+
+    async def _send_json(self, writer: asyncio.StreamWriter, payload: Dict[str, Any]) -> None:
+        frame = _build_ws_frame(json.dumps(payload, ensure_ascii=False).encode("utf-8"), opcode=0x1)
+        try:
+            writer.write(frame)
+            await writer.drain()
+        except Exception:
+            pass
+
+    def broadcast_json(self, payload: Dict[str, Any]) -> None:
+        if self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._broadcast_json_async(payload), self.loop)
+
+    async def _broadcast_json_async(self, payload: Dict[str, Any]) -> None:
+        frame = _build_ws_frame(json.dumps(payload, ensure_ascii=False).encode("utf-8"), opcode=0x1)
+        for w in list(self.clients):
+            try:
+                w.write(frame)
+                await w.drain()
+            except Exception:
+                pass
+
+    def _reply_to(self, writer: Optional[asyncio.StreamWriter], payload: Dict[str, Any]) -> None:
+        if writer is not None and self.loop and self.loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._send_json(writer, payload), self.loop)
+        else:
+            self.broadcast_json(payload)
+
+    def _dispatch_command(self, text: str, writer: Optional[asyncio.StreamWriter] = None) -> None:
         try:
             cmd = json.loads(text)
         except Exception:
@@ -497,20 +552,60 @@ class LocalControlServer:
             self.injector.key(str(cmd.get("code", "")), cmd.get("action") == "down")
         elif t == "release_all":
             self.injector.release_all()
+        elif t == "ping":
+            self._reply_to(
+                writer,
+                {
+                    "type": "pong",
+                    "version": AGENT_VERSION,
+                    "uia_supported": True,
+                    "capture_mode": self.capture_mode_enabled,
+                },
+            )
+        elif t == "get_capabilities":
+            self._reply_to(writer, self._capabilities_payload())
+        elif t == "set_capture_mode":
+            self.capture_mode_enabled = bool(cmd.get("enabled", True))
+            self.broadcast_json(
+                {"type": "capture_mode_changed", "enabled": self.capture_mode_enabled}
+            )
+            self.on_log(f"UIA 拾取热键已{'启用' if self.capture_mode_enabled else '暂停'}")
+        elif t == "capture_now":
+            delay_ms = int(cmd.get("delay_ms") or 0)
+            self.trigger_capture(delay_ms=delay_ms)
+
+    def trigger_capture(self, delay_ms: int = 0) -> None:
+        clamped_delay = max(0, min(10000, int(delay_ms)))
+
+        def _worker() -> None:
+            if not self._capture_lock.acquire(blocking=False):
+                self.broadcast_json({"type": "uia_error", "message": "上一次控件拾取尚未完成"})
+                return
+            try:
+                if clamped_delay > 0:
+                    self.on_log(f"将在 {clamped_delay / 1000:.1f}s 后拾取鼠标处 UI 控件，请将鼠标移到目标上...")
+                    time.sleep(clamped_delay / 1000.0)
+                element = uia_capturer.capture_element_at_cursor()
+                self.broadcast_json({"type": "uia_captured", "element": element})
+                self.on_log(
+                    f"已拾取控件: {element.get('name')} ({element.get('process_name') or '未知进程'})"
+                )
+                if self.on_capture_result:
+                    self.on_capture_result(element, None)
+            except Exception as exc:
+                err_txt = str(exc)
+                self.broadcast_json({"type": "uia_error", "message": err_txt})
+                self.on_log(f"UIA 控件拾取失败: {err_txt}")
+                if self.on_capture_result:
+                    self.on_capture_result(None, err_txt)
+            finally:
+                self._capture_lock.release()
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def trigger_emergency_stop(self) -> None:
         self.injector.release_all()
-        if self.loop and self.loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._broadcast_emergency_stop(), self.loop)
-
-    async def _broadcast_emergency_stop(self) -> None:
-        frame = _build_ws_frame(json.dumps({"type": "emergency_stop"}).encode("utf-8"), opcode=0x1)
-        for w in list(self.clients):
-            try:
-                w.write(frame)
-                await w.drain()
-            except Exception:
-                pass
+        self.broadcast_json({"type": "emergency_stop"})
 
     def stop(self) -> None:
         self.injector.release_all()
@@ -533,10 +628,11 @@ class LocalControlServer:
                 pass
 
 
-# ================= 全局急停热键监听线程 (Ctrl+Alt+Shift+Q) =================
+# ================= 全局热键监听线程 (Ctrl+Alt+Shift+Q 急停 / Ctrl+Alt+Shift+C UIA 拾取) =================
 class GlobalHotkeyWatcher:
-    def __init__(self, on_trigger) -> None:
+    def __init__(self, on_trigger, on_capture=None) -> None:
         self.on_trigger = on_trigger
+        self.on_capture = on_capture
         self._thread_id: Optional[int] = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -545,16 +641,24 @@ class GlobalHotkeyWatcher:
 
     def _run(self) -> None:
         self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
-        ok = user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_Q)
-        if not ok:
+        mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT
+        ok_q = user32.RegisterHotKey(None, HOTKEY_ID_EMERGENCY, mods, VK_Q)
+        ok_c = user32.RegisterHotKey(None, HOTKEY_ID_CAPTURE, mods, VK_C)
+        if not ok_q and not ok_c:
             return
         msg = wintypes.MSG()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_HOTKEY and msg.wParam == 1:
-                    self.on_trigger()
+                if msg.message == WM_HOTKEY:
+                    if msg.wParam == HOTKEY_ID_EMERGENCY and self.on_trigger:
+                        self.on_trigger()
+                    elif msg.wParam == HOTKEY_ID_CAPTURE and self.on_capture:
+                        self.on_capture()
         finally:
-            user32.UnregisterHotKey(None, 1)
+            if ok_q:
+                user32.UnregisterHotKey(None, HOTKEY_ID_EMERGENCY)
+            if ok_c:
+                user32.UnregisterHotKey(None, HOTKEY_ID_CAPTURE)
 
     def stop(self) -> None:
         if self._thread_id:
@@ -568,17 +672,24 @@ class GlobalHotkeyWatcher:
 class AgentApp:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("DCM 远程键鼠控制代理")
-        self.root.geometry("460x360")
+        self.root.title(f"DCM 远程控制与 RPA UIA 拾取代理 v{AGENT_VERSION}")
+        self.root.geometry("480x470")
         self.root.resizable(False, False)
 
         self.injector = WinInputInjector()
-        self.server = LocalControlServer(self.injector, self._log_safe, self._conn_change_safe)
-        self.hotkey = GlobalHotkeyWatcher(self._on_emergency_stop_safe)
+        self.server = LocalControlServer(
+            self.injector,
+            self._log_safe,
+            self._conn_change_safe,
+            on_capture_result=self._on_capture_result_safe,
+        )
+        self.hotkey = GlobalHotkeyWatcher(self._on_emergency_stop_safe, self._on_capture_hotkey_safe)
 
         self.port_var = tk.StringVar(value=str(DEFAULT_PORT))
         self.token_var = tk.StringVar(value=DEFAULT_TOKEN)
-        self.status_var = tk.StringVar(value="状态：等待浏览器投屏页连接...")
+        self.status_var = tk.StringVar(value="状态：等待浏览器投屏页 / RPA 工作台连接...")
+        self.capture_enabled_var = tk.BooleanVar(value=True)
+        self.last_capture_var = tk.StringVar(value="最近拾取：暂无（悬停目标按 Ctrl+Alt+Shift+C）")
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -620,11 +731,35 @@ class AgentApp:
         )
         stop_btn.pack(fill="x", padx=12, pady=6)
 
+        uia_frame = ttk.LabelFrame(self.root, text="RPA UIA 元素拾取（Phase 4）")
+        uia_frame.pack(fill="x", padx=12, pady=4)
+
+        uia_row = ttk.Frame(uia_frame)
+        uia_row.pack(fill="x", padx=8, pady=4)
+        ttk.Checkbutton(
+            uia_row,
+            text="启用热键 (Ctrl+Alt+Shift+C)",
+            variable=self.capture_enabled_var,
+            command=self._toggle_capture_mode,
+        ).pack(side="left")
+        ttk.Button(
+            uia_row,
+            text="3 秒延迟拾取光标控件",
+            command=self._on_capture_delayed_safe,
+        ).pack(side="right")
+
+        ttk.Label(
+            uia_frame,
+            textvariable=self.last_capture_var,
+            foreground="#0f766e",
+            wraplength=440,
+        ).pack(fill="x", padx=8, pady=(0, 6))
+
         tip = ttk.Label(
             self.root,
-            text="使用提示：网页端发起共享时请选择“整个屏幕”，再点击右侧【连接本机键鼠代理】。",
+            text="使用提示：支持投屏远程控屏与 RPA 工作台右抽屉「元素库」实时 UIA 拾取。",
             foreground="#6b7280",
-            wraplength=430,
+            wraplength=450,
         )
         tip.pack(fill="x", padx=12, pady=(0, 4))
 
@@ -671,6 +806,34 @@ class AgentApp:
     def _on_emergency_stop_safe(self) -> None:
         self.server.trigger_emergency_stop()
         self._log_safe("⚠️ 已触发紧急急停：已释放所有按键并通知网页端收回远程控制权")
+
+    def _toggle_capture_mode(self) -> None:
+        enabled = bool(self.capture_enabled_var.get())
+        self.server.capture_mode_enabled = enabled
+        self.server.broadcast_json({"type": "capture_mode_changed", "enabled": enabled})
+        self._log_safe(f"UIA 拾取热键已{'启用' if enabled else '暂停'}")
+
+    def _on_capture_hotkey_safe(self) -> None:
+        if not self.server.capture_mode_enabled:
+            return
+        self.server.trigger_capture(delay_ms=0)
+
+    def _on_capture_delayed_safe(self) -> None:
+        self.server.trigger_capture(delay_ms=3000)
+
+    def _on_capture_result_safe(self, element: Optional[Dict[str, Any]], err: Optional[str]) -> None:
+        def _update() -> None:
+            if err:
+                self.last_capture_var.set(f"拾取失败：{err}")
+            elif element:
+                proc = element.get("process_name") or "未知进程"
+                ctype = element.get("control_type") or "Custom"
+                name = element.get("name") or ""
+                self.last_capture_var.set(f"最近拾取：{proc} · {ctype} · {name}")
+        try:
+            self.root.after(0, _update)
+        except Exception:
+            pass
 
     def _restart_server(self) -> None:
         raw_port = self.port_var.get().strip()

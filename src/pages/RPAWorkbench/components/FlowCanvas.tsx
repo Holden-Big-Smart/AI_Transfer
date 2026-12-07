@@ -1,0 +1,1031 @@
+// src/pages/RPAWorkbench/components/FlowCanvas.tsx
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  ReactFlow,
+  Background,
+  Controls,
+  MiniMap,
+  Panel,
+  addEdge,
+  useNodesState,
+  useEdgesState,
+  type Edge,
+  type Connection,
+  type NodeTypes,
+  type OnSelectionChangeParams,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import dagre from 'dagre';
+import {
+  Copy,
+  ClipboardPaste,
+  LayoutGrid,
+  Save,
+  Plus,
+  Bug,
+  Trash2,
+  X,
+  AlertTriangle,
+  Send,
+  ArrowLeft,
+} from 'lucide-react';
+import { useRpaStore } from '../../../store/useRpaStore';
+import { rpaApi } from '../../../utils/rpaApi';
+import type { RpaFlowEdge, RpaFlowNode as RpaFlowNodeModel, RpaSubflowIr, SliceDebugResult } from '../../../types/rpa';
+import RpaFlowNodeComponent, { type RpaCanvasNode } from './RpaFlowNode';
+
+const nodeTypes: NodeTypes = {
+  rpaNode: RpaFlowNodeComponent,
+};
+
+const QUICK_NODE_PALETTE: Array<{ type: string; title: string; params: Record<string, unknown> }> = [
+  { type: 'module_call', title: '调用 Python 模块', params: { module_name: 'demo_task', result_var: 'task_result' } },
+  { type: 'if', title: 'IF分支', params: { conditions: [{ value: 'True', mode: 2, name: 'Condition 1' }] } },
+  { type: 'log', title: '输出日志', params: { outputs: [{ value: '"日志输出"', mode: 2, name: 'Output' }] } },
+  { type: 'wait', title: '等待时间', params: { wait_time: '3' } },
+  { type: 'ui_click_placeholder', title: '鼠标点击(待拾取)', params: {} },
+  { type: 'ui_gettext_placeholder', title: '获取文本(待拾取)', params: {} },
+  { type: 'ui_settext_placeholder', title: '设置文本(待拾取)', params: {} },
+  { type: 'cloud_get_var', title: '获取云端变量', params: { var_name: "'PC_Password'", timeout: '5' } },
+  { type: 'try', title: 'Try异常捕获', params: {} },
+];
+
+function autoLayoutWithDagre(
+  nodes: RpaCanvasNode[],
+  edges: Edge[]
+): RpaCanvasNode[] {
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({ rankdir: 'LR', nodesep: 60, ranksep: 95 });
+
+  for (const n of nodes) {
+    g.setNode(n.id, { width: 235, height: 96 });
+  }
+  for (const e of edges) {
+    g.setEdge(e.source, e.target);
+  }
+  dagre.layout(g);
+
+  return nodes.map((n) => {
+    const pos = g.node(n.id);
+    return {
+      ...n,
+      position: {
+        x: Math.round((pos?.x || 0) - 117),
+        y: Math.round((pos?.y || 0) - 48),
+      },
+    };
+  });
+}
+
+function irToCanvasNodes(
+  ir: RpaSubflowIr | undefined,
+  warningCountMap: Record<string, number>,
+  onRequestDebug: (nodeId: string) => void
+): RpaCanvasNode[] {
+  const list = ir?.nodes || [];
+  return list.map((n, idx) => ({
+    id: n.id,
+    type: 'rpaNode',
+    position: {
+      x: Number(n.pos?.x ?? 120 + idx * 240),
+      y: Number(n.pos?.y ?? 140),
+    },
+    data: {
+      irNode: n,
+      hasWarning: Boolean(warningCountMap[n.id]),
+      warningCount: warningCountMap[n.id] || 0,
+      onRequestDebug,
+    },
+  }));
+}
+
+function irToCanvasEdges(ir: RpaSubflowIr | undefined): Edge[] {
+  const list = ir?.edges || [];
+  return list.map((e, idx) => {
+    const isData = e.kind === 'data';
+    return {
+      id: `e_${e.source}_${e.source_pin}_${e.target}_${e.target_pin}_${idx}`,
+      source: e.source,
+      sourceHandle: e.source_pin,
+      target: e.target,
+      targetHandle: e.target_pin,
+      animated: isData,
+      label: e.source_pin.startsWith('EPin_Sub_Out|1')
+        ? '真'
+        : e.source_pin.startsWith('EPin_Sub_Out|2')
+          ? '假'
+          : isData
+            ? '数据'
+            : undefined,
+      style: {
+        stroke: isData ? '#22c55e' : '#60a5fa',
+        strokeWidth: 1.8,
+      },
+    };
+  });
+}
+
+export default function FlowCanvas() {
+  const {
+    detail,
+    activeSubflowId,
+    selectedNodeIds,
+    decompileWarnings,
+    lastDecompileStats,
+    setSelectedNodeIds,
+    enterMainCanvas,
+    saveSubflowIr,
+    compileSelectionToClipboard,
+    decompileAndApplyFlowCopy,
+    updateProjectMeta,
+    sendChat,
+    fetchKbAssets,
+    showToast,
+  } = useRpaStore();
+
+  const activeSubflow = useMemo(
+    () => detail?.subflows.find((s) => s.id === activeSubflowId),
+    [detail, activeSubflowId]
+  );
+
+  const warningCountMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const w of decompileWarnings) {
+      if (w.node_id) {
+        map[w.node_id] = (map[w.node_id] || 0) + 1;
+      }
+    }
+    return map;
+  }, [decompileWarnings]);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<RpaCanvasNode>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [dirtyForIr, setDirtyForIr] = useState<RpaSubflowIr | undefined>(undefined);
+  const dirty = Boolean(activeSubflow?.flow_ir && dirtyForIr === activeSubflow.flow_ir);
+
+  // 节点属性快速编辑栏（按子流程绑定，切换子流程自动失效）
+  const [editingTarget, setEditingTarget] = useState<{ subflowId: string; nodeId: string } | null>(null);
+  const editingNodeId =
+    editingTarget && editingTarget.subflowId === activeSubflowId ? editingTarget.nodeId : null;
+  const [editTitle, setEditTitle] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editParamsJson, setEditParamsJson] = useState('');
+
+  // 粘贴艺赛旗 JSON 弹窗
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pasteJsonText, setPasteJsonText] = useState('');
+
+  // 故障切片排错弹窗
+  const [debugTargetNodeId, setDebugTargetNodeId] = useState<string | null>(null);
+  const [debugTraceback, setDebugTraceback] = useState('');
+  const [isSlicing, setIsSlicing] = useState(false);
+  const [slicePreview, setSlicePreview] = useState<SliceDebugResult | null>(null);
+  const [l4RecordOpen, setL4RecordOpen] = useState(false);
+  const [l4Title, setL4Title] = useState('');
+  const [l4Pattern, setL4Pattern] = useState('');
+  const [l4RootCause, setL4RootCause] = useState('');
+  const [l4FixSolution, setL4FixSolution] = useState('');
+  const [isSavingL4, setIsSavingL4] = useState(false);
+
+  // 右键菜单
+  const [contextMenu, setContextMenu] = useState<{
+    nodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const openDebugModal = useCallback((nodeId: string) => {
+    setDebugTargetNodeId(nodeId);
+    setDebugTraceback('');
+    setSlicePreview(null);
+    setL4RecordOpen(false);
+    setContextMenu(null);
+  }, []);
+
+  // 子流程切换或服务端 IR 更新时同步到画布
+  useEffect(() => {
+    setNodes(irToCanvasNodes(activeSubflow?.flow_ir, warningCountMap, openDebugModal));
+    setEdges(irToCanvasEdges(activeSubflow?.flow_ir));
+  }, [activeSubflow?.id, activeSubflow?.flow_ir, warningCountMap, openDebugModal, setNodes, setEdges]);
+
+  const buildCurrentIr = useCallback((): RpaSubflowIr => {
+    const irNodes: RpaFlowNodeModel[] = nodes.map((n) => ({
+      ...n.data.irNode,
+      pos: {
+        x: Math.round(n.position.x),
+        y: Math.round(n.position.y),
+      },
+    }));
+    const irEdges: RpaFlowEdge[] = edges.map((e) => {
+      const srcPin = e.sourceHandle || 'EPin_Flow_Out';
+      const dstPin = e.targetHandle || 'EPin_Flow_In';
+      const isData =
+        srcPin.startsWith('EPin_Ret') ||
+        dstPin.startsWith('EPin_Par') ||
+        dstPin.startsWith('EPC_');
+      return {
+        source: e.source,
+        source_pin: srcPin,
+        target: e.target,
+        target_pin: dstPin,
+        kind: isData ? 'data' : 'flow',
+      };
+    });
+    return {
+      subflow_id: activeSubflow?.flow_ir?.subflow_id || activeSubflow?.id || 'sf_02',
+      name: activeSubflow?.name || '子流程',
+      nodes: irNodes,
+      edges: irEdges,
+    };
+  }, [nodes, edges, activeSubflow]);
+
+  const handleSaveCanvas = async () => {
+    if (!activeSubflow) return;
+    await saveSubflowIr(activeSubflow.id, buildCurrentIr());
+    setDirtyForIr(undefined);
+  };
+
+  const handleAutoLayout = () => {
+    setNodes((prev) => autoLayoutWithDagre(prev, edges));
+    setDirtyForIr(activeSubflow?.flow_ir);
+  };
+
+  const handleConnect = useCallback(
+    (connection: Connection) => {
+      setEdges((eds) =>
+        addEdge(
+          {
+            ...connection,
+            style: { stroke: '#60a5fa', strokeWidth: 1.8 },
+          },
+          eds
+        )
+      );
+      setDirtyForIr(activeSubflow?.flow_ir);
+    },
+    [setEdges, activeSubflow?.flow_ir]
+  );
+
+  const handleSelectionChange = useCallback(
+    ({ nodes: selNodes }: OnSelectionChangeParams) => {
+      setSelectedNodeIds(selNodes.map((n) => n.id));
+    },
+    [setSelectedNodeIds]
+  );
+
+  const handleAddQuickNode = (tpl: { type: string; title: string; params: Record<string, unknown> }) => {
+    const nextNum = nodes.length + 1;
+    let candidateId = `n${nextNum}`;
+    const existingIds = new Set(nodes.map((n) => n.id));
+    let k = nextNum;
+    while (existingIds.has(candidateId)) {
+      k += 1;
+      candidateId = `n${k}`;
+    }
+
+    const posX = 160 + (nodes.length % 5) * 240;
+    const posY = 140 + Math.floor(nodes.length / 5) * 140;
+    const irNode: RpaFlowNodeModel = {
+      id: candidateId,
+      type: tpl.type,
+      title: tpl.title,
+      note: '',
+      params: tpl.params,
+      pos: { x: posX, y: posY },
+    };
+
+    const newNode: RpaCanvasNode = {
+      id: candidateId,
+      type: 'rpaNode',
+      position: { x: posX, y: posY },
+      data: {
+        irNode,
+        hasWarning: false,
+        warningCount: 0,
+        onRequestDebug: openDebugModal,
+      },
+    };
+    setNodes((prev) => [...prev, newNode]);
+    setDirtyForIr(activeSubflow?.flow_ir);
+  };
+
+  const handleOpenNodeEdit = (node: RpaCanvasNode) => {
+    setEditingTarget({ subflowId: activeSubflowId, nodeId: node.id });
+    setEditTitle(node.data.irNode.title || '');
+    setEditNote(node.data.irNode.note || '');
+    setEditParamsJson(JSON.stringify(node.data.irNode.params || {}, null, 2));
+  };
+
+  const handleApplyNodeEdit = () => {
+    if (!editingNodeId) return;
+    let parsedParams: Record<string, unknown> = {};
+    try {
+      const obj = JSON.parse(editParamsJson || '{}');
+      if (obj && typeof obj === 'object') parsedParams = obj as Record<string, unknown>;
+    } catch {
+      showToast('err', '节点 params JSON 格式不合法');
+      return;
+    }
+
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (n.id !== editingNodeId) return n;
+        const updatedIr: RpaFlowNodeModel = {
+          ...n.data.irNode,
+          title: editTitle.trim() || n.data.irNode.title,
+          note: editNote,
+          params: parsedParams,
+        };
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            irNode: updatedIr,
+          },
+        };
+      })
+    );
+    setDirtyForIr(activeSubflow?.flow_ir);
+    setEditingTarget(null);
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
+    setDirtyForIr(activeSubflow?.flow_ir);
+    if (editingNodeId === nodeId) setEditingTarget(null);
+    setContextMenu(null);
+  };
+
+  const handlePasteFlowCopyText = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return false;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const dataObj = parsed?.data as Record<string, unknown> | undefined;
+        const isFlowCopy =
+          parsed?.type === 'flow_copy' ||
+          Array.isArray(parsed?.NodeList) ||
+          Array.isArray(dataObj?.NodeList);
+        if (!isFlowCopy) return false;
+        const res = await decompileAndApplyFlowCopy(parsed);
+        if (res) {
+          setPasteModalOpen(false);
+          setPasteJsonText('');
+          return true;
+        }
+      } catch {
+        // ignore non-flow_copy clipboard text
+      }
+      return false;
+    },
+    [decompileAndApplyFlowCopy]
+  );
+
+  // 支持在画布聚焦时 Ctrl+V 直接逆向反编译艺赛旗 flow_copy JSON
+  const handleCanvasPaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (!text) return;
+    const ok = await handlePasteFlowCopyText(text);
+    if (ok) {
+      e.preventDefault();
+    }
+  };
+
+  const handleGenerateSlice = async () => {
+    if (!detail || !debugTargetNodeId) return;
+    setIsSlicing(true);
+    try {
+      const currentIr = buildCurrentIr();
+      const res = await rpaApi.sliceDebug({
+        flow_ir: currentIr as unknown as Record<string, unknown>,
+        error_node_id: debugTargetNodeId,
+        error_traceback: debugTraceback.trim(),
+        python_modules: detail.modules.map((m) => ({
+          filename: m.filename,
+          summary: m.summary,
+          code: m.code,
+        })),
+        configs: detail.configs.map((c) => ({
+          kind: c.kind,
+          section: c.section,
+          key: c.key_name,
+          default: c.default_value,
+          desc: c.description,
+        })),
+      });
+      setSlicePreview(res);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '故障切片生成失败');
+    } finally {
+      setIsSlicing(false);
+    }
+  };
+
+  const handleSendSliceToChat = async () => {
+    if (!slicePreview) return;
+    const prompt = slicePreview.diagnostic_prompt;
+    setDebugTargetNodeId(null);
+    setSlicePreview(null);
+    await updateProjectMeta({ stage: 'debugging' });
+    await sendChat({ message: prompt, confirmed: false });
+  };
+
+  return (
+    <div
+      tabIndex={0}
+      onPaste={(e) => void handleCanvasPaste(e)}
+      onClick={() => setContextMenu(null)}
+      style={{ backgroundColor: 'var(--bg-base)' }}
+      className="flex-1 h-full relative focus:outline-none overflow-hidden"
+    >
+      <ReactFlow
+        style={{ backgroundColor: 'var(--bg-base)' }}
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        onNodesChange={(changes) => {
+          onNodesChange(changes);
+          if (changes.getByType('position').length > 0 || changes.getByType('remove').length > 0) {
+            setDirtyForIr(activeSubflow?.flow_ir);
+          }
+        }}
+        onEdgesChange={(changes) => {
+          onEdgesChange(changes);
+          if (changes.getByType('remove').length > 0) {
+            setDirtyForIr(activeSubflow?.flow_ir);
+          }
+        }}
+        onConnect={handleConnect}
+        onSelectionChange={handleSelectionChange}
+        onNodeClick={(_, node) => handleOpenNodeEdit(node)}
+        onNodeContextMenu={(e, node) => {
+          e.preventDefault();
+          setContextMenu({ nodeId: node.id, x: e.clientX, y: e.clientY });
+        }}
+        fitView
+        deleteKeyCode={['Delete', 'Backspace']}
+      >
+        <Background bgColor="var(--bg-base)" color="var(--border-main)" gap={18} size={1} />
+        <Controls />
+        <MiniMap
+          pannable
+          zoomable
+          style={{ backgroundColor: 'var(--bg-panel)' }}
+          nodeColor={() => '#3b82f6'}
+        />
+
+        {/* 顶部工具浮条 */}
+        <Panel position="top-left" className="flex flex-col items-start gap-1.5 max-w-[92%]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={enterMainCanvas}
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-primary)',
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-medium hover:border-blue-500/60 hover:text-blue-400 shadow-sm"
+              title="返回 Main 主流程编排画布"
+            >
+              <ArrowLeft size={13} />
+              <span>返回 Main</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void compileSelectionToClipboard(false)}
+            disabled={nodes.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium shadow-md"
+            title="将选中节点（未选中时为当前子流程全量）编译为艺赛旗 flow_copy JSON 并写入剪贴板"
+          >
+            <Copy size={13} />
+            <span>
+              {selectedNodeIds.length > 0
+                ? `复制选中(${selectedNodeIds.length})为艺赛旗组件`
+                : '复制为艺赛旗组件'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPasteModalOpen(true)}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium hover:opacity-90 shadow-sm"
+            title="粘贴艺赛旗设计器 Ctrl+C 复制的 JSON 反编译还原到画布（也可直接在画布 Ctrl+V）"
+          >
+            <ClipboardPaste size={13} className="text-emerald-400" />
+            <span>粘贴艺赛旗组件</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAutoLayout}
+            disabled={nodes.length === 0}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
+          >
+            <LayoutGrid size={13} />
+            <span>自动排版</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSaveCanvas()}
+            disabled={!dirty || !activeSubflow}
+            style={
+              dirty
+                ? undefined
+                : {
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-muted)',
+                  }
+            }
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium shadow-sm ${
+              dirty
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : 'border cursor-default'
+            }`}
+          >
+            <Save size={13} />
+            <span>{dirty ? '保存画布*' : '已同步'}</span>
+          </button>
+
+          {lastDecompileStats && (
+            <span
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-muted)',
+              }}
+              className="text-[11px] px-2.5 py-1.5 rounded-xl border"
+            >
+              瘦身压缩率 {lastDecompileStats.compression_ratio}%
+            </span>
+          )}
+
+          {decompileWarnings.length > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400">
+              <AlertTriangle size={12} />
+              <span>硬编码警告 {decompileWarnings.length}</span>
+            </span>
+          )}
+          </div>
+
+          {activeSubflow && (
+            <div
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl border text-[11px] shadow-sm"
+            >
+              <span className="font-semibold text-blue-400">{activeSubflow.name}</span>
+              {activeSubflow.description && (
+                <span style={{ color: 'var(--text-muted)' }} className="truncate max-w-[300px]" title={activeSubflow.description}>
+                  · {activeSubflow.description}
+                </span>
+              )}
+              {(activeSubflow.inputs?.length || 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 font-mono text-[10px]">
+                  IN: {activeSubflow.inputs?.map((p) => p.name).join(', ')}
+                </span>
+              )}
+              {(activeSubflow.outputs?.length || 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px]">
+                  OUT: {activeSubflow.outputs?.map((p) => p.name).join(', ')}
+                </span>
+              )}
+            </div>
+          )}
+        </Panel>
+
+        {/* 左下角快捷添加节点面板 */}
+        <Panel position="bottom-left">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-secondary)',
+            }}
+            className="rounded-xl border px-2 py-1.5 shadow-lg flex items-center gap-1 flex-wrap max-w-[540px]"
+          >
+            <span style={{ color: 'var(--text-muted)' }} className="text-[10px] font-semibold px-1 inline-flex items-center gap-1">
+              <Plus size={11} />
+              加节点:
+            </span>
+            {QUICK_NODE_PALETTE.map((tpl) => (
+              <button
+                key={tpl.type}
+                type="button"
+                onClick={() => handleAddQuickNode(tpl)}
+                style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                className="text-[11px] px-2 py-0.5 rounded-lg border hover:border-blue-500/60 hover:text-blue-400 transition-colors"
+              >
+                {tpl.title}
+              </button>
+            ))}
+          </div>
+        </Panel>
+      </ReactFlow>
+
+      {/* 节点属性快编抽屉 */}
+      {editingNodeId && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-main)',
+            color: 'var(--text-primary)',
+          }}
+          className="absolute top-14 right-3 w-72 rounded-2xl border p-3.5 shadow-2xl z-20 space-y-2.5 text-xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-bold">编辑节点 ({editingNodeId})</span>
+            <button
+              type="button"
+              onClick={() => setEditingTarget(null)}
+              className="text-gray-400 hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              节点标题
+            </label>
+            <input
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              中文备注
+            </label>
+            <input
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              参数 JSON (params)
+            </label>
+            <textarea
+              value={editParamsJson}
+              onChange={(e) => setEditParamsJson(e.target.value)}
+              rows={6}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-mono focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div className="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              onClick={() => openDebugModal(editingNodeId)}
+              className="inline-flex items-center gap-1 text-[11px] text-rose-400 hover:underline"
+            >
+              <Bug size={12} />
+              <span>切片排错</span>
+            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleDeleteNode(editingNodeId)}
+                className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15"
+                title="删除节点"
+              >
+                <Trash2 size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyNodeEdit}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+              >
+                应用修改
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 右键节点上下文菜单 */}
+      {contextMenu && (
+        <div
+          style={{
+            top: Math.min(contextMenu.y, window.innerHeight - 120),
+            left: Math.min(contextMenu.x, window.innerWidth - 200),
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-main)',
+            color: 'var(--text-primary)',
+          }}
+          className="fixed z-50 w-44 rounded-xl border shadow-2xl p-1.5 text-xs"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => openDebugModal(contextMenu.nodeId)}
+            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-rose-500/15 text-rose-400 text-left"
+          >
+            <Bug size={13} />
+            <span>发起故障切片排错</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDeleteNode(contextMenu.nodeId)}
+            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-gray-700/40 text-left"
+          >
+            <Trash2 size={13} />
+            <span>删除此节点</span>
+          </button>
+        </div>
+      )}
+
+      {/* 粘贴艺赛旗 JSON 弹窗 */}
+      {pasteModalOpen && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="w-full max-w-xl rounded-2xl border p-5 shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm flex items-center gap-2">
+                <ClipboardPaste size={16} className="text-emerald-400" />
+                <span>粘贴艺赛旗 flow_copy JSON（反编译瘦身）</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasteModalOpen(false)}
+                className="text-gray-400 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p style={{ color: 'var(--text-muted)' }} className="text-xs">
+              在艺赛旗设计器中框选节点 Ctrl+C 后粘贴到此处（也可直接点击画布空白处按 Ctrl+V），系统将自动解码 Base64 并执行硬编码扫描。
+            </p>
+            <textarea
+              value={pasteJsonText}
+              onChange={(e) => setPasteJsonText(e.target.value)}
+              rows={9}
+              placeholder='{"data":{"LineList":[...],"NodeList":[...]},"type":"flow_copy"}'
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-xl border p-3 text-xs font-mono focus:outline-none focus:border-blue-500"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasteModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:bg-gray-700/40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handlePasteFlowCopyText(pasteJsonText).then((ok) => {
+                    if (!ok) showToast('err', '未能识别合法的艺赛旗 flow_copy JSON');
+                  });
+                }}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium"
+              >
+                反编译并还原画布
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 故障局部切片排错弹窗 */}
+      {debugTargetNodeId && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="w-full max-w-2xl max-h-[85vh] rounded-2xl border p-5 shadow-2xl flex flex-col gap-3 overflow-hidden"
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm flex items-center gap-2 text-rose-400">
+                <Bug size={17} />
+                <span>故障局部切片排错（目标节点: {debugTargetNodeId}）</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDebugTargetNodeId(null)}
+                className="text-gray-400 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div>
+              <label style={{ color: 'var(--text-muted)' }} className="block text-xs mb-1">
+                粘贴艺赛旗控制台报错堆栈或日志（将自动切取上游 2 跳 + 下游 1 跳 + 关联模块与参数）
+              </label>
+              <textarea
+                value={debugTraceback}
+                onChange={(e) => setDebugTraceback(e.target.value)}
+                rows={4}
+                placeholder="例如: RuntimeError: Access database locked / 元素拾取超时..."
+                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                className="w-full rounded-xl border p-2.5 text-xs font-mono focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            {!slicePreview ? (
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDebugTargetNodeId(null)}
+                  className="px-3 py-1.5 rounded-lg text-xs text-gray-400"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={isSlicing}
+                  onClick={() => void handleGenerateSlice()}
+                  className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium"
+                >
+                  {isSlicing ? '正在切片压缩...' : '生成精简诊断切片包'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs text-emerald-400">
+                  <span>
+                    切片完成：{slicePreview.sliced_nodes.length} 个相关节点 /{' '}
+                    {slicePreview.related_modules.length} 个模块 / 估算{' '}
+                    {slicePreview.estimated_tokens} Tokens
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setL4Title(`${debugTargetNodeId} 异常排错经验`);
+                      setL4Pattern(debugTraceback.trim().split('\n')[0] || '');
+                      setL4RootCause('');
+                      setL4FixSolution('');
+                      setL4RecordOpen((v) => !v);
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 text-[11px]"
+                  >
+                    记录为 L4 排错经验
+                  </button>
+                </div>
+
+                {slicePreview.matched_kb_cases && slicePreview.matched_kb_cases.length > 0 && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 space-y-1.5 text-xs">
+                    <div className="font-semibold text-amber-400">
+                      命中历史 L4 排错经验库（{slicePreview.matched_kb_cases.length} 条）
+                    </div>
+                    {slicePreview.matched_kb_cases.map((mc) => (
+                      <div key={mc.id} className="text-[11px] space-y-0.5">
+                        <div className="font-medium text-amber-300">
+                          {mc.name} (v{mc.current_version})
+                        </div>
+                        <div style={{ color: 'var(--text-secondary)' }}>
+                          根因：{mc.root_cause} | 解法：{mc.fix_solution}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {l4RecordOpen && (
+                  <div
+                    style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                    className="rounded-xl border p-2.5 space-y-2 text-xs"
+                  >
+                    <div className="font-semibold text-amber-400">归档本次故障修复为 L4 经验资产</div>
+                    <input
+                      value={l4Title}
+                      onChange={(e) => setL4Title(e.target.value)}
+                      placeholder="经验名称"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1"
+                    />
+                    <input
+                      value={l4Pattern}
+                      onChange={(e) => setL4Pattern(e.target.value)}
+                      placeholder="报错特征/关键字或正则"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1 font-mono text-[11px]"
+                    />
+                    <input
+                      value={l4RootCause}
+                      onChange={(e) => setL4RootCause(e.target.value)}
+                      placeholder="根因分析"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1"
+                    />
+                    <textarea
+                      value={l4FixSolution}
+                      onChange={(e) => setL4FixSolution(e.target.value)}
+                      rows={2}
+                      placeholder="标准修复方案..."
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={isSavingL4}
+                        onClick={() => {
+                          if (!l4Title.trim() || !l4Pattern.trim() || !l4FixSolution.trim()) {
+                            showToast('err', '请填写经验名称、报错特征与修复方案');
+                            return;
+                          }
+                          setIsSavingL4(true);
+                          void rpaApi
+                            .createKbAsset({
+                              layer: 'L4',
+                              name: l4Title.trim(),
+                              summary: l4RootCause.trim() || l4Title.trim(),
+                              tags: ['L4', '联调排错'],
+                              content: {
+                                error_pattern: l4Pattern.trim(),
+                                root_cause: l4RootCause.trim(),
+                                fix_solution: l4FixSolution.trim(),
+                              },
+                              user_confirmed: true,
+                              changelog: '故障切片排错闭环归档',
+                            })
+                            .then(() => {
+                              setL4RecordOpen(false);
+                              void fetchKbAssets();
+                              showToast('ok', '已记录为 verified L4 排错经验');
+                            })
+                            .catch((err) => {
+                              showToast('err', err instanceof Error ? err.message : '保存失败');
+                            })
+                            .finally(() => setIsSavingL4(false));
+                        }}
+                        className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium"
+                      >
+                        {isSavingL4 ? '保存中...' : '确认入库 L4'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <pre
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  className="rounded-xl border p-3 text-[11px] font-mono whitespace-pre-wrap max-h-60 overflow-y-auto"
+                >
+                  {slicePreview.diagnostic_prompt}
+                </pre>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSlicePreview(null)}
+                    className="px-3 py-1.5 rounded-lg text-xs text-gray-400"
+                  >
+                    重新切片
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendSliceToChat()}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+                  >
+                    <Send size={13} />
+                    <span>一键发送至左侧 AI 诊断排错</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

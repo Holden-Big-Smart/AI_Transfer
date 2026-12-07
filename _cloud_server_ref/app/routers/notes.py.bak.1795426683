@@ -1,0 +1,278 @@
+import json
+import uuid
+import hashlib
+from pathlib import Path
+from datetime import datetime
+from typing import List, Optional
+from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse
+from app.database import get_db
+from app.config import STORAGE_DIR
+from app.utils.security import get_current_user, get_optional_user
+
+router = APIRouter(prefix="/api/notes", tags=["Notes"])
+
+NOTE_IMAGES_DIR = STORAGE_DIR / "note_images"
+NOTE_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+class NoteFolderReq(BaseModel):
+    name: str
+
+class NoteSubBlock(BaseModel):
+    id: str
+    type: str = "text"          # 'text' | 'code' | 'image'
+    content: str = ""
+    language: str = "python"
+    collapsed: bool = False
+    title: str = ""
+    imageUrl: Optional[str] = None
+    imageWidth: Optional[int] = 100
+
+class CodePageItem(BaseModel):
+    id: str
+    title: str
+    pageType: Optional[str] = "code"  # 'note' | 'code'
+    language: str = "python"
+    code: str = ""
+    blocks: Optional[List[NoteSubBlock]] = None
+    richContent: Optional[str] = None
+
+    class Config:
+        extra = "allow"
+
+class SaveNoteReq(BaseModel):
+    id: Optional[str] = None
+    folder_id: Optional[str] = None
+    title: str = ""
+    content: str = ""
+    code_pages: List[CodePageItem] = []
+    is_public: Optional[bool] = None
+
+class TogglePublicReq(BaseModel):
+    note_id: str
+    is_public: bool
+
+def _generate_default_note_title() -> str:
+    now = datetime.now()
+    return now.strftime("Note_%Y年%m月%d日_%H点%M分%S秒")
+
+def _compute_notes_version(cursor, user_id: str, is_guest: bool) -> str:
+    if is_guest:
+        cursor.execute(
+            "SELECT id, title, content, code_pages, is_public, updated_at FROM notes WHERE is_public = 1 ORDER BY id ASC"
+        )
+        note_rows = cursor.fetchall()
+        folder_rows = []
+    else:
+        cursor.execute(
+            "SELECT id, folder_id, title, content, code_pages, is_public, updated_at FROM notes WHERE user_id = ? OR is_public = 1 ORDER BY id ASC",
+            (user_id,)
+        )
+        note_rows = cursor.fetchall()
+        cursor.execute(
+            "SELECT id, name FROM note_folders WHERE user_id = ? ORDER BY id ASC",
+            (user_id,)
+        )
+        folder_rows = cursor.fetchall()
+
+    sig_parts = []
+    for r in note_rows:
+        sig_parts.append(f"N:{r['id']}:{r['title']}:{r['is_public']}:{r['updated_at']}:{r['content']}:{r['code_pages']}")
+    for f in folder_rows:
+        sig_parts.append(f"F:{f['id']}:{f['name']}")
+
+    raw_sig = "|".join(sig_parts)
+    return hashlib.md5(raw_sig.encode("utf-8")).hexdigest()
+
+# 0. 跨端实时同步版本探针（支持登录用户与访客）
+@router.get("/version")
+def get_notes_version(current_user: dict = Depends(get_optional_user)):
+    conn = get_db()
+    cursor = conn.cursor()
+    is_guest = current_user.get("role") == "guest"
+    version_hash = _compute_notes_version(cursor, current_user["id"], is_guest)
+    conn.close()
+    return {"version": version_hash}
+
+# 1. 获取笔记文件夹与笔记列表（访客仅获取公开笔记，登录用户获取个人全部笔记+公开笔记）
+@router.get("/all")
+def get_all_notes_data(current_user: dict = Depends(get_optional_user)):
+    conn = get_db()
+    cursor = conn.cursor()
+    is_guest = current_user.get("role") == "guest"
+
+    if is_guest:
+        folders = []
+        cursor.execute(
+            "SELECT id, user_id, folder_id, title, content, code_pages, is_public, author_name, updated_at FROM notes WHERE is_public = 1 ORDER BY updated_at DESC"
+        )
+    else:
+        cursor.execute(
+            "SELECT id, name, created_at FROM note_folders WHERE user_id = ? ORDER BY created_at ASC",
+            (current_user["id"],)
+        )
+        folders = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute(
+            "SELECT id, user_id, folder_id, title, content, code_pages, is_public, author_name, updated_at FROM notes WHERE user_id = ? OR is_public = 1 ORDER BY updated_at DESC",
+            (current_user["id"],)
+        )
+
+    notes = []
+    for row in cursor.fetchall():
+        item = dict(row)
+        try:
+            item["codePages"] = json.loads(item.pop("code_pages", "[]"))
+        except Exception:
+            item["codePages"] = []
+        owner_id = item.pop("user_id", "")
+        item["folderId"] = item.pop("folder_id", None) if owner_id == current_user["id"] else None
+        item["isPublic"] = bool(item.pop("is_public", 0))
+        item["authorName"] = item.pop("author_name", "") or "管理员"
+        item["isOwner"] = (not is_guest) and (owner_id == current_user["id"] or current_user.get("role") == "admin")
+        item["updatedAt"] = item.pop("updated_at", "")
+        notes.append(item)
+
+    version_hash = _compute_notes_version(cursor, current_user["id"], is_guest)
+    conn.close()
+    return {"folders": folders, "notes": notes, "version": version_hash}
+
+# 2. 创建笔记文件夹
+@router.post("/folder")
+def create_note_folder(req: NoteFolderReq, current_user: dict = Depends(get_current_user)):
+    folder_id = f"nf_{uuid.uuid4().hex[:10]}"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO note_folders (id, user_id, name, created_at) VALUES (?, ?, ?, ?)",
+        (folder_id, current_user["id"], req.name.strip(), now_str)
+    )
+    conn.commit()
+    conn.close()
+    return {"id": folder_id, "name": req.name.strip(), "created_at": now_str}
+
+# 3. 删除笔记文件夹
+@router.delete("/folder/{folder_id}")
+def delete_note_folder(folder_id: str, current_user: dict = Depends(get_current_user)):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM notes WHERE folder_id = ? AND user_id = ?", (folder_id, current_user["id"]))
+    cursor.execute("DELETE FROM note_folders WHERE id = ? AND user_id = ?", (folder_id, current_user["id"]))
+    conn.commit()
+    conn.close()
+    return {"message": "笔记文件夹已删除"}
+
+# 4. 保存或更新笔记
+@router.post("/save")
+def save_note(req: SaveNoteReq, current_user: dict = Depends(get_current_user)):
+    final_title = req.title.strip() if req.title and req.title.strip() else _generate_default_note_title()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    serialized_pages = [p.dict() for p in req.code_pages]
+    code_pages_json = json.dumps(serialized_pages, ensure_ascii=False)
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    if req.id:
+        cursor.execute("SELECT id, user_id, is_public, author_name FROM notes WHERE id = ?", (req.id,))
+        existing = cursor.fetchone()
+        if existing:
+            if existing["user_id"] != current_user["id"] and current_user.get("role") != "admin":
+                conn.close()
+                raise HTTPException(status_code=403, detail="无权修改他人创建的笔记")
+            next_public = int(req.is_public) if req.is_public is not None else int(existing["is_public"] or 0)
+            cursor.execute('''
+                UPDATE notes
+                SET folder_id = ?, title = ?, content = ?, code_pages = ?, is_public = ?, updated_at = ?
+                WHERE id = ?
+            ''', (req.folder_id, final_title, req.content, code_pages_json, next_public, now_str, req.id))
+            conn.commit()
+            version_hash = _compute_notes_version(cursor, current_user["id"], False)
+            conn.close()
+            return {
+                "id": req.id, "folderId": req.folder_id, "title": final_title,
+                "content": req.content, "codePages": serialized_pages,
+                "isPublic": bool(next_public), "isOwner": True,
+                "authorName": existing["author_name"] or current_user["name"],
+                "updatedAt": now_str, "version": version_hash
+            }
+
+    note_id = f"note_{uuid.uuid4().hex[:10]}"
+    next_public = int(bool(req.is_public))
+    cursor.execute('''
+        INSERT INTO notes (id, user_id, folder_id, title, content, code_pages, is_public, author_name, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (note_id, current_user["id"], req.folder_id, final_title, req.content, code_pages_json, next_public, current_user["name"], now_str))
+    conn.commit()
+    version_hash = _compute_notes_version(cursor, current_user["id"], False)
+    conn.close()
+
+    return {
+        "id": note_id, "folderId": req.folder_id, "title": final_title,
+        "content": req.content, "codePages": serialized_pages,
+        "isPublic": bool(next_public), "isOwner": True,
+        "authorName": current_user["name"],
+        "updatedAt": now_str, "version": version_hash
+    }
+
+# 5. 快速切换笔记公开/私密状态
+@router.post("/toggle-public")
+def toggle_note_public(req: TogglePublicReq, current_user: dict = Depends(get_current_user)):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT user_id FROM notes WHERE id = ?", (req.note_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="笔记不存在")
+    if row["user_id"] != current_user["id"] and current_user.get("role") != "admin":
+        conn.close()
+        raise HTTPException(status_code=403, detail="无权修改此笔记的公开状态")
+
+    cursor.execute("UPDATE notes SET is_public = ? WHERE id = ?", (int(req.is_public), req.note_id))
+    conn.commit()
+    version_hash = _compute_notes_version(cursor, current_user["id"], False)
+    conn.close()
+    return {"message": "权限已更新", "isPublic": req.is_public, "version": version_hash}
+
+# 6. 删除单篇笔记
+@router.delete("/item/{note_id}")
+def delete_note(note_id: str, current_user: dict = Depends(get_current_user)):
+    conn = get_db()
+    cursor = conn.cursor()
+    if current_user.get("role") == "admin":
+        cursor.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    else:
+        cursor.execute("DELETE FROM notes WHERE id = ? AND user_id = ?", (note_id, current_user["id"]))
+    conn.commit()
+    conn.close()
+    return {"message": "笔记已删除"}
+
+# 7. 上传笔记内嵌图片（支持粘贴截图直接上传）
+@router.post("/upload-image")
+async def upload_note_image(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user)
+):
+    ext = Path(file.filename or "image.png").suffix.lower()
+    if ext not in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]:
+        ext = ".png"
+    filename = f"nimg_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{ext}"
+    save_path = NOTE_IMAGES_DIR / filename
+
+    content = await file.read()
+    with open(save_path, "wb") as f:
+        f.write(content)
+
+    return {"url": f"/api/notes/image/{filename}", "filename": filename}
+
+# 8. 获取笔记内嵌图片（允许所有端及访客直接渲染与复制）
+@router.get("/image/{filename}")
+def get_note_image(filename: str):
+    safe_name = Path(filename).name
+    img_path = NOTE_IMAGES_DIR / safe_name
+    if not img_path.exists() or not img_path.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return FileResponse(path=img_path)

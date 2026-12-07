@@ -7,6 +7,7 @@ import {
   NotebookPen,
   MonitorPlay,
   Users,
+  Workflow,
   KeyRound,
   LogOut,
   Check
@@ -37,6 +38,7 @@ export default function Sidebar() {
   }, [currentUser, fetchThemes]);
 
   const canUseAi = Boolean(currentUser && currentUser.role !== 'guest');
+  const canUseRpa = Boolean(currentUser && currentUser.role !== 'guest');
   const canManage = isAnyAdmin(currentUser);
 
   useEffect(() => {
@@ -135,6 +137,24 @@ export default function Sidebar() {
             >
               <Bot size={20} className="mb-1" />
               <span className="text-[10px]">助手</span>
+            </NavLink>
+          )}
+
+          {canUseRpa && (
+            <NavLink
+              to="/rpa-workbench"
+              onClick={(e) => handleGuardedNav(e, '/rpa-workbench')}
+              className={({ isActive }) =>
+                `flex flex-col items-center justify-center py-3 rounded-xl transition-all ${
+                  isActive
+                    ? 'bg-blue-600/15 text-blue-400 font-medium'
+                    : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
+                }`
+              }
+              title="RPA 自动化工作台"
+            >
+              <Workflow size={20} className="mb-1" />
+              <span className="text-[10px]">RPA</span>
             </NavLink>
           )}
 
