@@ -164,3 +164,4 @@ class TestPhase4UiaCapturer(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    unittest.main()

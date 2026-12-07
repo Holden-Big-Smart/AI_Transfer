@@ -447,4 +447,13 @@ def capture_element_at_point(x: int, y: int) -> Dict[str, Any]:
 
 
 def capture_element_at_cursor() -> Dict[str, Any]:
-    """读取当前鼠标指针位置并抓取
+    """读取当前鼠标指针位置并抓取其下方的 UI 控件信息。"""
+    if sys.platform != "win32":
+        raise RuntimeError("UIA 元素拾取仅支持 Windows 系统")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    pt = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        raise RuntimeError("GetCursorPos 获取鼠标坐标失败")
+    payload = capture_element_at_point(int(pt.x), int(pt.y))
+    payload["cursor_pos"] = {"x": int(pt.x), "y": int(pt.y)}
+    return payload

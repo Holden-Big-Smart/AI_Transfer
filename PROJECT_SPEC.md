@@ -56,7 +56,8 @@ AI_Transfer/
 │   └── RPA_WORKBENCH_DEV_MANUAL.md  # RPA 工作台工程开发手册
 ├── tools/                           # 本地工具脚本
 │   ├── agy_bridge.py                # 随身笔记本 agy CLI 反向 WS 桥接器
-│   ├── remote_control_agent.py      # 投屏远程键鼠控制代理
+│   ├── remote_control_agent.py      # 投屏远程键鼠控制与 RPA UIA 元素拾取代理 v2.0
+│   ├── uia_capturer.py              # Windows UIA 控件拾取与艺赛旗 EP_CONTROL_PATH 转换引擎
 │   └── requirements-agy-bridge.txt  # agy_bridge 最小依赖
 ├── _cloud_server_ref/               # 云端 FastAPI 后端源码与配置参考（Python 3.8）
 │   ├── app/                         # FastAPI 主体（routers/rpa.py, rpa/* 编译内核与 Redis 桥接）
@@ -115,11 +116,12 @@ AI_Transfer/
 - `src/components/notes/RichNoteExtensions.tsx`: TipTap 自定义扩展（4 级重要度待办、代码/图片折叠块等）。
 - `src/components/AdminThemeModal.tsx`: 主题风格（配色/Logo）编辑弹窗。
 - `src/components/AvatarModal.tsx`: 头像上传/重置弹窗。
-- `tools/remote_control_agent.py`: 投屏远程键鼠控制本机代理。纯 Python 标准库 + Win32 `SendInput` 实现鼠标/键盘注入，内置 RFC6455 WebSocket 本地服务端与 `Ctrl+Alt+Shift+Q` 全局急停热键，配套 Tkinter 桌面控制窗口。
+- `tools/remote_control_agent.py`: 投屏远程键鼠控制与 RPA UIA 拾取本机代理（v2.0）。纯 Python 标准库 + Win32 `SendInput` + `uia_capturer` 实现鼠标/键盘注入与 UIA 控件树拾取，内置 RFC6455 WebSocket 本地服务端、`Ctrl+Alt+Shift+Q` 全局急停热键与 `Ctrl+Alt+Shift+C` 全局 UIA 拾取热键，配套 Tkinter 控制窗口。
+- `tools/uia_capturer.py`: Phase 4 Windows UIA 元素拾取引擎，采用 `comtypes.client.gen_dir = None` 内存模式 + `CoInitialize` 调用 `UIAutomationCore.dll`（带 Win32 降级），自动对邮箱/长账号/盘符路径/密码片段脱敏并输出艺赛旗 `EP_CONTROL_PATH` 标准 JSON。
 - `tools/agy_bridge.py`: 随身笔记本 `agy` CLI 反向 WebSocket 桥接器。主动连接云端 `/api/rpa/ws/bridge`（20s 心跳、5s 重连；遇到 `4009` 被新连接顶替或 `4001/4003` 鉴权失败自动停止重连），支持 Windows 默认安装路径自动探测、本地 `asyncio.Lock` 串行拉起 `agy.exe --sandbox --output-format stream-json`、`--model` 参数透传、`agy models`/`agy usage` 实时探测上报、临时 `--json-schema` 文件清理与 `cancel_task` 立即 `proc.terminate()`。
 - `_cloud_server_ref/app/rpa/`: RPA Phase 1~3 Python 3.8 核心包，包含 26 类组件字典（`component_registry.py`）、Flow IR 确定性编译器（`flow_builder.py`）、反编译瘦身与硬编码扫描（`flow_decompiler.py`）、故障 2+1 跳局部切片器（`debug_slicer.py`）、`agy` NDJSON 解析与 Schema 导出（`agy_parser.py`）、纯标准库文档/附件解析器（`attachment_parser.py`）、Redis 跨 `--workers 2` 桥接中转层（`redis_bridge.py`）、SQLite `rpa_*` 建表迁移（`db.py`）、5 层标准骨架（`skeleton.py`）、敏感信息前置扫描（`sensitive_scanner.py`）、分阶段 Prompt 模板（`prompts.py`）、L1~L4 知识库引擎（`kb_engine.py`）与 Flow-to-Doc / `.docx` 生成器（`doc_generator.py`）。
 - `_cloud_server_ref/app/routers/rpa.py`: RPA FastAPI 路由，提供 `WS /api/rpa/ws/bridge`（兼容 `/ws/rpa-bridge`）、桥接状态/取消、编译/反编译/切片，Phase 2 项目/子流程/参数账本/模块/元素库 CRUD 与带敏感扫描+KB RAG 注入的 `/projects/{id}/chat` SSE 接口，以及 Phase 3 `/kb/*` 知识库接口与 `/projects/{id}/export-manual` 云端笔记归档接口。
-- `DCM_RemoteAgent.spec`: PyInstaller 打包配置，将 `tools/remote_control_agent.py` 打包为 `DCM_RemoteAgent` 无控制台 exe。
+- `DCM_RemoteAgent.spec`: PyInstaller 打包配置，将 `tools/remote_control_agent.py` 与 `uia_capturer`、`comtypes` 打包为 `DCM_RemoteAgent.exe` 无控制台程序。
 - `extract_context.py`: 源码上下文提取脚本，将指定源码合并为 `输出/*_context.txt` 供 AI 读取。
 <!-- FILES_END -->
 
@@ -158,3 +160,7 @@ AI_Transfer/
   - 涉及文件：`_cloud_server_ref/app/rpa/{db,skeleton,doc_generator,schemas,prompts}.py`, `_cloud_server_ref/app/routers/rpa.py`, `_cloud_server_ref/tests/test_rpa_phase3_kb_and_doc.py`, `src/types/rpa.ts`, `src/utils/rpaApi.ts`, `src/store/useRpaStore.ts`, `src/pages/RPAWorkbench/{index.tsx,components/{MainFlowCanvas,FlowCanvas,StageChatPanel,ExportManualModal}.tsx}`
   - 关键改动：1) 新增 `MainFlowCanvas.tsx` 顶层主编排画布与后端 `main_flow_json`/`description`/`inputs_json`/`outputs_json` 列迁移，支持预设子流程职责及上下游参数传递契约、双击下钻进入单个子流程画布与 `返回 Main`；2) `prompts.py` 与前端对话根据 `canvas_scope`（`main` vs `subflow`）隔离 AI 上下文，实现先搭建 Main 主流程与子流程框架，再分段开发单个子流程，避免复杂流程上下文溢出；3) 交付手册去掉三合一，精简用户手册为「整体运行过程/怎么用/输入材料/输出材料/注意事项」5 大通俗板块，并新增第 4 类「SIT 测试报告（`sit`）」及纯标准库 7 页签 `.xlsx`（`說明`、`前置條件`、`測試數據`、`測試用例`、`缺陷記錄`、`結果匯總` 含 `COUNTIF`/`COUNTIFS` 公式、`待確認事項`）原生 Excel 导出。
   - 验证/遗留：后端 `python -m unittest discover -s _cloud_server_ref/tests -p "test_*.py" -v` 25/25 通过（含 Python 3.8 AST 检查）；RPA 前端文件 `eslint` 0 错误 0 警告；`npm run build` (`tsc -b && vite build`) 成功；待进入 Phase 4 (`DCM_RemoteAgent.exe` UIA 采集模式) 及静态前端打包上云调优。
+- `[2026-12-07 18:10]` `[Local]` 修复生成手册下载失败与遮挡提示问题，并完成 Phase 4（`DCM_RemoteAgent` UIA 元素拾取器与元素库实时联动）
+  - 涉及文件：`src/pages/RPAWorkbench/index.tsx`, `src/pages/RPAWorkbench/components/{ExportManualModal,RightDrawer}.tsx`, `src/store/useRpaStore.ts`, `tools/{uia_capturer,remote_control_agent}.py`, `DCM_RemoteAgent.spec`, `_cloud_server_ref/tests/test_uia_capturer.py`
+  - 关键改动：1) 修复 `ExportManualModal.tsx` 中同步 `URL.revokeObjectURL` 竞争与 `base64` 清洗解码问题，延迟 10s 释放下载链接，将工作台 Toast 提升至 `z-[100]` 并在弹窗内增设显式错误横幅（自动提示云端后端未同步导致的 `manual_type` 400）；2) 新增 `tools/uia_capturer.py` 并升级 `tools/remote_control_agent.py`（v2.0）与 `DCM_RemoteAgent.spec`，支持 `Ctrl+Alt+Shift+C` 全局热键与 `3 秒延迟拾取`，采用 `comtypes` 内存模式（+ Win32 降级）提取 UIA 树、自动脱敏后生成艺赛旗 `EP_CONTROL_PATH`；3) `RightDrawer.tsx` 元素库新增代理 WS 实时接入、自动脱敏入库开关及「插入 UIA点击 / UIA取文本」一键入画布。
+  - 验证/遗留：后端/代理单元测试 29/29 通过；RPA 前端文件 `eslint` 0 错误 0 警告；`npm run build` 成功；待用户同步后端与部署前端 `dist/` 至云端并真机试运行 `DCM_RemoteAgent.exe`。
