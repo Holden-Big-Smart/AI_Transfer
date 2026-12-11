@@ -1,5 +1,5 @@
 // src/pages/RPAWorkbench/components/RightDrawer.tsx
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   BookMarked,
   FileCode2,
@@ -16,16 +16,68 @@ import {
   WifiOff,
   Timer,
   Copy,
+  Check,
+  ClipboardList,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
   MousePointerClick,
   Type,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
+import { rpaApi } from '../../../utils/rpaApi';
 import { SyntaxHighlightEditor } from '../../../components/notes/SyntaxHighlightEditor';
 import type { RpaConfigKind } from '../../../types/rpa';
 import KnowledgeBasePanel from './KnowledgeBasePanel';
 
 const AGENT_PORT_KEY = 'dcm_agent_port';
 const AGENT_TOKEN_KEY = 'dcm_agent_token';
+const RIGHT_DRAWER_WIDTH_KEY = 'rpa_right_drawer_width';
+const DEFAULT_DRAWER_WIDTH = 400;
+const WIDE_DRAWER_WIDTH = 640;
+const MIN_DRAWER_WIDTH = 300;
+const MAX_DRAWER_WIDTH = 860;
+
+function readInitialDrawerWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(RIGHT_DRAWER_WIDTH_KEY) || '');
+    if (Number.isFinite(raw) && raw >= MIN_DRAWER_WIDTH && raw <= MAX_DRAWER_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_DRAWER_WIDTH;
+}
+
+function persistDrawerWidth(w: number): void {
+  try {
+    localStorage.setItem(RIGHT_DRAWER_WIDTH_KEY, String(Math.round(w)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** 下拉显示去冗余前缀：modules/config_loader.py -> config_loader.py */
+function formatModuleDropdownLabel(filename: string): string {
+  return (filename || '')
+    .trim()
+    .replace(/^\.?\//, '')
+    .replace(/^modules\//i, '');
+}
+
+/** 仅提取纯模块名（不含 modules/ 与 .py 后缀），适配 RPA 设计器新建模块命名 */
+function extractModuleBareName(filename: string): string {
+  return formatModuleDropdownLabel(filename).replace(/\.py$/i, '');
+}
+
+/** 保存时统一补齐 modules/<name>.py 存储路径 */
+function normalizeNewModulePath(raw: string): string {
+  const clean = (raw || '').trim().replace(/\\/g, '/').replace(/^\.?\//, '').replace(/^\/+/, '');
+  if (!clean || clean.includes('..')) return '';
+  const withPrefix = clean.toLowerCase().startsWith('modules/') ? clean : `modules/${clean}`;
+  return withPrefix.toLowerCase().endsWith('.py') ? withPrefix : `${withPrefix}.py`;
+}
 
 interface CapturedUiaElement {
   name?: string;
@@ -70,6 +122,7 @@ def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
 export default function RightDrawer() {
   const {
     detail,
+    bridgeStatus,
     upsertModule,
     deleteModule,
     upsertConfig,
@@ -81,7 +134,11 @@ export default function RightDrawer() {
   } = useRpaStore();
 
   const [collapsed, setCollapsed] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(readInitialDrawerWidth);
+  const [isResizing, setIsResizing] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>('modules');
+  const [copiedCodeOnly, setCopiedCodeOnly] = useState(false);
+  const [isCopyingSeq, setIsCopyingSeq] = useState(false);
 
   // Python 模块编辑状态（按模块 ID 绑定草稿，避免 useEffect 同步 setState）
   const modules = useMemo(() => detail?.modules || [], [detail?.modules]);
@@ -136,6 +193,15 @@ export default function RightDrawer() {
   useEffect(() => {
     autoSaveRef.current = autoSaveCaptured;
   }, [autoSaveCaptured]);
+
+  useEffect(() => {
+    return useRpaStore.subscribe((state, prevState) => {
+      if (state.kbLearnModalToken > prevState.kbLearnModalToken) {
+        setCollapsed(false);
+        setActiveTab('kb');
+      }
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -205,37 +271,184 @@ export default function RightDrawer() {
       .join('\n\n');
   }, [detail?.configs]);
 
+  const handleToggleWide = () => {
+    const dynamicMax = Math.min(MAX_DRAWER_WIDTH, Math.max(480, window.innerWidth - 420));
+    const targetWide = Math.min(WIDE_DRAWER_WIDTH, dynamicMax);
+    const nextW = drawerWidth >= targetWide - 30 ? DEFAULT_DRAWER_WIDTH : targetWide;
+    setDrawerWidth(nextW);
+    persistDrawerWidth(nextW);
+  };
+
+  const handleResizeMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = drawerWidth;
+    const dynamicMax = Math.min(MAX_DRAWER_WIDTH, Math.max(480, window.innerWidth - 420));
+    let latestW = startW;
+
+    setIsResizing(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const delta = startX - moveEvt.clientX;
+      const clamped = Math.round(Math.max(MIN_DRAWER_WIDTH, Math.min(dynamicMax, startW + delta)));
+      latestW = clamped;
+      setDrawerWidth(clamped);
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setIsResizing(false);
+      persistDrawerWidth(latestW);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const isWide = drawerWidth >= 520;
+
   if (collapsed) {
     return (
       <div
         style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-        className="w-10 border-l flex flex-col items-center py-3 shrink-0"
+        className="w-11 border-l flex flex-col items-center py-2.5 gap-3 shrink-0"
       >
         <button
           type="button"
           onClick={() => setCollapsed(false)}
-          title="展开右侧工作区抽屉"
-          className="p-2 rounded-lg text-gray-400 hover:text-blue-400"
+          title="展开右侧工作区（模块 / 参数 / 元素 / 知识库）"
+          style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+          className="px-1.5 py-2 rounded-lg border text-gray-300 hover:text-blue-400 hover:border-blue-500/50 flex flex-col items-center gap-1 transition-colors"
         >
-          <PanelRightOpen size={16} />
+          <PanelRightOpen size={15} />
+          <span className="text-[10px] leading-tight font-medium">展开</span>
         </button>
+
+        <div className="flex flex-col items-center gap-1.5 pt-1 border-t border-gray-700/30 w-full">
+          {(
+            [
+              ['modules', FileCode2, '展开并查看 Python 模块'],
+              ['configs', Sliders, '展开并查看参数账本'],
+              ['elements', Crosshair, '展开并查看元素库'],
+              ['kb', BookMarked, '展开并查看知识库'],
+            ] as Array<[DrawerTab, typeof FileCode2, string]>
+          ).map(([tabKey, TabIcon, tip]) => (
+            <button
+              key={tabKey}
+              type="button"
+              onClick={() => {
+                setActiveTab(tabKey);
+                setCollapsed(false);
+              }}
+              title={tip}
+              className={`p-1.5 rounded-lg transition-colors ${
+                activeTab === tabKey
+                  ? 'bg-blue-600/20 text-blue-400'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-gray-700/30'
+              }`}
+            >
+              <TabIcon size={14} />
+            </button>
+          ))}
+        </div>
       </div>
     );
   }
 
   const handleSaveModule = async () => {
-    if (!modFilename.trim()) {
-      showToast('err', '请输入模块文件名（如 modules/demo.py）');
+    const normalized = normalizeNewModulePath(modFilename);
+    if (!normalized) {
+      showToast('err', '请输入合法的模块名称（如 email_sender）');
       return;
     }
     const saved = await upsertModule({
-      filename: modFilename.trim(),
+      filename: normalized,
       summary: modSummary.trim(),
       code: modCode,
     });
     setIsCreatingMod(false);
     setSelectedModId(saved.id);
     setModDraft(null);
+  };
+
+  const handleCopyCodeOnly = async () => {
+    try {
+      await navigator.clipboard.writeText(modCode || '');
+      setCopiedCodeOnly(true);
+      window.setTimeout(() => setCopiedCodeOnly(false), 1800);
+      showToast('ok', `已复制「${extractModuleBareName(modFilename) || '当前模块'}」全部代码`);
+    } catch {
+      showToast('err', '写入剪贴板失败，请检查浏览器权限');
+    }
+  };
+
+  const handleCopyNameAndCodeAndNext = async () => {
+    const bareName = extractModuleBareName(modFilename);
+    if (!bareName) {
+      showToast('err', '当前模块名称为空，无法复制');
+      return;
+    }
+    setIsCopyingSeq(true);
+    let viaBridge = false;
+    try {
+      if (bridgeStatus?.online) {
+        try {
+          const res = await rpaApi.pushBridgeClipboardQueue([bareName, modCode || '']);
+          viaBridge = Boolean(res?.via_bridge);
+        } catch {
+          viaBridge = false;
+        }
+      }
+
+      if (!viaBridge) {
+        if (modCode) {
+          try {
+            await navigator.clipboard.writeText(modCode);
+          } catch {
+            // ignore
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 260));
+        }
+        try {
+          await navigator.clipboard.writeText(bareName);
+        } catch {
+          showToast('err', '写入剪贴板失败，请检查浏览器剪贴板权限');
+          return;
+        }
+      }
+
+      let nextSuffix = '';
+      if (!isCreatingMod && modules.length > 1) {
+        const curIdx = modules.findIndex((m) => m.id === activeModule?.id);
+        if (curIdx >= 0 && curIdx < modules.length - 1) {
+          const nextMod = modules[curIdx + 1];
+          setSelectedModId(nextMod.id);
+          setModDraft(null);
+          nextSuffix = ` → 已切至下一个「${extractModuleBareName(nextMod.filename)}」`;
+        } else {
+          nextSuffix = '（已是最后一个模块）';
+        }
+      }
+
+      if (viaBridge) {
+        showToast(
+          'ok',
+          `顺序剪贴板就绪：第1次 Ctrl+V 贴名「${bareName}」，第2次 Ctrl+V 自动贴代码${nextSuffix}`
+        );
+      } else {
+        showToast(
+          'ok',
+          `已复制「${bareName}」与代码（当前未连桥接：第1次 Ctrl+V 贴名称，第2次按 Win+V 选代码）${nextSuffix}`
+        );
+      }
+    } finally {
+      setIsCopyingSeq(false);
+    }
   };
 
   const handleAddConfig = async () => {
@@ -410,9 +623,26 @@ export default function RightDrawer() {
 
   return (
     <aside
-      style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-      className="w-[380px] xl:w-[420px] border-l flex flex-col shrink-0 h-full overflow-hidden"
+      style={{
+        width: `${drawerWidth}px`,
+        backgroundColor: 'var(--bg-panel)',
+        borderColor: 'var(--border-subtle)',
+      }}
+      className="relative border-l flex flex-col shrink-0 h-full overflow-hidden"
     >
+      {/* 左侧拖拽调宽手柄 */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整右侧抽屉宽度"
+        onMouseDown={handleResizeMouseDown}
+        onDoubleClick={handleToggleWide}
+        title="向左拖动拉宽代码视窗，双击快速切换宽窄模式"
+        className={`absolute top-0 left-0 bottom-0 w-1.5 cursor-col-resize z-20 transition-colors ${
+          isResizing ? 'bg-blue-500/70' : 'hover:bg-blue-500/45'
+        }`}
+      />
+
       {/* Tab 顶栏 */}
       <div
         style={{ borderColor: 'var(--border-subtle)' }}
@@ -461,14 +691,25 @@ export default function RightDrawer() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          title="收起右侧抽屉"
-          className="p-1.5 rounded-lg text-gray-400 hover:text-gray-200 shrink-0"
-        >
-          <PanelRightClose size={15} />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleWide}
+            title={isWide ? '恢复右侧标准宽度 (400px)' : '加宽右侧抽屉以查看完整代码 (640px)'}
+            className="p-1.5 rounded-lg text-gray-400 hover:text-blue-400 hover:bg-blue-500/12 transition-colors"
+          >
+            {isWide ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            title="折叠右侧抽屉，扩大中间画布视窗"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] text-gray-400 hover:text-gray-200 hover:bg-gray-700/30 shrink-0 transition-colors"
+          >
+            <PanelRightClose size={14} />
+            <span>折叠</span>
+          </button>
+        </div>
       </div>
 
       {/* Tab 4: RPA 知识库（L1~L4 检索、版本管理、旧项目导入与一键复用） */}
@@ -505,7 +746,7 @@ export default function RightDrawer() {
             >
               {modules.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.filename}
+                  {formatModuleDropdownLabel(m.filename)}
                 </option>
               ))}
               {isCreatingMod && <option value="__new__">+ 新建模块</option>}
@@ -517,8 +758,8 @@ export default function RightDrawer() {
                 setIsCreatingMod(true);
                 setModDraft({
                   key: '__new__',
-                  filename: 'modules/custom_task.py',
-                  summary: '自定义业务模块',
+                  filename: 'custom_task.py',
+                  summary: '',
                   code: MODULE_TEMPLATE,
                 });
               }}
@@ -532,7 +773,7 @@ export default function RightDrawer() {
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm(`确认删除模块 ${activeModule.filename}？`)) {
+                  if (window.confirm(`确认删除模块 ${formatModuleDropdownLabel(activeModule.filename)}？`)) {
                     void deleteModule(activeModule.id);
                   }
                 }}
@@ -544,30 +785,32 @@ export default function RightDrawer() {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={modFilename}
-              onChange={(e) => updateModDraft({ filename: e.target.value })}
-              placeholder="modules/xxx.py"
-              style={{
-                backgroundColor: 'var(--bg-input)',
-                borderColor: 'var(--border-main)',
-                color: 'var(--text-primary)',
-              }}
-              className="rounded-lg border px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-blue-500"
-            />
-            <input
-              value={modSummary}
-              onChange={(e) => updateModDraft({ summary: e.target.value })}
-              placeholder="一句话模块概述"
-              style={{
-                backgroundColor: 'var(--bg-input)',
-                borderColor: 'var(--border-main)',
-                color: 'var(--text-primary)',
-              }}
-              className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500"
-            />
-          </div>
+          {isCreatingMod && (
+            <div className="flex items-center gap-1.5">
+              <input
+                value={formatModuleDropdownLabel(modFilename)}
+                onChange={(e) => updateModDraft({ filename: e.target.value })}
+                placeholder="输入新建模块名，如 email_sender（默认存至 modules）"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-primary)',
+                }}
+                className="flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCreatingMod(false);
+                  setModDraft(null);
+                }}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white"
+                title="取消新建"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 min-h-0">
             <SyntaxHighlightEditor
@@ -578,15 +821,49 @@ export default function RightDrawer() {
             />
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void handleCopyNameAndCodeAndNext()}
+                disabled={!detail || isCopyingSeq || !extractModuleBareName(modFilename)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 disabled:opacity-40 text-xs font-medium transition-colors"
+                title={
+                  bridgeStatus?.online
+                    ? '先写模块名(第1次 Ctrl+V 粘贴)→ 再自动写代码(第2次 Ctrl+V 粘贴)，随后自动跳至下一个代码块'
+                    : '复制模块名与代码（当前未连桥接：第1次 Ctrl+V 贴模块名，第2次用 Win+V 选代码），随后切至下一个代码块'
+                }
+              >
+                <ClipboardList size={13} />
+                <span>{modules.length > 1 && !isCreatingMod ? '复制名+码 → 下一个' : '复制名+码'}</span>
+                {modules.length > 1 && !isCreatingMod && <ChevronRight size={12} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyCodeOnly()}
+                disabled={!detail || !modCode}
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: copiedCodeOnly ? '#34d399' : 'var(--text-primary)',
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border hover:border-blue-500/50 disabled:opacity-40 text-xs font-medium transition-colors"
+                title="一键仅复制当前页面的 Python 代码"
+              >
+                {copiedCodeOnly ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                <span>{copiedCodeOnly ? '已复制' : '复制代码'}</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => void handleSaveModule()}
               disabled={!detail}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium shrink-0"
             >
               <Save size={13} />
-              <span>保存模块源码</span>
+              <span>保存源码</span>
             </button>
           </div>
         </div>

@@ -14,6 +14,8 @@
 import argparse
 import asyncio
 import base64
+import ctypes
+from ctypes import wintypes
 import inspect
 import json
 import os
@@ -21,16 +23,191 @@ import re
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlencode, urlparse, urlunparse
+
+try:
+    from service_logger import DailyServiceLogger  # type: ignore
+except Exception:
+    _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+    if _TOOLS_DIR not in sys.path:
+        sys.path.insert(0, _TOOLS_DIR)
+    from service_logger import DailyServiceLogger  # type: ignore
 
 DEFAULT_BRIDGE_URL = "wss://www.dacsmy.online:8443/api/rpa/ws/bridge"
 DEFAULT_PRINT_TIMEOUT = "300s"
 HEARTBEAT_INTERVAL_SEC = 20
 RECONNECT_DELAY_SEC = 5
+
+
+def _win_subprocess_kwargs() -> Dict[str, Any]:
+    """Windows 下强制附加 CREATE_NO_WINDOW，彻底杜绝后台调用 agy.exe 闪过黑框。"""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+_CLIPBOARD_LOCK = threading.Lock()
+
+
+def set_windows_clipboard_text(text: str) -> bool:
+    """使用 ctypes 原生 Win32 API 将 UTF-16 文本安全写入系统剪贴板（Python 3.8 64-bit 安全）。"""
+    if sys.platform != "win32":
+        return False
+    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.windll.user32
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    raw = (text or "").encode("utf-16-le") + b"\x00\x00"
+    with _CLIPBOARD_LOCK:
+        opened = False
+        for _ in range(12):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.025)
+        if not opened:
+            return False
+        hglobal = None
+        try:
+            user32.EmptyClipboard()
+            hglobal = kernel32.GlobalAlloc(0x0002, len(raw))
+            if not hglobal:
+                return False
+            ptr = kernel32.GlobalLock(hglobal)
+            if not ptr:
+                kernel32.GlobalFree(hglobal)
+                return False
+            ctypes.memmove(ptr, raw, len(raw))
+            kernel32.GlobalUnlock(hglobal)
+            res = user32.SetClipboardData(13, hglobal)
+            if not res:
+                kernel32.GlobalFree(hglobal)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+
+
+def _default_ctrl_v_pressed() -> bool:
+    """检测当前 Windows 前台是否同时按下了 Ctrl + V。"""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    ctrl = user32.GetAsyncKeyState(0x11) & 0x8000
+    v_key = user32.GetAsyncKeyState(0x56) & 0x8000
+    return bool(ctrl and v_key)
+
+
+class SequentialClipboardManager:
+    """顺序剪贴板控制器：第 1 次 Ctrl+V 粘贴模块名，松手后自动切换为第 2 次 Ctrl+V 的代码内容。"""
+
+    def __init__(
+        self,
+        writer: Optional[Callable[[str], bool]] = None,
+        key_checker: Optional[Callable[[], bool]] = None,
+        poll_interval: float = 0.02,
+        advance_delay: float = 0.09,
+        seed_history_delay: float = 0.22,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._writer = writer or set_windows_clipboard_text
+        self._key_checker = key_checker or _default_ctrl_v_pressed
+        self._poll_interval = poll_interval
+        self._advance_delay = advance_delay
+        self._seed_history_delay = seed_history_delay
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._generation += 1
+
+    def enqueue(self, items: List[str], timeout_sec: float = 180.0) -> bool:
+        clean = [str(x) for x in (items or []) if x is not None and str(x) != ""]
+        if not clean:
+            return False
+
+        with self._lock:
+            self._generation += 1
+            gen = self._generation
+
+        if len(clean) == 1:
+            return bool(self._writer(clean[0]))
+
+        # 先写入代码再覆写名称：既确保 Windows Win+V 历史同时存有两项，又让第 1 次 Ctrl+V 默认贴出名称
+        self._writer(clean[1])
+        if self._seed_history_delay > 0:
+            time.sleep(self._seed_history_delay)
+        with self._lock:
+            if self._generation != gen:
+                return False
+        ok_first = bool(self._writer(clean[0]))
+        if not ok_first:
+            return False
+
+        t = threading.Thread(
+            target=self._watch_pastes,
+            args=(gen, clean[1:], float(timeout_sec)),
+            daemon=True,
+        )
+        t.start()
+        return True
+
+    def _watch_pastes(self, gen: int, remaining: List[str], timeout_sec: float) -> None:
+        deadline = time.monotonic() + max(5.0, timeout_sec)
+        idx = 0
+        saw_down = False
+        down_at = 0.0
+        was_down = bool(self._key_checker())
+
+        while idx < len(remaining) and time.monotonic() < deadline:
+            with self._lock:
+                if self._generation != gen:
+                    return
+            pressed = bool(self._key_checker())
+            if not was_down and pressed:
+                saw_down = True
+                down_at = time.monotonic()
+            elif saw_down and (not pressed or (time.monotonic() - down_at) >= 0.16):
+                saw_down = False
+                if self._advance_delay > 0:
+                    time.sleep(self._advance_delay)
+                with self._lock:
+                    if self._generation != gen:
+                        return
+                self._writer(remaining[idx])
+                idx += 1
+                # 防长按连跳：若此时键仍按着，等待其释放
+                while idx < len(remaining) and self._key_checker() and time.monotonic() < deadline:
+                    with self._lock:
+                        if self._generation != gen:
+                            return
+                    time.sleep(self._poll_interval)
+                pressed = bool(self._key_checker())
+            was_down = pressed
+            time.sleep(self._poll_interval)
 
 
 def resolve_agy_binary(explicit_bin: Optional[str] = None) -> str:
@@ -213,8 +390,6 @@ def resolve_default_sandbox_cwd(explicit_cwd: Optional[str] = None) -> str:
 
 def detect_agy_version(agy_bin: str) -> str:
     """同步探测一次 agy 版本号用于上报云端（失败时返回 unknown）。"""
-    import subprocess
-
     try:
         proc = subprocess.run(
             [agy_bin, "--version"],
@@ -222,6 +397,7 @@ def detect_agy_version(agy_bin: str) -> str:
             stderr=subprocess.PIPE,
             timeout=5,
             check=False,
+            **_win_subprocess_kwargs(),
         )
         out = (proc.stdout or proc.stderr or b"").decode("utf-8", errors="replace").strip()
         return out.splitlines()[0][:64] if out else "unknown"
@@ -309,8 +485,6 @@ def parse_agy_usage_output(raw_text: str) -> List[Dict[str, Any]]:
 
 def detect_agy_models(agy_bin: str) -> List[Dict[str, str]]:
     """调用 `agy models` 获取可用模型清单。"""
-    import subprocess
-
     try:
         proc = subprocess.run(
             [agy_bin, "models"],
@@ -318,6 +492,7 @@ def detect_agy_models(agy_bin: str) -> List[Dict[str, str]]:
             stderr=subprocess.PIPE,
             timeout=12,
             check=False,
+            **_win_subprocess_kwargs(),
         )
         out = (proc.stdout or b"").decode("utf-8", errors="replace")
         return parse_agy_models_output(out)
@@ -327,8 +502,6 @@ def detect_agy_models(agy_bin: str) -> List[Dict[str, str]]:
 
 def detect_agy_usage(agy_bin: str) -> List[Dict[str, Any]]:
     """调用 `agy usage` 获取账号当前 Gemini/Claude 额度信息。"""
-    import subprocess
-
     try:
         proc = subprocess.run(
             [agy_bin, "usage"],
@@ -336,6 +509,7 @@ def detect_agy_usage(agy_bin: str) -> List[Dict[str, Any]]:
             stderr=subprocess.PIPE,
             timeout=12,
             check=False,
+            **_win_subprocess_kwargs(),
         )
         out = (proc.stdout or b"").decode("utf-8", errors="replace")
         return parse_agy_usage_output(out)
@@ -382,6 +556,8 @@ class AgyBridgeClient:
         cwd: Optional[str] = None,
         print_timeout: str = DEFAULT_PRINT_TIMEOUT,
         insecure: bool = False,
+        log_dir: Optional[str] = None,
+        log_retention_days: int = 1,
     ) -> None:
         self.url = url
         self.token = token
@@ -390,7 +566,22 @@ class AgyBridgeClient:
         self.print_timeout = print_timeout
         self.insecure = insecure
         self.hostname = socket.gethostname()
+        default_log_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "logs",
+        )
+        self.service_logger = DailyServiceLogger(
+            log_dir=log_dir or default_log_dir,
+            retention_days=log_retention_days,
+            default_service="agy_bridge",
+        )
         self.agy_version = detect_agy_version(agy_bin)
+        self.service_logger.log(
+            action="agy_version",
+            status="ok" if self.agy_version != "unknown" else "warn",
+            level="info",
+            detail={"agy_bin": agy_bin, "agy_version": self.agy_version},
+        )
         self.available_models: List[Dict[str, str]] = []
         self.quota: List[Dict[str, Any]] = []
         self.quota_updated_at: int = 0
@@ -400,6 +591,31 @@ class AgyBridgeClient:
         self._active_proc: Any = None
         self._cancelled_tasks: set = set()
         self._send_lock = asyncio.Lock()
+        self._clipboard_mgr = SequentialClipboardManager()
+
+    async def _emit_log(
+        self,
+        ws: Optional[Any],
+        action: str,
+        status: str = "ok",
+        level: str = "info",
+        duration_ms: Optional[float] = None,
+        detail: Optional[Any] = None,
+        task_id: str = "",
+    ) -> None:
+        entry = self.service_logger.log(
+            action=action,
+            status=status,
+            level=level,
+            duration_ms=duration_ms,
+            detail=detail,
+            task_id=task_id,
+        )
+        if ws is not None:
+            try:
+                await self._ws_send(ws, {"type": "service_log", "entry": entry})
+            except Exception:
+                pass
 
     async def _ws_send(self, ws: Any, payload: Dict[str, Any]) -> None:
         raw = json.dumps(payload, ensure_ascii=False)
@@ -421,13 +637,31 @@ class AgyBridgeClient:
         async with self._meta_refresh_lock:
             loop = asyncio.get_running_loop()
             if include_models or not self.available_models:
+                t0 = time.monotonic()
                 models = await loop.run_in_executor(None, detect_agy_models, self.agy_bin)
+                dt_m = (time.monotonic() - t0) * 1000.0
                 if models:
                     self.available_models = models
+                await self._emit_log(
+                    ws,
+                    action="agy_models",
+                    status="ok" if models else "warn",
+                    duration_ms=dt_m,
+                    detail={"count": len(models)},
+                )
+            t1 = time.monotonic()
             usage = await loop.run_in_executor(None, detect_agy_usage, self.agy_bin)
+            dt_u = (time.monotonic() - t1) * 1000.0
             if usage:
                 self.quota = usage
                 self.quota_updated_at = int(time.time())
+            await self._emit_log(
+                ws,
+                action="agy_usage",
+                status="ok" if usage else "warn",
+                duration_ms=dt_u,
+                detail={"count": len(usage)},
+            )
             try:
                 await self._ws_send(ws, self._build_heartbeat_payload())
             except Exception:
@@ -478,12 +712,21 @@ class AgyBridgeClient:
                 )
 
                 print(f"[agy_bridge] 开始任务 {task_id}" + (f" (model={model})" if model else ""))
+                t_task_start = time.monotonic()
+                await self._emit_log(
+                    ws,
+                    action="agy_run_task",
+                    status="started",
+                    detail={"model": model or "default", "has_conv": bool(conversation_id)},
+                    task_id=task_id,
+                )
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=self.cwd,
                     limit=16 * 1024 * 1024,
+                    **_win_subprocess_kwargs(),
                 )
                 self._active_task_id = task_id
                 self._active_proc = proc
@@ -501,16 +744,34 @@ class AgyBridgeClient:
 
                 stderr_bytes = await proc.stderr.read() if proc.stderr else b""
                 rc = await proc.wait()
+                dt_task_ms = (time.monotonic() - t_task_start) * 1000.0
                 print(f"[agy_bridge] 结束任务 {task_id} (rc={rc})")
 
                 if task_id in self._cancelled_tasks:
                     self._cancelled_tasks.discard(task_id)
+                    await self._emit_log(
+                        ws,
+                        action="agy_run_task",
+                        status="cancelled",
+                        duration_ms=dt_task_ms,
+                        detail={"rc": rc, "model": model or "default"},
+                        task_id=task_id,
+                    )
                     await self._ws_send(
                         ws,
                         {"type": "task_cancelled", "task_id": task_id, "message": "用户已中止推理"},
                     )
                 elif rc != 0:
                     err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                    await self._emit_log(
+                        ws,
+                        action="agy_run_task",
+                        status="error",
+                        level="error",
+                        duration_ms=dt_task_ms,
+                        detail={"rc": rc, "model": model or "default", "error": err_text[:400]},
+                        task_id=task_id,
+                    )
                     await self._ws_send(
                         ws,
                         {
@@ -520,10 +781,26 @@ class AgyBridgeClient:
                         },
                     )
                 else:
+                    await self._emit_log(
+                        ws,
+                        action="agy_run_task",
+                        status="ok",
+                        duration_ms=dt_task_ms,
+                        detail={"rc": rc, "model": model or "default"},
+                        task_id=task_id,
+                    )
                     await self._ws_send(ws, {"type": "task_done", "task_id": task_id})
                     completed_ok = True
 
             except FileNotFoundError:
+                await self._emit_log(
+                    ws,
+                    action="agy_run_task",
+                    status="error",
+                    level="error",
+                    detail={"error": f"未找到 agy 可执行文件: {self.agy_bin}"},
+                    task_id=task_id,
+                )
                 await self._ws_send(
                     ws,
                     {
@@ -533,6 +810,14 @@ class AgyBridgeClient:
                     },
                 )
             except Exception as exc:
+                await self._emit_log(
+                    ws,
+                    action="agy_run_task",
+                    status="error",
+                    level="error",
+                    detail={"error": str(exc)},
+                    task_id=task_id,
+                )
                 await self._ws_send(
                     ws,
                     {
@@ -557,7 +842,8 @@ class AgyBridgeClient:
             await asyncio.sleep(HEARTBEAT_INTERVAL_SEC)
             tick += 1
             await self._ws_send(ws, self._build_heartbeat_payload())
-            if tick % 3 == 0 and not self._exec_lock.locked():
+            # 降频后台刷新（约每 5 分钟一次），避免频繁拉起子进程；每轮对话结束与前端点击刷新均会实时触发
+            if tick % 15 == 0 and not self._exec_lock.locked():
                 asyncio.create_task(self._refresh_meta_and_push(ws, include_models=False))
 
     async def run_forever(self) -> None:
@@ -593,6 +879,12 @@ class AgyBridgeClient:
 
                 async with websockets.connect(target_url, **connect_kwargs) as ws:
                     print(f"[agy_bridge] 已连接云端（host={self.hostname}, agy_ver={self.agy_version}）")
+                    await self._emit_log(
+                        ws,
+                        action="ws_connect",
+                        status="ok",
+                        detail={"url": self.url, "hostname": self.hostname, "agy_version": self.agy_version},
+                    )
                     hb_task = asyncio.create_task(self._heartbeat_loop(ws))
 
                     async for raw_msg in ws:
@@ -614,21 +906,55 @@ class AgyBridgeClient:
                                     await _terminate_process(self._active_proc)
                         elif mtype == "refresh_meta":
                             asyncio.create_task(self._refresh_meta_and_push(ws, include_models=True))
+                        elif mtype == "clipboard_queue":
+                            clip_items = msg.get("items") if isinstance(msg.get("items"), list) else []
+                            clip_timeout = float(msg.get("timeout_seconds") or 180)
+                            loop = asyncio.get_running_loop()
+                            ok_clip = await loop.run_in_executor(
+                                None,
+                                self._clipboard_mgr.enqueue,
+                                clip_items,
+                                clip_timeout,
+                            )
+                            await self._emit_log(
+                                ws,
+                                action="clipboard_queue",
+                                status="ok" if ok_clip else "warn",
+                                detail={"count": len(clip_items)},
+                            )
 
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 if _is_replaced_close_error(exc):
+                    self.service_logger.log(
+                        action="ws_disconnect",
+                        status="warn",
+                        level="warn",
+                        detail={"code": 4009, "reason": "Replaced by newer bridge connection"},
+                    )
                     print(
                         "[agy_bridge] 检测到已有更新的桥接客户端上线（4009 Replaced by newer bridge connection），"
                         "当前旧实例自动退出以避免双实例互踢。"
                     )
                     return
                 if _is_auth_close_error(exc):
+                    self.service_logger.log(
+                        action="ws_disconnect",
+                        status="error",
+                        level="error",
+                        detail={"reason": str(exc)},
+                    )
                     print(
                         f"[agy_bridge] 桥接鉴权被云端拒绝（请核对 --token / RPA_BRIDGE_TOKEN），已停止重连: {exc}"
                     )
                     return
+                self.service_logger.log(
+                    action="ws_disconnect",
+                    status="error",
+                    level="warn",
+                    detail={"reason": str(exc)},
+                )
                 print(f"[agy_bridge] 连接断开或异常: {exc}，{RECONNECT_DELAY_SEC}s 后自动重连...")
             finally:
                 if hb_task is not None:
@@ -674,6 +1000,17 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="允许自签名 HTTPS 证书（仅开发调试使用）",
     )
+    parser.add_argument(
+        "--log-dir",
+        default=None,
+        help="服务日志输出目录（默认项目根目录 logs/）",
+    )
+    parser.add_argument(
+        "--log-retention-days",
+        type=int,
+        default=1,
+        help="服务日志自动保留天数（默认 1 天，超过自动删除）",
+    )
     return parser.parse_args(argv)
 
 
@@ -691,6 +1028,8 @@ def main() -> None:
         cwd=args.cwd,
         print_timeout=args.print_timeout,
         insecure=args.insecure,
+        log_dir=args.log_dir,
+        log_retention_days=args.log_retention_days,
     )
     try:
         asyncio.run(client.run_forever())

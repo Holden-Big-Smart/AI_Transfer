@@ -1,18 +1,19 @@
 // src/App.tsx
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Sidebar from './components/layout/Sidebar';
-import FileCenter from './pages/FileCenter';
-import AICopilot from './pages/AICopilot';
-import Notes from './pages/Notes';
-import ScreenShare from './pages/ScreenShare';
-import UserManagement from './pages/UserManagement';
-import RPAWorkbench from './pages/RPAWorkbench';
 import Login from './pages/Login';
 import { useAuthStore, applyThemeToDom, isAnyAdmin } from './store/useAuthStore';
 import { useNoteStore } from './store/useNoteStore';
 import { resolveDocumentTitle } from './config/siteConfig';
 import { KeyRound, X, AlertCircle, Save } from 'lucide-react';
+
+const FileCenter = lazy(() => import('./pages/FileCenter'));
+const AICopilot = lazy(() => import('./pages/AICopilot'));
+const Notes = lazy(() => import('./pages/Notes'));
+const ScreenShare = lazy(() => import('./pages/ScreenShare'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
+const RPAWorkbench = lazy(() => import('./pages/RPAWorkbench'));
 
 function RouteTitleSync() {
   const location = useLocation();
@@ -88,24 +89,32 @@ function App() {
         <Sidebar />
 
         <main className="flex-1 relative overflow-hidden h-full">
-          <Routes>
-            <Route path="/" element={<Navigate to="/file-center" replace />} />
-            <Route path="/file-center/*" element={<FileCenter />} />
-            <Route
-              path="/ai-copilot/*"
-              element={canUseAi ? <AICopilot /> : <Navigate to="/file-center" replace />}
-            />
-            <Route
-              path="/rpa-workbench/*"
-              element={canUseRpa ? <RPAWorkbench /> : <Navigate to="/file-center" replace />}
-            />
-            <Route path="/notes/*" element={<Notes />} />
-            <Route path="/screen-share/*" element={<ScreenShare />} />
-            {canManageUsers && (
-              <Route path="/users/*" element={<UserManagement />} />
-            )}
-            <Route path="*" element={<Navigate to="/file-center" replace />} />
-          </Routes>
+          <Suspense
+            fallback={
+              <div className="h-full w-full flex items-center justify-center text-xs text-gray-400">
+                页面模块加载中...
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<Navigate to="/file-center" replace />} />
+              <Route path="/file-center/*" element={<FileCenter />} />
+              <Route
+                path="/ai-copilot/*"
+                element={canUseAi ? <AICopilot /> : <Navigate to="/file-center" replace />}
+              />
+              <Route
+                path="/rpa-workbench/*"
+                element={canUseRpa ? <RPAWorkbench /> : <Navigate to="/file-center" replace />}
+              />
+              <Route path="/notes/*" element={<Notes />} />
+              <Route path="/screen-share/*" element={<ScreenShare />} />
+              {canManageUsers && (
+                <Route path="/users/*" element={<UserManagement />} />
+              )}
+              <Route path="*" element={<Navigate to="/file-center" replace />} />
+            </Routes>
+          </Suspense>
         </main>
 
         {/* 首次登录右下角悬浮提示卡片 */}

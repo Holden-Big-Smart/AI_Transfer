@@ -3,10 +3,13 @@ import { API_BASE_URL, ApiError } from './api';
 import type {
   CompileResult,
   DecompileResult,
+  RpaActiveTaskState,
   RpaBridgeStatus,
   RpaConfigItem,
   RpaConfigKind,
+  RpaCustomModelProvider,
   RpaEngineMode,
+  RpaExecutionMode,
   RpaKbAsset,
   RpaKbLayer,
   RpaKbQualityGate,
@@ -16,10 +19,16 @@ import type {
   RpaMainFlow,
   RpaManualExportResult,
   RpaManualType,
+  RpaModelProtocol,
+  RpaModelProviderTestResult,
+  RpaModelRoleHint,
   RpaModuleItem,
+  RpaParsedComponentSpec,
+  RpaProjectBundle,
   RpaProjectDetail,
   RpaProjectSummary,
   RpaRequirementsLedger,
+  RpaServiceLogsResponse,
   RpaSseEvent,
   RpaStage,
   RpaSubflowIr,
@@ -57,6 +66,43 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return res.json();
 }
 
+async function consumeSseResponse(
+  res: Response,
+  onEvent: (evt: RpaSseEvent) => void
+): Promise<void> {
+  if (!res.body) {
+    throw new Error('SSE 响应流为空');
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+
+    for (const part of parts) {
+      const lines = part.split('\n');
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':')) continue;
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        try {
+          const evt = JSON.parse(jsonStr) as RpaSseEvent;
+          onEvent(evt);
+        } catch {
+          // ignore malformed chunk
+        }
+      }
+    }
+  }
+}
+
 export type ProjectChatResult =
   | {
       kind: 'need_confirm';
@@ -73,6 +119,16 @@ export const rpaApi = {
       method: 'GET',
       headers: getAuthHeaders(),
     }).then((res) => parseJsonResponse<RpaBridgeStatus>(res)),
+
+  pushBridgeClipboardQueue: (
+    items: string[],
+    timeoutSeconds = 180
+  ): Promise<{ ok: boolean; via_bridge: boolean }> =>
+    fetch(`${API_BASE_URL}/api/rpa/bridge/clipboard-queue`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ items, timeout_seconds: timeoutSeconds }),
+    }).then((res) => parseJsonResponse<{ ok: boolean; via_bridge: boolean }>(res)),
 
   cancelTask: (taskId: string): Promise<{ ok: boolean; task_id: string }> =>
     fetch(`${API_BASE_URL}/api/rpa/tasks/${encodeURIComponent(taskId)}/cancel`, {
@@ -147,14 +203,78 @@ export const rpaApi = {
       stage?: RpaStage;
       requirements_ledger?: RpaRequirementsLedger;
       main_flow?: RpaMainFlow;
+      sync_subflows?: boolean;
       reset_conversation?: boolean;
     }
-  ): Promise<{ project: RpaProjectSummary }> =>
+  ): Promise<{ project: RpaProjectSummary; subflows?: RpaSubflowItem[] }> =>
     fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}`, {
       method: 'PATCH',
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),
-    }).then((res) => parseJsonResponse<{ project: RpaProjectSummary }>(res)),
+    }).then((res) =>
+      parseJsonResponse<{ project: RpaProjectSummary; subflows?: RpaSubflowItem[] }>(res)
+    ),
+
+  exportProjectBundle: (projectId: string): Promise<RpaProjectBundle> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/export-bundle`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<RpaProjectBundle>(res)),
+
+  exportProjectDeliveryZip: async (
+    projectId: string
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/export-delivery-zip`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(false),
+      }
+    );
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    let filename = 'RPA_Delivery.zip';
+    const utf8Match = cd.match(/filename\*=UTF-8''([^;\s]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1]);
+      } catch {
+        filename = 'RPA_Delivery.zip';
+      }
+    } else {
+      const asciiMatch = cd.match(/filename="([^"]+)"/i);
+      if (asciiMatch?.[1]) {
+        filename = asciiMatch[1];
+      }
+    }
+    return { blob: await res.blob(), filename };
+  },
+
+  importProjectBundle: (
+    bundle: Record<string, unknown>,
+    nameOverride?: string
+  ): Promise<RpaProjectDetail> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/import-bundle`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ bundle, name_override: nameOverride }),
+    }).then((res) => parseJsonResponse<RpaProjectDetail>(res)),
+
+  deleteSubflow: (
+    projectId: string,
+    subflowId: string
+  ): Promise<{ ok: boolean; main_flow?: RpaMainFlow; subflows?: RpaSubflowItem[] }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/subflows/${encodeURIComponent(subflowId)}`,
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) =>
+      parseJsonResponse<{ ok: boolean; main_flow?: RpaMainFlow; subflows?: RpaSubflowItem[] }>(res)
+    ),
 
   deleteProject: (projectId: string): Promise<{ ok: boolean }> =>
     fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}`, {
@@ -201,15 +321,6 @@ export const rpaApi = {
         body: JSON.stringify(payload),
       }
     ).then((res) => parseJsonResponse<{ subflow: RpaSubflowItem }>(res)),
-
-  deleteSubflow: (projectId: string, subflowId: string): Promise<{ ok: boolean }> =>
-    fetch(
-      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/subflows/${encodeURIComponent(subflowId)}`,
-      {
-        method: 'DELETE',
-        headers: getAuthHeaders(),
-      }
-    ).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
 
   upsertConfig: (
     projectId: string,
@@ -313,9 +424,17 @@ export const rpaApi = {
       confirmed?: boolean;
       engine?: RpaEngineMode;
       model?: string;
+      execution_mode?: RpaExecutionMode;
+      planner_model?: string;
+      worker_model?: string;
+      orchestrator_require_confirm?: boolean;
+      approved_plan_brief?: string;
       use_flow_ir_schema?: boolean;
       auto_apply_ir?: boolean;
       reset_conversation?: boolean;
+      mode?: 'normal' | 'regenerate' | 'continue';
+      target_message_id?: string;
+      selected_node_ids?: string[];
     },
     onEvent: (evt: RpaSseEvent) => void,
     signal?: AbortSignal
@@ -351,41 +470,63 @@ export const rpaApi = {
       return { kind: 'stream_finished' };
     }
 
-    if (!res.body) {
-      throw new Error('SSE 响应流为空');
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n\n');
-      buffer = parts.pop() || '';
-
-      for (const part of parts) {
-        const lines = part.split('\n');
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line || line.startsWith(':')) continue;
-          if (!line.startsWith('data:')) continue;
-          const jsonStr = line.slice(5).trim();
-          if (!jsonStr) continue;
-          try {
-            const evt = JSON.parse(jsonStr) as RpaSseEvent;
-            onEvent(evt);
-          } catch {
-            // ignore malformed chunk
-          }
-        }
-      }
-    }
-
+    await consumeSseResponse(res, onEvent);
     return { kind: 'stream_finished' };
   },
+
+  getActiveProjectTask: (projectId: string): Promise<{ active_task: RpaActiveTaskState | null }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/active-task`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ active_task: RpaActiveTaskState | null }>(res)),
+
+  attachProjectTaskStream: async (
+    projectId: string,
+    jobOrTaskId: string,
+    onEvent: (evt: RpaSseEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const res = await fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(jobOrTaskId)}/stream`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(false),
+        signal,
+      }
+    );
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+    await consumeSseResponse(res, onEvent);
+  },
+
+  getServiceLogs: (params?: {
+    limit?: number;
+    service?: string;
+    status?: string;
+    q?: string;
+    project_id?: string;
+  }): Promise<RpaServiceLogsResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.service) qs.set('service', params.service);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.project_id) qs.set('project_id', params.project_id);
+    const qStr = qs.toString();
+    return fetch(`${API_BASE_URL}/api/rpa/service-logs${qStr ? `?${qStr}` : ''}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<RpaServiceLogsResponse>(res));
+  },
+
+  clearServiceLogs: (expiredOnly = false): Promise<{ ok: boolean; removed_files: number; retention_days: number }> =>
+    fetch(`${API_BASE_URL}/api/rpa/service-logs?expired_only=${expiredOnly ? 'true' : 'false'}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) =>
+      parseJsonResponse<{ ok: boolean; removed_files: number; retention_days: number }>(res)
+    ),
 
   // ---------- Phase 3：RPA 知识库（L1~L4）与 Flow-to-Doc ----------
 
@@ -554,6 +695,88 @@ export const rpaApi = {
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),
     }).then((res) => parseJsonResponse<{ ok: boolean; applied: Record<string, unknown> }>(res)),
+
+  parseKbComponent: (
+    flowCopy: Record<string, unknown>
+  ): Promise<{
+    components: RpaParsedComponentSpec[];
+    primary: RpaParsedComponentSpec | null;
+    node_count: number;
+  }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/parse-component`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ flow_copy: flowCopy }),
+    }).then((res) =>
+      parseJsonResponse<{
+        components: RpaParsedComponentSpec[];
+        primary: RpaParsedComponentSpec | null;
+        node_count: number;
+      }>(res)
+    ),
+
+  // ---------- 自定义外部模型 API 提供商管理 ----------
+
+  listModelProviders: (): Promise<{ providers: RpaCustomModelProvider[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/models/providers`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ providers: RpaCustomModelProvider[] }>(res)),
+
+  createModelProvider: (payload: {
+    name: string;
+    protocol: RpaModelProtocol;
+    base_url: string;
+    api_key: string;
+    model_id: string;
+    role_hint?: RpaModelRoleHint;
+    extra_headers?: Record<string, string>;
+    enabled?: boolean;
+  }): Promise<{ provider: RpaCustomModelProvider }> =>
+    fetch(`${API_BASE_URL}/api/rpa/models/providers`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ provider: RpaCustomModelProvider }>(res)),
+
+  updateModelProvider: (
+    providerId: string,
+    payload: {
+      name?: string;
+      protocol?: RpaModelProtocol;
+      base_url?: string;
+      api_key?: string;
+      model_id?: string;
+      role_hint?: RpaModelRoleHint;
+      extra_headers?: Record<string, string>;
+      enabled?: boolean;
+    }
+  ): Promise<{ provider: RpaCustomModelProvider }> =>
+    fetch(`${API_BASE_URL}/api/rpa/models/providers/${encodeURIComponent(providerId)}`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ provider: RpaCustomModelProvider }>(res)),
+
+  deleteModelProvider: (providerId: string): Promise<{ ok: boolean; deleted_id: string }> =>
+    fetch(`${API_BASE_URL}/api/rpa/models/providers/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean; deleted_id: string }>(res)),
+
+  testModelProvider: (payload: {
+    provider_id?: string;
+    protocol?: RpaModelProtocol;
+    base_url?: string;
+    api_key?: string;
+    model_id?: string;
+    extra_headers?: Record<string, string>;
+  }): Promise<RpaModelProviderTestResult> =>
+    fetch(`${API_BASE_URL}/api/rpa/models/providers/test`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaModelProviderTestResult>(res)),
 
   exportProjectManual: (
     projectId: string,

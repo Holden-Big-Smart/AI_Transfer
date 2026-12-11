@@ -1,6 +1,7 @@
 // src/pages/RPAWorkbench/components/StageChatPanel.tsx
 import { useState, useRef, useEffect, type MouseEvent as ReactMouseEvent } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   Braces,
   Cpu,
@@ -21,6 +22,17 @@ import {
   FileText,
   Image as ImageIcon,
   X,
+  RotateCcw,
+  Play,
+  Zap,
+  Pause,
+  Copy,
+  Check,
+  GitBranch,
+  KeyRound,
+  ShieldCheck,
+  Wrench,
+  BookMarked,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import type { RpaChatAttachmentInput, RpaModelOption, RpaQuotaItem, RpaStage } from '../../../types/rpa';
@@ -105,25 +117,90 @@ function isImageFile(name: string, mimeType: string): boolean {
   return /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
 }
 
-export default function StageChatPanel() {
+function extractUsageTokens(usage?: Record<string, unknown>): {
+  input: number;
+  output: number;
+  total: number;
+} | null {
+  if (!usage || typeof usage !== 'object') return null;
+  const readSingle = (obj: unknown): { input: number; output: number; total: number } => {
+    if (!obj || typeof obj !== 'object') return { input: 0, output: 0, total: 0 };
+    const rec = obj as Record<string, unknown>;
+    const inp = Number(rec.input_tokens ?? 0) || 0;
+    const out = Number(rec.output_tokens ?? 0) || 0;
+    const tot = Number(rec.total_tokens ?? inp + out) || 0;
+    return { input: inp, output: out, total: tot };
+  };
+  if ('planner' in usage || 'worker' in usage) {
+    const p = readSingle((usage as Record<string, unknown>).planner);
+    const w = readSingle((usage as Record<string, unknown>).worker);
+    const total = p.total + w.total;
+    if (total <= 0 && p.input + w.input <= 0 && p.output + w.output <= 0) return null;
+    return {
+      input: p.input + w.input,
+      output: p.output + w.output,
+      total: total || p.input + w.input + p.output + w.output,
+    };
+  }
+  const single = readSingle(usage);
+  if (single.total <= 0 && single.input <= 0 && single.output <= 0) return null;
+  return single;
+}
+
+function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}k`;
+  return String(Math.round(n));
+}
+
+interface StageChatPanelProps {
+  onOpenModelProviders?: () => void;
+}
+
+export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelProps) {
   const {
     detail,
     activeCanvasMode,
     activeSubflowId,
+    selectedNodeIds,
+    aiSelectionScopeEnabled,
+    chatFocusToken,
+    autoDevMode,
+    autoDevRunning,
+    autoDevProgress,
     bridgeStatus,
     engineMode,
     selectedModel,
+    executionMode,
+    plannerModel,
+    workerModel,
+    orchestratorRequireConfirm,
+    modelProviders,
     isStreaming,
+    activeTaskId,
     streamingStatusText,
     streamingAssistantText,
     streamingUserMsg,
     pendingConfirm,
     sendChat,
+    approveOrchestratorPlan,
+    regenerateAssistantMessage,
+    continueInterruptedMessage,
     dismissPendingConfirm,
     cancelStreamingChat,
     clearChatHistory,
     updateProjectMeta,
     setSelectedModel,
+    setExecutionMode,
+    setPlannerModel,
+    setWorkerModel,
+    setOrchestratorRequireConfirm,
+    openKbLearnModal,
+    setAiSelectionScopeEnabled,
+    setAutoDevMode,
+    startAutoDevQueue,
+    stopAutoDev,
     fetchBridgeStatus,
     showToast,
   } = useRpaStore();
@@ -133,9 +210,12 @@ export default function StageChatPanel() {
   const [isDragging, setIsDragging] = useState(false);
   const [useFlowIrSchema, setUseFlowIrSchema] = useState(false);
   const [ledgerExpanded, setLedgerExpanded] = useState(true);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [planDrafts, setPlanDrafts] = useState<Record<string, string>>({});
   const [panelWidth, setPanelWidth] = useState<number>(readInitialPanelWidth);
   const [isResizing, setIsResizing] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -144,10 +224,34 @@ export default function StageChatPanel() {
   const currentStage: RpaStage = project?.stage || 'requirements';
   const messages = detail?.messages || [];
   const checklist = project?.requirements_ledger?.checklist || [];
+  const cumulativeTokens = messages.reduce((sum, m) => {
+    const t = extractUsageTokens(m.meta?.usage);
+    return sum + (t ? t.total : 0);
+  }, 0);
+
+  const updateScrollBottomVisibility = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distance > 72);
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const rafId = window.requestAnimationFrame(() => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      setShowScrollBottom(distance > 72);
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [messages.length, streamingAssistantText, isStreaming]);
+
+  const handleScrollToBottom = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    setShowScrollBottom(false);
+  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -156,6 +260,12 @@ export default function StageChatPanel() {
     const nextHeight = Math.min(Math.max(el.scrollHeight, 54), 156);
     el.style.height = `${nextHeight}px`;
   }, [inputText]);
+
+  useEffect(() => {
+    if (chatFocusToken > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [chatFocusToken]);
 
   const appendFiles = async (rawFiles: File[]) => {
     if (rawFiles.length === 0) return;
@@ -280,6 +390,7 @@ export default function StageChatPanel() {
       attachments: saved.attachments,
       confirmed: true,
       useFlowIrSchema: saved.useFlowIrSchema,
+      selectedNodeIds: saved.selectedNodeIds,
     });
     for (const att of saved.attachments) {
       if (att.preview_url) URL.revokeObjectURL(att.preview_url);
@@ -299,11 +410,29 @@ export default function StageChatPanel() {
     });
   };
 
+  const handleCopyAssistantMsg = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content || '');
+      setCopiedMsgId(msgId);
+      window.setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+      }, 1800);
+    } catch {
+      showToast('err', '写入系统剪贴板失败，请检查浏览器权限');
+    }
+  };
+
   const bridgeOnline = Boolean(bridgeStatus?.online);
+  const hasRequirementReply = messages.some((m) => m.role === 'assistant');
+  const canStartAutoDev = hasRequirementReply && currentStage !== 'requirements';
   const availableModels =
     bridgeStatus?.available_models && bridgeStatus.available_models.length > 0
       ? bridgeStatus.available_models
       : FALLBACK_AGY_MODELS;
+  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
+  const hasInterruptedLast = Boolean(
+    !isStreaming && lastAssistantMsg && (lastAssistantMsg.meta?.interrupted || lastAssistantMsg.meta?.error)
+  );
   const geminiModels = availableModels.filter(
     (m) => m.family === 'gemini' || m.id.toLowerCase().includes('gemini') || m.id.toLowerCase().includes('orchestrator')
   );
@@ -374,7 +503,86 @@ export default function StageChatPanel() {
     window.addEventListener('mouseup', onMouseUp);
   };
 
+  const nonStartSelectedIds = selectedNodeIds.filter((id) => id !== 'start');
+  const activeSelectionActive = aiSelectionScopeEnabled && nonStartSelectedIds.length > 0;
+  const activeSelectionLabels: string[] = [];
+  if (activeSelectionActive && detail) {
+    const selSet = new Set(nonStartSelectedIds);
+    if (activeCanvasMode === 'main') {
+      const sfById = new Map(detail.subflows.map((s) => [s.id, s]));
+      for (const mn of detail.project.main_flow?.nodes || []) {
+        const sid = mn.subflow_id || '';
+        if (selSet.has(mn.id) || (sid && selSet.has(sid))) {
+          activeSelectionLabels.push((sid && sfById.get(sid)?.name) || mn.title || mn.id);
+        }
+      }
+    } else if (activeSubflow) {
+      for (const inNode of activeSubflow.flow_ir?.nodes || []) {
+        if (selSet.has(inNode.id)) {
+          activeSelectionLabels.push(inNode.title || inNode.id);
+        }
+      }
+    }
+  }
+
   const isWide = panelWidth >= 520;
+
+  const enabledProviders = modelProviders.filter((p) => p.enabled);
+
+  const renderModelOptionGroups = () => (
+    <>
+      {enabledProviders.length > 0 && (
+        <optgroup label="已保存外部 API" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          {enabledProviders.map((p) => (
+            <option
+              key={p.id}
+              value={`api:${p.id}`}
+              style={{ backgroundColor: 'var(--bg-surface)' }}
+            >
+              [API] {p.name} ({p.model_id})
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {geminiModels.length > 0 && (
+        <optgroup label="Gemini (agy)" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          {geminiModels.map((m) => (
+            <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
+              {m.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {claudeModels.length > 0 && (
+        <optgroup label="Claude (agy)" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          {claudeModels.map((m) => (
+            <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
+              {m.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {otherAgyModels.length > 0 && (
+        <optgroup label="其他 agy 模型" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          {otherAgyModels.map((m) => (
+            <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
+              {m.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {bridgeStatus?.fallback_configured && bridgeStatus.fallback_model && (
+        <optgroup label="云端降级 API" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          <option
+            value={`fallback:${bridgeStatus.fallback_model}`}
+            style={{ backgroundColor: 'var(--bg-surface)' }}
+          >
+            {bridgeStatus.fallback_model} (Fallback)
+          </option>
+        </optgroup>
+      )}
+    </>
+  );
 
   return (
     <aside
@@ -458,24 +666,99 @@ export default function StageChatPanel() {
           })}
         </div>
 
-        {/* AI 上下文作用域指示条（Main 架构 vs 分段子流程开发） */}
+        {/* AI 上下文作用域指示条 + 自动连续开发控制栏 */}
         {project && (
-          <div
-            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
-            className="rounded-lg border px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]"
-          >
-            <span style={{ color: 'var(--text-muted)' }} className="shrink-0">
-              AI 作用域
-            </span>
-            {activeCanvasMode === 'main' ? (
-              <span className="text-blue-400 font-medium truncate">
-                Main 主画布（规划子流程拆解与上下游传参）
+          <div className="space-y-1.5">
+            <div
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+              className="rounded-lg border px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]"
+            >
+              <span style={{ color: 'var(--text-muted)' }} className="shrink-0">
+                AI 作用域
               </span>
-            ) : (
-              <span className="text-emerald-400 font-medium truncate">
-                分段开发 · {activeSubflow?.name || activeSubflowId}
-              </span>
-            )}
+              {activeCanvasMode === 'main' ? (
+                <span className="text-blue-400 font-medium truncate">
+                  Main 主画布（规划子流程拆解与上下游传参）
+                </span>
+              ) : (
+                <span className="text-emerald-400 font-medium truncate">
+                  分段开发 · {activeSubflow?.name || activeSubflowId}
+                </span>
+              )}
+              {cumulativeTokens > 0 && (
+                <span
+                  style={{ color: 'var(--text-subtle)' }}
+                  className="font-mono text-[9px] shrink-0"
+                  title="本项目对话累计 Token 消耗"
+                >
+                  累计 {formatCompactTokens(cumulativeTokens)} tok
+                </span>
+              )}
+            </div>
+
+            <div
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+              className="rounded-lg border px-2.5 py-1.5 space-y-1 text-[10px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAutoDevMode(!autoDevMode)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium transition-colors ${
+                    autoDevMode
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                      : 'border-gray-600/35 text-gray-400 hover:text-gray-200'
+                  }`}
+                  title="开启后：在「子流程开发」阶段每手动完成一个子流程，AI 会在后台继续开发下一个未验收子流程（不强切当前画布）"
+                >
+                  <Zap size={10} />
+                  <span>自动续跑: {autoDevMode ? '开' : '关'}</span>
+                </button>
+
+                {autoDevRunning ? (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-blue-400 truncate max-w-[140px]">
+                      {autoDevProgress
+                        ? `后台(${autoDevProgress.currentIndex}/${autoDevProgress.total}) ${autoDevProgress.currentName}`
+                        : '后台推进中...'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={stopAutoDev}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium shrink-0"
+                      title="暂停后台自动连续开发队列"
+                    >
+                      <Pause size={10} />
+                      <span>暂停</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isStreaming || !canStartAutoDev}
+                    onClick={() => void startAutoDevQueue({ onlyDraft: true })}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-400 font-medium disabled:opacity-40 shrink-0 transition-colors"
+                    title={
+                      canStartAutoDev
+                        ? '在后台按 Main 顺序依次开发其余未验收子流程（不影响你在画布查看或切页）'
+                        : '需先在「需求对齐」完成沟通并切至「开发规划 / 子流程开发」阶段后方可启用'
+                    }
+                  >
+                    <Play size={10} />
+                    <span>后台一键开发</span>
+                  </button>
+                )}
+              </div>
+              {autoDevRunning ? (
+                <div className="text-[10px] text-emerald-400/90 leading-tight">
+                  后台正在开发下一个子流程，可自由查看当前画布或切换其他页面。
+                </div>
+              ) : !canStartAutoDev ? (
+                <div style={{ color: 'var(--text-muted)' }} className="text-[10px] leading-tight">
+                  需先在「需求对齐」完成沟通并进入「开发规划 / 子流程开发」阶段后再启动后台一键开发。
+                </div>
+              ) : null}
+            </div>
           </div>
         )}
 
@@ -519,7 +802,12 @@ export default function StageChatPanel() {
       </div>
 
       {/* 对话消息流 */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollContainerRef}
+          onScroll={updateScrollBottomVisibility}
+          className="flex-1 overflow-y-auto p-3 space-y-3"
+        >
         {messages.length === 0 && !isStreaming && (
           <div
             style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
@@ -560,6 +848,26 @@ export default function StageChatPanel() {
                   : 'w-full max-w-[98%] border shadow-xs overflow-hidden'
               }`}
             >
+              {msg.meta?.selected_node_labels && msg.meta.selected_node_labels.length > 0 && (
+                <div className="flex flex-wrap gap-1 mb-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border ${
+                      msg.role === 'user'
+                        ? 'bg-violet-500/30 border-violet-300/40 text-white'
+                        : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                    }`}
+                  >
+                    <Sparkles size={9} />
+                    <span>
+                      定向修改: {msg.meta.selected_node_labels.slice(0, 3).join('、')}
+                      {msg.meta.selected_node_labels.length > 3
+                        ? ` 等${msg.meta.selected_node_labels.length}项`
+                        : ''}
+                    </span>
+                  </span>
+                </div>
+              )}
+
               {msg.meta?.attachments && msg.meta.attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 mb-1.5">
                   {msg.meta.attachments.map((att, idx) => (
@@ -584,10 +892,15 @@ export default function StageChatPanel() {
                 msg.content
               )}
 
-              {(msg.meta?.applied_summary || msg.meta?.model || (msg.meta?.kb_matches && msg.meta.kb_matches.length > 0)) && (
+              {(msg.meta?.applied_summary ||
+                msg.meta?.model ||
+                msg.meta?.interrupted ||
+                msg.meta?.error ||
+                (msg.meta?.kb_matches && msg.meta.kb_matches.length > 0) ||
+                msg.role === 'assistant') && (
                 <div
                   style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
-                  className="mt-2 pt-1.5 border-t space-y-1 text-[10px]"
+                  className="mt-2 pt-1.5 border-t space-y-1.5 text-[10px]"
                 >
                   {msg.meta?.kb_matches && msg.meta.kb_matches.length > 0 && (
                     <div className="flex items-center gap-1 flex-wrap">
@@ -603,8 +916,8 @@ export default function StageChatPanel() {
                       ))}
                     </div>
                   )}
-                  {(msg.meta?.applied_summary || msg.meta?.model) && (
-                    <div className="flex items-center justify-between gap-2">
+                  {(msg.meta?.applied_summary || msg.meta?.model || msg.meta?.usage || msg.meta?.interrupted || msg.meta?.error) && (
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-emerald-400 truncate">
                         {msg.meta?.applied_summary
                           ? `已同步至画布${
@@ -613,11 +926,201 @@ export default function StageChatPanel() {
                                 : ''
                             }`
                           : ''}
+                        {(msg.meta?.interrupted || msg.meta?.error) && (
+                          <span className="text-amber-400">
+                            {msg.meta?.applied_summary ? ' · ' : ''}
+                            输出曾中断{msg.meta?.error ? `（${msg.meta.error}）` : ''}
+                          </span>
+                        )}
                       </span>
-                      {msg.meta?.model && (
-                        <span className="font-mono opacity-80 shrink-0 truncate max-w-[140px]">
-                          {msg.meta.model}
+                      <div className="flex items-center gap-1.5 shrink-0 max-w-full">
+                        {(() => {
+                          const tok = extractUsageTokens(msg.meta?.usage);
+                          if (!tok) return null;
+                          return (
+                            <span
+                              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                              className="px-1.5 py-0.2 rounded border font-mono text-[9px]"
+                              title={`本轮 Token 消耗：输入 ${tok.input} / 输出 ${tok.output} / 合计 ${tok.total}`}
+                            >
+                              ↑{formatCompactTokens(tok.input)} ↓{formatCompactTokens(tok.output)}
+                            </span>
+                          );
+                        })()}
+                        {msg.meta?.model && (
+                          <span className="inline-flex items-center gap-1 font-mono opacity-85 shrink-0 truncate max-w-[180px]">
+                            {msg.meta.execution_mode === 'orchestrator' && (
+                              <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/35 text-[9px] font-sans">
+                                编排
+                              </span>
+                            )}
+                            <span className="truncate">{msg.meta.model}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {msg.meta?.quality_check && (
+                    msg.meta.quality_check.passed ? (
+                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-[10px]">
+                        <ShieldCheck size={11} />
+                        <span>语法 / 入口 / 硬编码 / 契约绑定自检通过</span>
+                      </div>
+                    ) : (
+                      <div
+                        className={`rounded-lg border p-2 space-y-1.5 ${
+                          msg.meta.quality_check.error_count > 0
+                            ? 'border-rose-500/40 bg-rose-500/10'
+                            : 'border-amber-500/40 bg-amber-500/10'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              msg.meta.quality_check.error_count > 0 ? 'text-rose-300' : 'text-amber-300'
+                            }`}
+                          >
+                            <AlertTriangle size={11} />
+                            <span>
+                              落库自检发现 {msg.meta.quality_check.error_count} 个错误 /{' '}
+                              {msg.meta.quality_check.warning_count} 个告警
+                            </span>
+                          </span>
+                          {!isStreaming && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void sendChat({
+                                  message:
+                                    msg.meta?.quality_check?.fix_prompt ||
+                                    '请修复上述静态自检发现的语法/模块引用/返回值绑定问题并重新输出完整 Flow IR',
+                                  useFlowIrSchema,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium shrink-0"
+                            >
+                              <Wrench size={10} />
+                              <span>一键让 AI 修复</span>
+                            </button>
+                          )}
+                        </div>
+                        <ul className="space-y-0.5 pl-1">
+                          {msg.meta.quality_check.issues.slice(0, 6).map((iss, idx) => (
+                            <li
+                              key={`${iss.rule}_${idx}`}
+                              style={{ color: 'var(--text-secondary)' }}
+                              className="text-[10px] leading-snug"
+                            >
+                              <span
+                                className={
+                                  iss.severity === 'error' ? 'text-rose-400 font-semibold' : 'text-amber-400 font-semibold'
+                                }
+                              >
+                                [{iss.severity === 'error' ? '错误' : '告警'}]
+                              </span>{' '}
+                              <span className="font-mono">{iss.location}</span>：{iss.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  )}
+                  {msg.meta?.awaiting_plan_approval && msg.meta?.pending_plan_brief && (
+                    <div className="rounded-lg border border-violet-500/45 bg-violet-500/10 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-violet-300 font-medium">
+                        <span className="inline-flex items-center gap-1">
+                          <GitBranch size={11} />
+                          <span>执行工单待审核（可微调指令后派发执行模型）</span>
                         </span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        disabled={isStreaming}
+                        value={planDrafts[msg.id] ?? msg.meta.pending_plan_brief}
+                        onChange={(e) =>
+                          setPlanDrafts((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                        }
+                        style={{
+                          backgroundColor: 'var(--bg-input)',
+                          borderColor: 'var(--border-main)',
+                          color: 'var(--text-primary)',
+                        }}
+                        className="w-full rounded-md border px-2 py-1.5 text-[11px] font-sans leading-relaxed focus:outline-none focus:border-violet-500"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={isStreaming}
+                          onClick={() =>
+                            void approveOrchestratorPlan(
+                              planDrafts[msg.id] ?? msg.meta?.pending_plan_brief ?? '',
+                              useFlowIrSchema
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white text-[10px] font-medium"
+                        >
+                          <Play size={10} />
+                          <span>确认并派发执行者落地</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {msg.role === 'assistant' && (
+                    <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAssistantMsg(msg.id, msg.content)}
+                        style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border transition-colors ${
+                          copiedMsgId === msg.id
+                            ? 'border-emerald-500/50 text-emerald-400'
+                            : 'hover:border-blue-500/50 hover:text-blue-400'
+                        }`}
+                        title="复制整段回答内容到剪贴板"
+                      >
+                        {copiedMsgId === msg.id ? <Check size={10} /> : <Copy size={10} />}
+                        <span>{copiedMsgId === msg.id ? '已复制' : '复制'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openKbLearnModal}
+                        style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border hover:border-cyan-500/50 hover:text-cyan-300 transition-colors"
+                        title="将艺赛旗设计器组件 Ctrl+C 教给 AI（L5 知识库契约卡）"
+                      >
+                        <BookMarked size={10} />
+                        <span>教组件</span>
+                      </button>
+                      {!isStreaming && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void regenerateAssistantMessage(msg.id, useFlowIrSchema)}
+                            style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border hover:border-blue-500/50 hover:text-blue-400 transition-colors"
+                            title="按当前上下文重新生成这条回答"
+                          >
+                            <RotateCcw size={10} />
+                            <span>重新回答</span>
+                          </button>
+                          {(msg.meta?.interrupted || msg.meta?.error || msg.id === lastAssistantMsg?.id) && (
+                            <button
+                              type="button"
+                              onClick={() => void continueInterruptedMessage(msg.id, useFlowIrSchema)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border transition-colors ${
+                                msg.meta?.interrupted || msg.meta?.error
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 font-medium'
+                                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                              }`}
+                              title="从中断位置无缝续写并恢复当前工程画布"
+                            >
+                              <Play size={10} />
+                              <span>
+                                {msg.meta?.interrupted || msg.meta?.error ? '继续完成 / 恢复工程' : '继续补充'}
+                              </span>
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -631,6 +1134,20 @@ export default function StageChatPanel() {
         {isStreaming && streamingUserMsg && (
           <div className="flex flex-col items-end">
             <div className="max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap bg-blue-600 text-white shadow-xs">
+              {streamingUserMsg.meta?.selected_node_labels &&
+                streamingUserMsg.meta.selected_node_labels.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mb-1.5">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/30 border border-violet-300/40 text-[10px] text-white">
+                      <Sparkles size={9} />
+                      <span>
+                        定向修改: {streamingUserMsg.meta.selected_node_labels.slice(0, 3).join('、')}
+                        {streamingUserMsg.meta.selected_node_labels.length > 3
+                          ? ` 等${streamingUserMsg.meta.selected_node_labels.length}项`
+                          : ''}
+                      </span>
+                    </span>
+                  </div>
+                )}
               {streamingUserMsg.meta?.attachments && streamingUserMsg.meta.attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 mb-1.5">
                   {streamingUserMsg.meta.attachments.map((att, idx) => (
@@ -660,16 +1177,41 @@ export default function StageChatPanel() {
               className="w-full max-w-[98%] min-w-0 overflow-hidden rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed border shadow-xs space-y-2"
             >
               {streamingStatusText && (
-                <div className="text-[11px] text-blue-400 font-medium flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse shrink-0" />
-                  <span>{streamingStatusText}</span>
+                <div className="text-[11px] text-blue-400 font-medium flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse shrink-0" />
+                    <span className="truncate">{streamingStatusText}</span>
+                  </div>
+                  {activeTaskId && (
+                    <span style={{ color: 'var(--text-muted)' }} className="font-mono text-[9px] shrink-0">
+                      {activeTaskId}
+                    </span>
+                  )}
                 </div>
               )}
               {streamingAssistantText && <MarkdownMessage content={streamingAssistantText} />}
             </div>
           </div>
         )}
-        <div ref={bottomRef} />
+        </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={handleScrollToBottom}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: isStreaming ? 'rgba(59, 130, 246, 0.55)' : 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="absolute right-3 bottom-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border shadow-lg text-[11px] font-medium hover:border-blue-500 hover:text-blue-400 transition-colors backdrop-blur-xs"
+            title="一键跳转至最新对话底部"
+          >
+            {isStreaming && <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse shrink-0" />}
+            <ArrowDown size={12} className="text-blue-400 shrink-0" />
+            <span>{isStreaming ? '新输出 · 回到底部' : '回到底部'}</span>
+          </button>
+        )}
       </div>
 
       {/* 底部一体化输入卡片（支持拖拽、Ctrl+V 粘贴截图、附件、模型切换与实时额度） */}
@@ -683,6 +1225,34 @@ export default function StageChatPanel() {
         style={{ borderColor: isDragging ? '#3b82f6' : 'var(--border-subtle)' }}
         className={`p-2.5 border-t space-y-1.5 transition-colors ${isDragging ? 'bg-blue-500/10' : ''}`}
       >
+        {/* 上次中断恢复快捷条 */}
+        {hasInterruptedLast && lastAssistantMsg && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-amber-300 truncate">
+              检测到上次输出未完整结束，可一键续写恢复工程
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void continueInterruptedMessage(lastAssistantMsg.id, useFlowIrSchema)}
+                className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold inline-flex items-center gap-1"
+              >
+                <Play size={10} />
+                <span>继续恢复</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void regenerateAssistantMessage(lastAssistantMsg.id, useFlowIrSchema)}
+                style={{ borderColor: 'var(--border-main)', color: 'var(--text-secondary)' }}
+                className="px-2 py-0.5 rounded border hover:border-blue-400 inline-flex items-center gap-1"
+              >
+                <RotateCcw size={10} />
+                <span>重试</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Gemini / Claude 实时额度状态条（仅在线且探得额度时显示） */}
         {bridgeOnline && engineMode !== 'fallback' && visibleQuotas.length > 0 && (
           <div
@@ -744,6 +1314,100 @@ export default function StageChatPanel() {
           className="hidden"
         />
 
+        {/* 编排器模式：高级指挥官 -> 低级执行者 双模型选择条 */}
+        {executionMode === 'orchestrator' && (
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface-alt)',
+              borderColor: 'rgba(139, 92, 246, 0.35)',
+            }}
+            className="rounded-xl border px-2.5 py-2 space-y-1.5 text-[10px]"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1 font-semibold text-violet-300">
+                <GitBranch size={11} />
+                <span>编排器：指挥 → 执行</span>
+              </span>
+              <div className="flex items-center gap-2.5">
+                <label
+                  className="inline-flex items-center gap-1 cursor-pointer select-none text-[10px]"
+                  style={{ color: 'var(--text-secondary)' }}
+                  title="开启后：指挥官生成执行工单先暂停，由你确认或修改后再派发低级模型写代码"
+                >
+                  <input
+                    type="checkbox"
+                    checked={orchestratorRequireConfirm}
+                    onChange={(e) => setOrchestratorRequireConfirm(e.target.checked)}
+                    disabled={!project || isStreaming}
+                    className="rounded border-violet-500/50 bg-transparent text-violet-500 focus:ring-0"
+                  />
+                  <span>先审工单</span>
+                </label>
+                {onOpenModelProviders && (
+                  <button
+                    type="button"
+                    onClick={onOpenModelProviders}
+                    className="text-violet-300 hover:text-white inline-flex items-center gap-0.5 underline-offset-2 hover:underline"
+                    title="接入 DeepSeek / Qwen / Kimi 等外部低成本执行 API"
+                  >
+                    <KeyRound size={10} />
+                    <span>API ({enabledProviders.length})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="min-w-0">
+                <div style={{ color: 'var(--text-muted)' }} className="text-[9px] mb-0.5">
+                  🎯 高级指挥者（出方案/发工单）
+                </div>
+                <select
+                  value={plannerModel}
+                  onChange={(e) => setPlannerModel(e.target.value)}
+                  disabled={!project || isStreaming}
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full rounded-lg border px-1.5 py-1 text-[10px] focus:outline-none focus:border-violet-500 truncate"
+                >
+                  <option value="" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                    默认高级模型 (跟随当前)
+                  </option>
+                  {renderModelOptionGroups()}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <div style={{ color: 'var(--text-muted)' }} className="text-[9px] mb-0.5">
+                  ⚙️ 低级执行者（写代码/Flow IR）
+                </div>
+                <select
+                  value={workerModel}
+                  onChange={(e) => setWorkerModel(e.target.value)}
+                  disabled={!project || isStreaming}
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full rounded-lg border px-1.5 py-1 text-[10px] focus:outline-none focus:border-emerald-500 truncate"
+                >
+                  <option value="" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                    请选择执行模型（如 Flash / DeepSeek）
+                  </option>
+                  {renderModelOptionGroups()}
+                </select>
+              </div>
+            </div>
+            {!workerModel && (
+              <div className="text-[9px] text-amber-400">
+                提示：尚未选定「低级执行者」，发送时将临时退回直接模式；建议选轻量模型或外部 API 省额度。
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 现代化一体化输入卡片 */}
         <div
           style={{
@@ -752,6 +1416,36 @@ export default function StageChatPanel() {
           }}
           className="rounded-2xl border transition-all focus-within:border-blue-500/75 focus-within:ring-2 focus-within:ring-blue-500/15 overflow-hidden"
         >
+          {/* 卡片顶部 0：画布框选定向修改范围条 */}
+          {activeSelectionActive && (
+            <div
+              style={{ borderColor: 'var(--border-subtle)' }}
+              className="px-2.5 py-1.5 border-b bg-violet-500/10 flex items-center justify-between gap-2 text-[11px]"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 text-violet-300">
+                <Sparkles size={12} className="text-violet-400 shrink-0" />
+                <span className="truncate font-medium">
+                  已框选 {nonStartSelectedIds.length} 个模块：
+                  {(activeSelectionLabels.length > 0
+                    ? activeSelectionLabels
+                    : nonStartSelectedIds
+                  )
+                    .slice(0, 4)
+                    .join('、')}
+                  {nonStartSelectedIds.length > 4 ? ` 等` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiSelectionScopeEnabled(false)}
+                className="text-violet-300 hover:text-white p-0.5 rounded shrink-0"
+                title="清除本轮框选定向范围（改为对当前画布整体对话）"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
           {/* 卡片顶部：待发送附件预览条 */}
           {attachments.length > 0 && (
             <div
@@ -810,7 +1504,11 @@ export default function StageChatPanel() {
             }}
             rows={2}
             disabled={!project || isStreaming}
-            placeholder="输入流程需求、粘贴截图 (Ctrl+V) 或拖拽文档..."
+            placeholder={
+              activeSelectionActive
+                ? `输入针对已框选 ${nonStartSelectedIds.length} 个模块的修改需求...`
+                : '输入流程需求、粘贴截图 (Ctrl+V) 或拖拽文档...'
+            }
             style={{ color: 'var(--text-primary)' }}
             className="w-full bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed focus:outline-none resize-none placeholder:opacity-60"
           />
@@ -860,61 +1558,75 @@ export default function StageChatPanel() {
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
                 }}
-                className="h-7 rounded-lg border px-1.5 flex items-center gap-1 min-w-0 flex-1 max-w-[260px]"
-                title="选择推理模型（agy CLI 将携带 --model 参数执行）"
+                className="h-7 p-0.5 rounded-lg border inline-flex items-center shrink-0"
+                title="切换直接执行或高级指挥 -> 低级执行的编排器模式"
               >
-                <Cpu size={11} className="text-blue-400 shrink-0" />
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
+                <button
+                  type="button"
                   disabled={!project || isStreaming}
-                  style={{ color: 'var(--text-primary)' }}
-                  className="w-full bg-transparent text-[11px] focus:outline-none truncate cursor-pointer"
+                  onClick={() => setExecutionMode('direct')}
+                  className={`h-full px-1.5 rounded-md text-[10px] font-medium transition-colors ${
+                    executionMode === 'direct'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
                 >
-                  <option value="" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                    默认模型 (agy 自动)
-                  </option>
-                  {geminiModels.length > 0 && (
-                    <optgroup label="Gemini" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      {geminiModels.map((m) => (
-                        <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {claudeModels.length > 0 && (
-                    <optgroup label="Claude" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      {claudeModels.map((m) => (
-                        <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {otherAgyModels.length > 0 && (
-                    <optgroup label="其他 agy 模型" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      {otherAgyModels.map((m) => (
-                        <option key={m.id} value={m.id} style={{ backgroundColor: 'var(--bg-surface)' }}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {bridgeStatus?.fallback_configured && bridgeStatus.fallback_model && (
-                    <optgroup label="云端降级 API" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      <option
-                        value={bridgeStatus.fallback_model}
-                        style={{ backgroundColor: 'var(--bg-surface)' }}
-                      >
-                        {bridgeStatus.fallback_model} (Fallback)
-                      </option>
-                    </optgroup>
-                  )}
-                </select>
+                  直接
+                </button>
+                <button
+                  type="button"
+                  disabled={!project || isStreaming}
+                  onClick={() => setExecutionMode('orchestrator')}
+                  className={`h-full px-1.5 rounded-md text-[10px] font-medium inline-flex items-center gap-0.5 transition-colors ${
+                    executionMode === 'orchestrator'
+                      ? 'bg-violet-600 text-white'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  <GitBranch size={10} />
+                  <span>编排</span>
+                </button>
               </div>
+
+              {executionMode === 'direct' && (
+                <div
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  className="h-7 rounded-lg border px-1.5 flex items-center gap-1 min-w-0 flex-1 max-w-[230px]"
+                  title="选择直接推理模型（支持本地 agy 与已保存外部 API）"
+                >
+                  <Cpu size={11} className="text-blue-400 shrink-0" />
+                  <select
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                    disabled={!project || isStreaming}
+                    style={{ color: 'var(--text-primary)' }}
+                    className="w-full bg-transparent text-[11px] focus:outline-none truncate cursor-pointer"
+                  >
+                    <option value="" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                      默认模型 (agy 自动)
+                    </option>
+                    {renderModelOptionGroups()}
+                  </select>
+                </div>
+              )}
+
+              {onOpenModelProviders && (
+                <button
+                  type="button"
+                  onClick={onOpenModelProviders}
+                  disabled={isStreaming}
+                  style={{ color: 'var(--text-secondary)' }}
+                  className="w-7 h-7 rounded-lg hover:bg-violet-500/15 hover:text-violet-300 disabled:opacity-40 flex items-center justify-center shrink-0 transition-colors"
+                  title="接入/管理自定义外部模型 API（首次保存后自动持久化）"
+                >
+                  <KeyRound size={13} />
+                </button>
+              )}
             </div>
 
             <div className="shrink-0 flex items-center">

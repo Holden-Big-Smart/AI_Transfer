@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Crosshair,
   Bug,
+  Play,
 } from 'lucide-react';
 import type { RpaFlowNode as RpaFlowNodeModel } from '../../../types/rpa';
 
@@ -70,6 +71,35 @@ function resolveNodeVisual(irType: string) {
 
 function RpaFlowNodeComponent({ data, selected }: NodeProps<RpaCanvasNode>) {
   const { irNode, hasWarning, warningCount, onRequestDebug } = data;
+
+  if (irNode.type === 'start') {
+    return (
+      <div
+        className={`relative rounded-full border-2 px-4 py-2 min-w-[96px] flex items-center justify-center gap-1.5 shadow-md transition-all select-none ${
+          selected
+            ? 'border-emerald-400 ring-2 ring-emerald-500/35'
+            : 'border-emerald-500/60 hover:border-emerald-400'
+        }`}
+        style={{
+          backgroundColor: 'rgba(16, 185, 129, 0.14)',
+          color: 'var(--text-primary)',
+        }}
+        title="子流程起点（与艺赛旗设计器「开始」组件对应）"
+      >
+        <Play size={13} className="fill-emerald-400 text-emerald-400 shrink-0" />
+        <span className="text-xs font-bold tracking-wide">
+          {irNode.title || '开始'}
+        </span>
+        <Handle
+          id="EPin_Flow_Out"
+          type="source"
+          position={Position.Right}
+          style={{ width: 9, height: 9, background: '#10b981', border: '2px solid #064e3b' }}
+        />
+      </div>
+    );
+  }
+
   const visual = resolveNodeVisual(irNode.type);
   const Icon = visual.icon;
 

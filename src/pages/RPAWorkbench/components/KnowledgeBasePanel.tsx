@@ -13,6 +13,7 @@ import {
   ArrowUpRight,
   ShieldCheck,
   AlertTriangle,
+  Cpu,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import { rpaApi } from '../../../utils/rpaApi';
@@ -22,6 +23,7 @@ import type {
   RpaKbStatus,
   RpaKbVersion,
   RpaLegacyCandidate,
+  RpaParsedComponentSpec,
 } from '../../../types/rpa';
 
 const LAYER_META: Record<RpaKbLayer, { label: string; badgeCls: string }> = {
@@ -29,6 +31,7 @@ const LAYER_META: Record<RpaKbLayer, { label: string; badgeCls: string }> = {
   L2: { label: 'L2 模式', badgeCls: 'bg-purple-500/15 text-purple-400 border-purple-500/35' },
   L3: { label: 'L3 元素', badgeCls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' },
   L4: { label: 'L4 排错', badgeCls: 'bg-amber-500/15 text-amber-400 border-amber-500/35' },
+  L5: { label: 'L5 组件', badgeCls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35' },
 };
 
 export default function KnowledgeBasePanel() {
@@ -57,8 +60,30 @@ export default function KnowledgeBasePanel() {
   const [newModuleFilename, setNewModuleFilename] = useState('modules/reusable_task.py');
   const [newModuleCode, setNewModuleCode] = useState('');
   const [newJsonContent, setNewJsonContent] = useState('{}');
+  const [newCompName, setNewCompName] = useState('');
+  const [newCompIrType, setNewCompIrType] = useState('');
+  const [newCompSubtype, setNewCompSubtype] = useState('');
+  const [newCompReturnSpec, setNewCompReturnSpec] = useState('');
+  const [newCompBindingGuide, setNewCompBindingGuide] = useState('');
+  const [newCompScenarios, setNewCompScenarios] = useState('');
+  const [newCompCaveats, setNewCompCaveats] = useState('');
   const [newConfirmVerified, setNewConfirmVerified] = useState(true);
   const [isSavingNew, setIsSavingNew] = useState(false);
+
+  // 一键学习艺赛旗组件（L5 规格卡）弹窗
+  const [learnCompOpen, setLearnCompOpen] = useState(false);
+  const [compFlowJson, setCompFlowJson] = useState('');
+  const [isParsingComp, setIsParsingComp] = useState(false);
+  const [parsedComps, setParsedComps] = useState<RpaParsedComponentSpec[]>([]);
+  const [selectedCompIdx, setSelectedCompIdx] = useState(0);
+  const [compCardName, setCompCardName] = useState('');
+  const [compTagsText, setCompTagsText] = useState('');
+  const [compReturnSpec, setCompReturnSpec] = useState('');
+  const [compBindingGuide, setCompBindingGuide] = useState('');
+  const [compUsageScenarios, setCompUsageScenarios] = useState('');
+  const [compCaveats, setCompCaveats] = useState('');
+  const [compConfirmVerified, setCompConfirmVerified] = useState(true);
+  const [isSavingComp, setIsSavingComp] = useState(false);
 
   // 旧项目批量导入学习弹窗
   const [importOpen, setImportOpen] = useState(false);
@@ -80,6 +105,14 @@ export default function KnowledgeBasePanel() {
   useEffect(() => {
     void fetchKbAssets({ layer: layerFilter, status: statusFilter, q: queryText });
   }, [layerFilter, statusFilter, queryText, fetchKbAssets]);
+
+  useEffect(() => {
+    return useRpaStore.subscribe((state, prevState) => {
+      if (state.kbLearnModalToken > prevState.kbLearnModalToken) {
+        setLearnCompOpen(true);
+      }
+    });
+  }, []);
 
   const handleOpenInspect = async (asset: RpaKbAsset) => {
     setInspectAsset(asset);
@@ -160,6 +193,16 @@ export default function KnowledgeBasePanel() {
         filename: newModuleFilename.trim(),
         code: newModuleCode,
       };
+    } else if (newLayer === 'L5') {
+      contentObj = {
+        component_name: newCompName.trim() || newName.trim(),
+        ir_type: newCompIrType.trim(),
+        node_subtype: newCompSubtype.trim(),
+        return_spec: newCompReturnSpec.trim(),
+        binding_guide: newCompBindingGuide.trim(),
+        usage_scenarios: newCompScenarios.trim(),
+        caveats: newCompCaveats.trim(),
+      };
     } else {
       try {
         contentObj = JSON.parse(newJsonContent || '{}') as Record<string, unknown>;
@@ -191,6 +234,13 @@ export default function KnowledgeBasePanel() {
       setNewRootCause('');
       setNewFixSolution('');
       setNewModuleCode('');
+      setNewCompName('');
+      setNewCompIrType('');
+      setNewCompSubtype('');
+      setNewCompReturnSpec('');
+      setNewCompBindingGuide('');
+      setNewCompScenarios('');
+      setNewCompCaveats('');
       await fetchKbAssets({ layer: layerFilter, status: statusFilter, q: queryText });
       if (res.asset.status === 'verified') {
         showToast(
@@ -281,6 +331,108 @@ export default function KnowledgeBasePanel() {
     }
   };
 
+  const applyParsedComponentToForm = (spec: RpaParsedComponentSpec) => {
+    setCompCardName(spec.suggested_name || spec.title);
+    setCompTagsText((spec.suggested_tags || []).join(', '));
+    setCompBindingGuide(spec.suggested_binding_guide || '');
+    setCompReturnSpec('');
+    setCompUsageScenarios(spec.note || '');
+    setCompCaveats('');
+  };
+
+  const handleParseComponentJson = async () => {
+    if (!compFlowJson.trim()) {
+      showToast('err', '请先粘贴从艺赛旗设计器 Ctrl+C 复制的 flow_copy JSON');
+      return;
+    }
+    let parsedObj: Record<string, unknown>;
+    try {
+      parsedObj = JSON.parse(compFlowJson.trim()) as Record<string, unknown>;
+    } catch {
+      showToast('err', 'JSON 格式不合法，请确认完整粘贴了花括号内容');
+      return;
+    }
+
+    setIsParsingComp(true);
+    try {
+      const res = await rpaApi.parseKbComponent(parsedObj);
+      const list = res.components || [];
+      if (list.length === 0) {
+        showToast('err', '未在 NodeList 中识别到组件节点');
+        return;
+      }
+      setParsedComps(list);
+      setSelectedCompIdx(0);
+      applyParsedComponentToForm(list[0]);
+      showToast('ok', `已识别 ${list.length} 个组件节点，请补充返回值与使用场景后保存`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '解析组件失败');
+    } finally {
+      setIsParsingComp(false);
+    }
+  };
+
+  const handleSaveLearnedComponent = async () => {
+    const activeSpec = parsedComps[selectedCompIdx];
+    if (!activeSpec) {
+      showToast('err', '请先点击「解析组件」识别出节点信息');
+      return;
+    }
+    if (!compReturnSpec.trim() && !compUsageScenarios.trim() && !compBindingGuide.trim()) {
+      showToast('err', '请至少填写返回值说明或使用场景，以便 AI 学习正确用法');
+      return;
+    }
+
+    setIsSavingComp(true);
+    try {
+      const tags = compTagsText
+        .split(/[,，\s]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const summaryParts = [
+        compReturnSpec.trim() ? `返回：${compReturnSpec.trim()}` : '',
+        compUsageScenarios.trim() ? `场景：${compUsageScenarios.trim()}` : '',
+      ].filter(Boolean);
+
+      const res = await rpaApi.createKbAsset({
+        layer: 'L5',
+        name: compCardName.trim() || activeSpec.suggested_name,
+        summary: summaryParts.join('；').slice(0, 380) || `${activeSpec.title} 组件规范`,
+        tags,
+        content: {
+          component_name: activeSpec.title,
+          ir_type: activeSpec.ir_type,
+          node_subtype: activeSpec.node_subtype,
+          ret_pins: activeSpec.ret_pins,
+          output_var_example: activeSpec.output_var_example,
+          input_params: activeSpec.input_params,
+          return_spec: compReturnSpec.trim(),
+          binding_guide: compBindingGuide.trim(),
+          usage_scenarios: compUsageScenarios.trim(),
+          caveats: compCaveats.trim(),
+          sample_flow_ir: activeSpec.sample_flow_ir,
+        },
+        user_confirmed: compConfirmVerified,
+        changelog: '粘贴 flow_copy 一键学习组件',
+      });
+
+      setLearnCompOpen(false);
+      setCompFlowJson('');
+      setParsedComps([]);
+      await fetchKbAssets({ layer: layerFilter, status: statusFilter, q: queryText });
+      showToast(
+        'ok',
+        res.asset.status === 'verified'
+          ? `已学会组件「${res.asset.name}」，AI 对话将自动注入该组件契约`
+          : `已保存为草稿：${res.quality_gate.issues.join('；') || '待审核确认'}`
+      );
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '保存组件规格卡失败');
+    } finally {
+      setIsSavingComp(false);
+    }
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
       {/* 检索与操作栏 */}
@@ -324,7 +476,7 @@ export default function KnowledgeBasePanel() {
 
         <div className="flex items-center justify-between gap-1 flex-wrap">
           <div className="flex items-center gap-1 flex-wrap">
-            {(['', 'L1', 'L2', 'L3', 'L4'] as const).map((ly) => {
+            {(['', 'L1', 'L2', 'L3', 'L4', 'L5'] as const).map((ly) => {
               const active = layerFilter === ly;
               return (
                 <button
@@ -366,10 +518,23 @@ export default function KnowledgeBasePanel() {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="flex-1 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1"
+            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1"
           >
             <Plus size={12} />
-            <span>录入资产 / 排错</span>
+            <span>录入</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setParsedComps([]);
+              setSelectedCompIdx(0);
+              setLearnCompOpen(true);
+            }}
+            className="flex-1 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-300 text-[11px] font-medium inline-flex items-center justify-center gap-1"
+            title="粘贴艺赛旗设计器 Ctrl+C 的 flow_copy JSON，教 AI 学习该组件的返回值与用法"
+          >
+            <Cpu size={12} />
+            <span>学习组件</span>
           </button>
           <button
             type="button"
@@ -382,10 +547,10 @@ export default function KnowledgeBasePanel() {
               borderColor: 'var(--border-main)',
               color: 'var(--text-secondary)',
             }}
-            className="flex-1 py-1 rounded-lg border hover:border-blue-500 text-[11px] font-medium inline-flex items-center justify-center gap-1"
+            className="px-2.5 py-1 rounded-lg border hover:border-blue-500 text-[11px] font-medium inline-flex items-center justify-center gap-1"
           >
             <Upload size={12} />
-            <span>导入旧项目学习</span>
+            <span>导入旧项目</span>
           </button>
         </div>
       </div>
@@ -473,7 +638,7 @@ export default function KnowledgeBasePanel() {
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    {detail && asset.layer !== 'L4' && (
+                    {detail && asset.layer !== 'L4' && asset.layer !== 'L5' && (
                       <button
                         type="button"
                         onClick={() => void applyKbAssetToProject(asset.id)}
@@ -544,6 +709,7 @@ export default function KnowledgeBasePanel() {
                     <option value="L2">L2 子流程模式</option>
                     <option value="L3">L3 UIA 元素指纹</option>
                     <option value="L4">L4 排错经验库</option>
+                    <option value="L5">L5 组件规格卡</option>
                   </select>
                 </div>
                 <div className="col-span-2">
@@ -644,6 +810,74 @@ export default function KnowledgeBasePanel() {
                       rows={7}
                       style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
                       className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
+                    />
+                  </div>
+                </>
+              ) : newLayer === 'L5' ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      value={newCompName}
+                      onChange={(e) => setNewCompName(e.target.value)}
+                      placeholder="组件标题（如 是否锁屏）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="rounded-lg border px-2.5 py-1.5"
+                    />
+                    <input
+                      value={newCompIrType}
+                      onChange={(e) => setNewCompIrType(e.target.value)}
+                      placeholder="ir_type（如 get_screen_lock）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="rounded-lg border px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      value={newCompSubtype}
+                      onChange={(e) => setNewCompSubtype(e.target.value)}
+                      placeholder="NodeSubType（如 EnumWidget_...）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="rounded-lg border px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                      返回值类型与取值含义（return_spec）
+                    </label>
+                    <input
+                      value={newCompReturnSpec}
+                      onChange={(e) => setNewCompReturnSpec(e.target.value)}
+                      placeholder="例如：int — 锁屏返回 1，未锁屏返回 0（非 True/False）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                      接收与连线方式（binding_guide）
+                    </label>
+                    <input
+                      value={newCompBindingGuide}
+                      onChange={(e) => setNewCompBindingGuide(e.target.value)}
+                      placeholder="例如：通过 params.output_var='is_screen_locked' 写入 EPin_Ret1，或拉蓝色 data 线到 IF"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <textarea
+                      value={newCompScenarios}
+                      onChange={(e) => setNewCompScenarios(e.target.value)}
+                      rows={2}
+                      placeholder="适用场景（usage_scenarios）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="rounded-lg border px-2.5 py-1.5"
+                    />
+                    <textarea
+                      value={newCompCaveats}
+                      onChange={(e) => setNewCompCaveats(e.target.value)}
+                      rows={2}
+                      placeholder="踩坑注意事项（caveats）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="rounded-lg border px-2.5 py-1.5"
                     />
                   </div>
                 </>
@@ -962,6 +1196,46 @@ export default function KnowledgeBasePanel() {
                 )}
 
                 <div>
+                  {inspectAsset.layer === 'L5' && (
+                    <div
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="mb-3 rounded-xl border p-2.5 space-y-1.5 text-[11px]"
+                    >
+                      <div className="font-semibold text-cyan-300">组件契约摘要</div>
+                      <div>
+                        <span style={{ color: 'var(--text-muted)' }}>组件标识：</span>
+                        <span className="font-mono">
+                          {String(inspectAsset.content.component_name || inspectAsset.name)} | ir_type=
+                          {String(inspectAsset.content.ir_type || '')} | NodeSubType=
+                          {String(inspectAsset.content.node_subtype || '')}
+                        </span>
+                      </div>
+                      {Boolean(inspectAsset.content.return_spec) && (
+                        <div>
+                          <span style={{ color: 'var(--text-muted)' }}>返回值契约：</span>
+                          <span>{String(inspectAsset.content.return_spec)}</span>
+                        </div>
+                      )}
+                      {Boolean(inspectAsset.content.binding_guide) && (
+                        <div>
+                          <span style={{ color: 'var(--text-muted)' }}>接收与连线：</span>
+                          <span>{String(inspectAsset.content.binding_guide)}</span>
+                        </div>
+                      )}
+                      {Boolean(inspectAsset.content.usage_scenarios) && (
+                        <div>
+                          <span style={{ color: 'var(--text-muted)' }}>适用场景：</span>
+                          <span>{String(inspectAsset.content.usage_scenarios)}</span>
+                        </div>
+                      )}
+                      {Boolean(inspectAsset.content.caveats) && (
+                        <div>
+                          <span style={{ color: 'var(--text-muted)' }}>注意事项：</span>
+                          <span>{String(inspectAsset.content.caveats)}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div style={{ color: 'var(--text-muted)' }} className="mb-1 font-semibold">
                     当前泛化内容预览
                   </div>
@@ -980,6 +1254,213 @@ export default function KnowledgeBasePanel() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 一键学习艺赛旗组件（L5 规格卡）弹窗 */}
+      {learnCompOpen && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="w-full max-w-2xl max-h-[88vh] rounded-2xl border p-5 shadow-2xl flex flex-col gap-3 overflow-hidden"
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-sm flex items-center gap-2">
+                <Cpu size={16} className="text-cyan-400" />
+                <span>一键学习艺赛旗组件（L5 组件规格卡）</span>
+              </div>
+              <button type="button" onClick={() => setLearnCompOpen(false)} className="text-gray-400 hover:text-white">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 text-xs pr-1">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label style={{ color: 'var(--text-muted)' }}>
+                    在艺赛旗设计器配置好组件变量/连线后按 Ctrl+C，将 JSON 粘贴到下方：
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isParsingComp}
+                    onClick={() => void handleParseComponentJson()}
+                    className="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-[11px] font-medium shrink-0"
+                  >
+                    {isParsingComp ? '解析中...' : '解析组件'}
+                  </button>
+                </div>
+                <textarea
+                  value={compFlowJson}
+                  onChange={(e) => setCompFlowJson(e.target.value)}
+                  rows={5}
+                  placeholder='{"data":{"LineList":[...],"NodeList":[...]},"type":"flow_copy"}'
+                  style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                  className="w-full rounded-lg border px-2.5 py-1.5 font-mono text-[11px]"
+                />
+              </div>
+
+              {parsedComps.length > 0 && (
+                <>
+                  {parsedComps.length > 1 && (
+                    <div>
+                      <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                        识别到多个节点，选择要学习的目标组件：
+                      </label>
+                      <select
+                        value={selectedCompIdx}
+                        onChange={(e) => {
+                          const nextIdx = Number(e.target.value) || 0;
+                          setSelectedCompIdx(nextIdx);
+                          if (parsedComps[nextIdx]) {
+                            applyParsedComponentToForm(parsedComps[nextIdx]);
+                          }
+                        }}
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="w-full rounded-lg border px-2.5 py-1.5"
+                      >
+                        {parsedComps.map((c, idx) => (
+                          <option key={`${c.node_subtype}_${idx}`} value={idx}>
+                            #{idx + 1} {c.title} ({c.node_subtype || c.ir_type})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const curSpec = parsedComps[selectedCompIdx];
+                    if (!curSpec) return null;
+                    return (
+                      <div
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="rounded-xl border p-2.5 space-y-1 text-[11px]"
+                      >
+                        <div className="font-semibold text-cyan-300">自动识别结果</div>
+                        <div className="font-mono break-all">
+                          NodeSubType: {curSpec.node_subtype || '-'} | ir_type: {curSpec.ir_type || 'unknown'}
+                        </div>
+                        <div className="font-mono">
+                          输出引脚: {curSpec.ret_pins.length > 0 ? curSpec.ret_pins.join(', ') : '无'}
+                          {curSpec.output_var_example ? ` | 示例输出变量: ${curSpec.output_var_example}` : ''}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                        组件名称
+                      </label>
+                      <input
+                        value={compCardName}
+                        onChange={(e) => setCompCardName(e.target.value)}
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="w-full rounded-lg border px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                        检索标签（逗号分隔）
+                      </label>
+                      <input
+                        value={compTagsText}
+                        onChange={(e) => setCompTagsText(e.target.value)}
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="w-full rounded-lg border px-2.5 py-1.5"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                      返回值类型与取值含义（告诉 AI 它真正返回什么）
+                    </label>
+                    <input
+                      value={compReturnSpec}
+                      onChange={(e) => setCompReturnSpec(e.target.value)}
+                      placeholder="例如：整数 int，锁屏状态下返回 1，非锁屏返回 0（不是 True/False）"
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1.5"
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                      接收与连线方式（自动预填，可补充）
+                    </label>
+                    <textarea
+                      value={compBindingGuide}
+                      onChange={(e) => setCompBindingGuide(e.target.value)}
+                      rows={2}
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                      className="w-full rounded-lg border px-2.5 py-1.5"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                        使用场景
+                      </label>
+                      <textarea
+                        value={compUsageScenarios}
+                        onChange={(e) => setCompUsageScenarios(e.target.value)}
+                        rows={2}
+                        placeholder="例如：流程初始化检测是否锁屏，决定是否触发解锁屏分支"
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="w-full rounded-lg border px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label style={{ color: 'var(--text-muted)' }} className="block mb-1">
+                        注意事项 / 常见误区
+                      </label>
+                      <textarea
+                        value={compCaveats}
+                        onChange={(e) => setCompCaveats(e.target.value)}
+                        rows={2}
+                        placeholder="例如：不可用 `is True` 判定，应判定 `== 1`"
+                        style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                        className="w-full rounded-lg border px-2.5 py-1.5"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none pt-1">
+                    <input
+                      type="checkbox"
+                      checked={compConfirmVerified}
+                      onChange={(e) => setCompConfirmVerified(e.target.checked)}
+                    />
+                    <span>直接标为「已验证 (verified)」并立即生效于 AI 对话检索</span>
+                  </label>
+                </>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLearnCompOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-gray-400"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={isSavingComp || parsedComps.length === 0}
+                onClick={() => void handleSaveLearnedComponent()}
+                className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-medium"
+              >
+                {isSavingComp ? '保存中...' : '保存组件规格卡'}
+              </button>
+            </div>
           </div>
         </div>
       )}

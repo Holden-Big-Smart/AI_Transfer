@@ -144,6 +144,26 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # 8. 自定义外部模型 API 提供商表（首次写入后持久化保存，用于直连或编排器指挥/执行）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_model_providers (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            protocol TEXT NOT NULL DEFAULT 'openai',
+            base_url TEXT NOT NULL,
+            api_key TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            role_hint TEXT NOT NULL DEFAULT 'any',
+            extra_headers_json TEXT NOT NULL DEFAULT '{}',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
     # 常用查询索引
     for idx_sql in (
         "CREATE INDEX IF NOT EXISTS idx_rpa_projects_owner ON rpa_projects(owner_user_id, updated_at DESC)",
@@ -154,6 +174,7 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_rpa_messages_proj ON rpa_messages(project_id, seq_no ASC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_kb_versions_asset ON rpa_kb_versions(asset_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_kb_assets_layer_status ON rpa_kb_assets(layer, status, updated_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_model_providers_owner ON rpa_model_providers(owner_user_id, enabled, updated_at DESC)",
     ):
         cursor.execute(idx_sql)
 
@@ -168,3 +189,19 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
             cursor.execute(alter_sql)
         except sqlite3.OperationalError:
             pass
+
+    # 幂等规范历史子流程命名：禁止数字开头，自动补齐 sf_ 前缀
+    try:
+        cursor.execute(
+            "UPDATE rpa_subflows SET name = 'sf_' || name WHERE name GLOB '[0-9]*'"
+        )
+    except sqlite3.OperationalError:
+        pass
+
+    # 幂等写入内置 L5 艺赛旗高频组件契约种子卡
+    try:
+        from app.rpa.kb_engine import seed_builtin_l5_kb_assets
+
+        seed_builtin_l5_kb_assets(conn)
+    except Exception:
+        pass

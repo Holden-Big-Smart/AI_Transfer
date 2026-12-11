@@ -51,16 +51,27 @@ export interface RpaSubflowParamContract {
   desc?: string;
 }
 
+export type RpaMainNodeKind = 'start' | 'subflow' | 'logic';
+
 export interface RpaMainFlowNode {
   id: string;
-  subflow_id: string;
+  node_kind?: RpaMainNodeKind;
+  subflow_id?: string;
+  type?: string;
+  title?: string;
+  note?: string;
+  params?: Record<string, unknown>;
   pos: { x: number; y: number };
 }
 
 export interface RpaMainFlowEdge {
   id: string;
-  source_subflow_id: string;
-  target_subflow_id: string;
+  source?: string;
+  target?: string;
+  source_subflow_id?: string;
+  target_subflow_id?: string;
+  source_pin?: string;
+  target_pin?: string;
   kind?: 'flow' | 'exception';
   data_contract?: string;
 }
@@ -151,6 +162,21 @@ export interface RpaChatAttachmentMeta {
   extracted_chars?: number;
 }
 
+export interface RpaQualityIssue {
+  severity: 'error' | 'warning';
+  rule: string;
+  location: string;
+  message: string;
+}
+
+export interface RpaQualityCheckResult {
+  passed: boolean;
+  error_count: number;
+  warning_count: number;
+  issues: RpaQualityIssue[];
+  fix_prompt?: string;
+}
+
 export interface RpaChatMessage {
   id: string;
   project_id: string;
@@ -167,16 +193,73 @@ export interface RpaChatMessage {
       modules?: string[];
       configs?: string[];
     } | null;
+    quality_check?: RpaQualityCheckResult | null;
     error?: string;
+    interrupted?: boolean;
+    mode?: 'normal' | 'regenerate' | 'continue';
+    selected_node_ids?: string[];
+    selected_node_labels?: string[];
     usage?: Record<string, unknown>;
     model?: string;
+    execution_mode?: RpaExecutionMode;
+    planner_model?: string;
+    worker_model?: string;
+    worker_skipped?: boolean;
+    awaiting_plan_approval?: boolean;
+    pending_plan_brief?: string;
+    planner_skipped_approved?: boolean;
     kb_matches?: RpaKbMatchSummary[];
   };
   seq_no: number;
   created_at?: string;
 }
 
-export type RpaKbLayer = 'L1' | 'L2' | 'L3' | 'L4';
+export interface RpaActiveTaskState {
+  job_id: string;
+  task_id: string;
+  project_id: string;
+  user_id: string;
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  mode?: 'normal' | 'regenerate' | 'continue';
+  stage: string;
+  subflow_id?: string;
+  canvas_scope?: 'main' | 'subflow';
+  model?: string;
+  status_text?: string;
+  partial_text?: string;
+  started_at?: number;
+  updated_at?: number;
+  user_message_id?: string;
+  assistant_message_id?: string;
+  applied_summary?: {
+    subflow_id?: string | null;
+    modules?: string[];
+    configs?: string[];
+  } | null;
+  error_message?: string;
+}
+
+export interface RpaServiceLogItem {
+  ts: string;
+  ts_epoch: number;
+  service: string;
+  action: string;
+  status: string;
+  level: string;
+  duration_ms: number | null;
+  project_id: string;
+  task_id: string;
+  user_id: string;
+  detail: Record<string, unknown>;
+}
+
+export interface RpaServiceLogsResponse {
+  logs: RpaServiceLogItem[];
+  retention_days: number;
+  log_files: string[];
+}
+
+export type RpaKbLayer = 'L1' | 'L2' | 'L3' | 'L4' | 'L5';
 
 export type RpaKbStatus = 'draft' | 'verified';
 
@@ -230,6 +313,21 @@ export interface RpaLegacyCandidate {
   content: Record<string, unknown>;
   sanitized_replacements: Array<{ field: string; rule: string; original: string; replaced: string }>;
   quality_gate: RpaKbQualityGate;
+}
+
+export interface RpaParsedComponentSpec {
+  title: string;
+  node_subtype: string;
+  ir_type: string;
+  note: string;
+  ret_pins: string[];
+  output_var_example: string;
+  input_params: Record<string, unknown>;
+  data_edges: Array<{ source: string; source_pin: string; target: string; target_pin: string }>;
+  suggested_name: string;
+  suggested_tags: string[];
+  suggested_binding_guide: string;
+  sample_flow_ir: Record<string, unknown>;
 }
 
 export type RpaManualType = 'user' | 'test' | 'ops' | 'sit';
@@ -329,6 +427,18 @@ export interface ManualChecklistItem {
   action: string;
 }
 
+export interface RpaSubflowCompileExport {
+  subflow_id: string;
+  name: string;
+  flow_copy: Record<string, unknown>;
+  manual_checklist?: ManualChecklistItem[];
+  hardcode_warnings?: HardcodeWarning[];
+  stats: {
+    compiled_nodes: number;
+    compiled_edges: number;
+  };
+}
+
 export interface CompileResult {
   flow_copy: Record<string, unknown>;
   manual_checklist: ManualChecklistItem[];
@@ -339,6 +449,25 @@ export interface CompileResult {
     checklist_count: number;
     warning_count: number;
   };
+  subflow_exports?: RpaSubflowCompileExport[];
+}
+
+export interface RpaProjectBundle {
+  format: string;
+  version: string;
+  exported_at: string;
+  project: {
+    name: string;
+    description: string;
+    pro_dir: string;
+    stage: RpaStage;
+    requirements_ledger: RpaRequirementsLedger;
+  };
+  main_flow: RpaMainFlow;
+  subflows: RpaSubflowItem[];
+  configs: RpaConfigItem[];
+  modules: RpaModuleItem[];
+  ui_elements: RpaUiElementItem[];
 }
 
 export interface DecompileResult {
@@ -382,9 +511,56 @@ export interface SliceDebugResult {
   }>;
 }
 
+export type RpaExecutionMode = 'direct' | 'orchestrator';
+
+export type RpaModelProtocol = 'openai' | 'anthropic';
+
+export type RpaModelRoleHint = 'any' | 'planner' | 'worker';
+
+export interface RpaCustomModelProvider {
+  id: string;
+  owner_user_id: string;
+  name: string;
+  protocol: RpaModelProtocol;
+  base_url: string;
+  model_id: string;
+  role_hint: RpaModelRoleHint;
+  extra_headers: Record<string, string>;
+  enabled: boolean;
+  api_key_masked: string;
+  has_api_key: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RpaModelProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model_id: string;
+  reply_preview: string;
+  error: string;
+}
+
 export interface RpaSseEvent {
-  type: 'queued' | 'started' | 'init' | 'delta' | 'step_done' | 'done' | 'error' | 'cancelled';
+  type:
+    | 'queued'
+    | 'started'
+    | 'init'
+    | 'delta'
+    | 'step_done'
+    | 'done'
+    | 'error'
+    | 'cancelled'
+    | 'resume_snapshot'
+    | 'orchestrator_phase';
+  phase?: 'planning' | 'executing';
+  planner_label?: string;
+  worker_label?: string;
+  job_id?: string;
   task_id?: string;
+  status?: string;
+  status_text?: string;
+  partial_text?: string;
   position?: number;
   conversation_id?: string;
   step_index?: number;
@@ -399,9 +575,92 @@ export interface RpaSseEvent {
     modules?: string[];
     configs?: string[];
   } | null;
+  quality_check?: RpaQualityCheckResult | null;
+  awaiting_plan_approval?: boolean;
   kb_matches?: RpaKbMatchSummary[];
   message?: string;
   offline?: boolean;
   user_message_id?: string;
   assistant_message_id?: string;
+}
+
+const SUBFLOW_TERM_MAP: Array<[string, string]> = [
+  ['初始化与环境校验', 'init_env'],
+  ['初始化环境', 'init_env'],
+  ['环境校验', 'init_env'],
+  ['初始化', 'init_env'],
+  ['前置数据准备', 'prepare_data'],
+  ['前置准备', 'prepare_data'],
+  ['数据准备', 'prepare_data'],
+  ['核心业务流程', 'core_business'],
+  ['核心业务处理', 'core_business'],
+  ['核心业务', 'core_business'],
+  ['后置扩展钩子', 'post_hooks'],
+  ['扩展钩子', 'post_hooks'],
+  ['后置钩子', 'post_hooks'],
+  ['全局异常与清理', 'error_cleanup'],
+  ['全局异常', 'error_cleanup'],
+  ['异常与清理', 'error_cleanup'],
+  ['异常清理', 'error_cleanup'],
+  ['锁屏', 'screen_lock'],
+  ['批量', 'batch'],
+  ['定时', 'scheduled'],
+  ['登录', 'login'],
+  ['邮件', 'mail'],
+  ['转发', 'forward'],
+  ['下载', 'download'],
+  ['导出', 'export'],
+  ['导入', 'import'],
+  ['归档', 'archive'],
+  ['通知', 'notify'],
+  ['校验', 'check'],
+  ['检查', 'check'],
+  ['配置', 'config'],
+  ['计划', 'schedule'],
+  ['文件', 'file'],
+  ['目录', 'file'],
+  ['数据', 'data'],
+  ['报表', 'report'],
+  ['报告', 'report'],
+  ['清理', 'cleanup'],
+  ['异常', 'error'],
+  ['发送', 'send'],
+  ['读取', 'read'],
+  ['处理', 'process'],
+  ['生成', 'generate'],
+];
+
+/** 规范化子流程命名：统一纯 ASCII 小写蛇形（sf_<layer>_<english_snake_case>），防跨环境乱码 */
+export function normalizeSubflowName(rawName: string, layerCode = '02'): string {
+  const lcClean = (layerCode || '02').trim().toLowerCase().replace(/[^a-z0-9]/g, '') || '02';
+  let working = (rawName || '').trim();
+  if (!working) {
+    return `sf_${lcClean}_subflow`.slice(0, 64);
+  }
+  for (const [cnTerm, enSlug] of SUBFLOW_TERM_MAP) {
+    if (working.includes(cnTerm)) {
+      working = working.split(cnTerm).join(`_${enSlug}_`);
+    }
+  }
+  let cleaned = working
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  if (!cleaned || cleaned === 'sf') {
+    return `sf_${lcClean}_subflow`.slice(0, 64);
+  }
+  if (/^\d+$/.test(cleaned)) {
+    return `sf_${cleaned}_subflow`.slice(0, 64);
+  }
+  if (/^sf_\d+$/.test(cleaned)) {
+    return `${cleaned}_subflow`.slice(0, 64);
+  }
+  if (/^[0-9]/.test(cleaned)) {
+    cleaned = `sf_${cleaned}`;
+  } else if (!/^[a-z]/.test(cleaned)) {
+    cleaned = `sf_${lcClean}_${cleaned}`;
+  }
+  return (cleaned.slice(0, 64).replace(/_+$/g, '') || `sf_${lcClean}_subflow`);
 }

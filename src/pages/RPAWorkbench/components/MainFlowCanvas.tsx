@@ -1,5 +1,5 @@
 // src/pages/RPAWorkbench/components/MainFlowCanvas.tsx
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -9,6 +9,7 @@ import {
   Handle,
   Position,
   MarkerType,
+  SelectionMode,
   addEdge,
   useNodesState,
   useEdgesState,
@@ -16,6 +17,7 @@ import {
   type Edge,
   type NodeProps,
   type Connection,
+  type OnSelectionChangeParams,
 } from '@xyflow/react';
 import dagre from 'dagre';
 import {
@@ -30,14 +32,26 @@ import {
   CheckCircle2,
   Circle,
   GitBranch,
+  Repeat,
+  ShieldAlert,
+  Clock,
+  Terminal,
+  Copy,
+  Check,
+  CheckSquare,
+  Download,
+  Play,
+  Sparkles,
+  Undo2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
-import type {
-  RpaMainFlow,
-  RpaMainFlowEdge,
-  RpaMainFlowNode,
-  RpaSubflowItem,
-  RpaSubflowParamContract,
+import {
+  normalizeSubflowName,
+  type RpaMainFlow,
+  type RpaMainFlowEdge,
+  type RpaMainFlowNode,
+  type RpaSubflowItem,
+  type RpaSubflowParamContract,
 } from '../../../types/rpa';
 
 const LAYER_ACCENTS: Record<string, { badge: string; border: string }> = {
@@ -48,28 +62,145 @@ const LAYER_ACCENTS: Record<string, { badge: string; border: string }> = {
   '99': { badge: 'bg-rose-500/20 text-rose-400 border-rose-500/35', border: 'border-rose-500/45' },
 };
 
-interface MainNodeData extends Record<string, unknown> {
+const MAIN_LOGIC_PALETTE: Array<{
+  type: string;
+  title: string;
+  badge: string;
+  params: Record<string, unknown>;
+}> = [
+  {
+    type: 'if',
+    title: 'IF分支',
+    badge: '分支',
+    params: { conditions: [{ value: 'True', mode: 2, name: 'Condition 1' }] },
+  },
+  {
+    type: 'for',
+    title: 'For循环',
+    badge: '循环',
+    params: { array_item: 'range(1, 4, 1)', item: 'idx' },
+  },
+  {
+    type: 'while',
+    title: 'While循环',
+    badge: '循环',
+    params: { condition: 'True', mode: 2 },
+  },
+  {
+    type: 'try',
+    title: 'Try异常捕获',
+    badge: '异常',
+    params: {},
+  },
+  {
+    type: 'sequence',
+    title: '序列执行',
+    badge: '序列',
+    params: { count: 2 },
+  },
+  {
+    type: 'wait',
+    title: '等待时间',
+    badge: '等待',
+    params: { wait_time: '3' },
+  },
+  {
+    type: 'log',
+    title: '输出日志',
+    badge: '日志',
+    params: { outputs: [{ value: '"[Main] 主流程日志"', mode: 2, name: 'Output' }] },
+  },
+  {
+    type: 'raise',
+    title: '抛出异常',
+    badge: '抛出',
+    params: { raise_content: '主流程触发异常中断' },
+  },
+];
+
+interface MainStartNodeData extends Record<string, unknown> {
+  title: string;
+}
+type MainStartCanvasNode = Node<MainStartNodeData, 'mainStartNode'>;
+
+interface MainSubflowNodeData extends Record<string, unknown> {
   subflow: RpaSubflowItem;
+  isCopied?: boolean;
   onEnterSubflow: (subflowId: string) => void;
   onEditContract: (subflowId: string) => void;
+  onCopySubflow: (subflowId: string) => void;
+  onRemoveSubflow: (subflowId: string) => void;
 }
+type MainSubflowCanvasNode = Node<MainSubflowNodeData, 'mainSubflowNode'>;
 
-type MainCanvasNode = Node<MainNodeData, 'mainSubflowNode'>;
+interface MainLogicNodeData extends Record<string, unknown> {
+  logicType: string;
+  title: string;
+  note: string;
+  params: Record<string, unknown>;
+}
+type MainLogicCanvasNode = Node<MainLogicNodeData, 'mainLogicNode'>;
+
+type AnyMainCanvasNode = MainStartCanvasNode | MainSubflowCanvasNode | MainLogicCanvasNode;
 
 interface MainEdgeData extends Record<string, unknown> {
   dataContract: string;
   kind: 'flow' | 'exception';
 }
-
 type MainCanvasEdge = Edge<MainEdgeData>;
 
-function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
-  const { subflow, onEnterSubflow, onEditContract } = data;
+interface MainUndoSnapshot {
+  nodes: AnyMainCanvasNode[];
+  edges: MainCanvasEdge[];
+}
+
+function cloneMainSnapshot(
+  curNodes: AnyMainCanvasNode[],
+  curEdges: MainCanvasEdge[]
+): MainUndoSnapshot {
+  return {
+    nodes: curNodes.map((n) => ({
+      ...n,
+      position: { x: n.position.x, y: n.position.y },
+      data: { ...n.data },
+    })) as AnyMainCanvasNode[],
+    edges: curEdges.map((e) => ({
+      ...e,
+      style: e.style ? { ...e.style } : undefined,
+      data: e.data ? { ...e.data } : undefined,
+    })),
+  };
+}
+
+function MainStartNode({ data, selected }: NodeProps<MainStartCanvasNode>) {
+  return (
+    <div
+      className={`px-4 py-2 rounded-full border-2 border-emerald-500 bg-emerald-600/20 text-emerald-300 shadow-md flex items-center gap-2 select-none ${
+        selected ? 'ring-2 ring-emerald-400/50' : ''
+      }`}
+      title="主流程起点（不可删除；编译时自动忽略，粘贴到艺赛旗后从设计器「开始」连出）"
+    >
+      <Play size={13} className="fill-emerald-400 text-emerald-400" />
+      <span className="text-xs font-bold">{data.title || '开始'}</span>
+      <Handle
+        id="EPin_Flow_Out"
+        type="source"
+        position={Position.Right}
+        className="!w-3 !h-3 !bg-emerald-400 !border-2 !border-white"
+      />
+    </div>
+  );
+}
+
+function MainSubflowNode({ data, selected }: NodeProps<MainSubflowCanvasNode>) {
+  const { subflow, isCopied, onEnterSubflow, onEditContract, onCopySubflow, onRemoveSubflow } = data;
   const accent = LAYER_ACCENTS[subflow.layer_code] || {
     badge: 'bg-slate-500/20 text-slate-300 border-slate-500/35',
     border: 'border-slate-500/45',
   };
-  const nodeCount = Array.isArray(subflow.flow_ir?.nodes) ? subflow.flow_ir.nodes.length : 0;
+  const innerNodes = Array.isArray(subflow.flow_ir?.nodes)
+    ? subflow.flow_ir.nodes.filter((n) => n.type !== 'start')
+    : [];
   const inputs = subflow.inputs || [];
   const outputs = subflow.outputs || [];
   const isVerified = subflow.acceptance_status === 'verified';
@@ -85,6 +216,7 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
       }`}
     >
       <Handle
+        id="EPin_Flow_In"
         type="target"
         position={Position.Left}
         className="!w-3 !h-3 !bg-blue-500 !border-2 !border-white"
@@ -107,9 +239,9 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
           <span
             style={{ backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)' }}
             className="px-1.5 py-0.5 rounded text-[10px] font-mono"
-            title="内部组件节点数"
+            title="内部可执行组件节点数"
           >
-            {nodeCount} 节点
+            {innerNodes.length} 节点
           </span>
           {isVerified ? (
             <span title="已验收通过" className="text-emerald-400">
@@ -130,7 +262,7 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
           className="line-clamp-2 leading-relaxed min-h-[30px]"
           title={subflow.description || '点击「编辑契约」补充该子流程的职责与出入参'}
         >
-          {subflow.description || '暂未填写职责说明，可在右侧/弹窗编辑或由 AI 在 Main 画布自动规划'}
+          {subflow.description || '暂未填写职责说明，可在弹窗编辑或由 AI 在 Main 画布自动规划'}
         </p>
 
         <div className="space-y-1">
@@ -154,11 +286,6 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
                     {p.name}:{p.type || 'str'}
                   </span>
                 ))
-              )}
-              {inputs.length > 4 && (
-                <span style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  +{inputs.length - 4}
-                </span>
               )}
             </div>
           </div>
@@ -184,40 +311,66 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
                   </span>
                 ))
               )}
-              {outputs.length > 4 && (
-                <span style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  +{outputs.length - 4}
-                </span>
-              )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* 底部操作栏（带 nodrag 防止误拖拽） */}
+      {/* 底部操作栏（nodrag 防止误拖拽） */}
       <div
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-panel)' }}
-        className="px-3 py-2 border-t rounded-b-2xl flex items-center justify-between gap-2 nodrag nopan"
+        className="px-2.5 py-2 border-t rounded-b-2xl flex items-center justify-between gap-1 nodrag nopan"
       >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onEditContract(subflow.id);
-          }}
-          style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-main)' }}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] hover:border-blue-500/50 hover:text-blue-400 transition-colors"
-        >
-          <Edit3 size={11} />
-          <span>编辑契约</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditContract(subflow.id);
+            }}
+            style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-main)' }}
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] hover:border-blue-500/50 hover:text-blue-400 transition-colors"
+            title="编辑该子流程名称、职责备注与出入参契约"
+          >
+            <Edit3 size={11} />
+            <span>契约</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCopySubflow(subflow.id);
+            }}
+            style={{ borderColor: isCopied ? 'rgba(16,185,129,0.5)' : 'var(--border-main)' }}
+            className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border text-[11px] transition-colors ${
+              isCopied
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'text-emerald-400 hover:border-emerald-500/50 hover:bg-emerald-500/10'
+            }`}
+            title="先后复制子流程名称（非数字开头）与内部全部艺赛旗组件：第1次 Ctrl+V 贴名，第2次 Ctrl+V 贴组件"
+          >
+            {isCopied ? <Check size={11} /> : <Copy size={11} />}
+            <span>{isCopied ? '已复制' : '复制'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveSubflow(subflow.id);
+            }}
+            className="p-1 rounded-lg border border-transparent text-gray-400 hover:text-rose-400 hover:bg-rose-500/15 transition-colors"
+            title="从画布移除该子流程（保存主画布后生效）"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onEnterSubflow(subflow.id);
           }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium transition-colors shrink-0"
         >
           <span>进入子流程</span>
           <ArrowRight size={11} />
@@ -225,6 +378,7 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
       </div>
 
       <Handle
+        id="EPin_Flow_Out"
         type="source"
         position={Position.Right}
         className="!w-3 !h-3 !bg-emerald-500 !border-2 !border-white"
@@ -233,17 +387,158 @@ function MainSubflowNode({ data, selected }: NodeProps<MainCanvasNode>) {
   );
 }
 
+function getLogicVisual(logicType: string) {
+  switch (logicType) {
+    case 'if':
+      return { icon: GitBranch, cls: 'text-amber-400 border-amber-500/50', badge: 'IF分支' };
+    case 'for':
+    case 'while':
+    case 'sequence':
+      return { icon: Repeat, cls: 'text-purple-400 border-purple-500/50', badge: logicType.toUpperCase() };
+    case 'try':
+    case 'raise':
+      return { icon: ShieldAlert, cls: 'text-rose-400 border-rose-500/50', badge: logicType === 'try' ? '异常' : '抛出' };
+    case 'wait':
+      return { icon: Clock, cls: 'text-cyan-400 border-cyan-500/50', badge: '等待' };
+    case 'log':
+      return { icon: Terminal, cls: 'text-emerald-400 border-emerald-500/50', badge: '日志' };
+    default:
+      return { icon: GitBranch, cls: 'text-blue-400 border-blue-500/50', badge: logicType };
+  }
+}
+
+function MainLogicNode({ data, selected }: NodeProps<MainLogicCanvasNode>) {
+  const { logicType, title, note, params } = data;
+  const visual = getLogicVisual(logicType);
+  const Icon = visual.icon;
+  const isIf = logicType === 'if';
+  const isTry = logicType === 'try';
+  const isLoop = logicType === 'for' || logicType === 'while';
+  const isRaise = logicType === 'raise';
+
+  return (
+    <div
+      style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+      className={`min-w-[210px] max-w-[240px] rounded-xl border-2 px-3 py-2.5 shadow-lg ${
+        selected ? 'border-blue-500 ring-2 ring-blue-500/30' : visual.cls.split(' ')[1]
+      }`}
+    >
+      <Handle
+        id="EPin_Flow_In"
+        type="target"
+        position={Position.Left}
+        className="!w-2.5 !h-2.5 !bg-blue-400 !border-2 !border-white"
+      />
+
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Icon size={13} className={`${visual.cls.split(' ')[0]} shrink-0`} />
+          <span className="text-xs font-semibold truncate">{title}</span>
+        </div>
+        <span
+          style={{ backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)' }}
+          className="text-[10px] px-1.5 py-0.5 rounded font-mono shrink-0"
+        >
+          {visual.badge}
+        </span>
+      </div>
+
+      {note ? (
+        <p style={{ color: 'var(--text-muted)' }} className="text-[11px] truncate">
+          {note}
+        </p>
+      ) : (
+        <p style={{ color: 'var(--text-muted)' }} className="text-[10px] font-mono truncate">
+          {isIf && Array.isArray(params?.conditions)
+            ? `条件: ${String((params.conditions[0] as Record<string, unknown>)?.value || 'True')}`
+            : isLoop
+              ? String(params?.array_item || params?.condition || '')
+              : '点击编辑逻辑属性'}
+        </p>
+      )}
+
+      {isIf ? (
+        <>
+          <Handle
+            id="EPin_Sub_Out|1"
+            type="source"
+            position={Position.Right}
+            style={{ top: '34%', background: '#22c55e', width: 9, height: 9 }}
+            title="条件为真 (True)"
+          />
+          <Handle
+            id="EPin_Sub_Out|2"
+            type="source"
+            position={Position.Right}
+            style={{ top: '72%', background: '#f43f5e', width: 9, height: 9 }}
+            title="条件为假 (Else)"
+          />
+        </>
+      ) : isTry ? (
+        <>
+          <Handle
+            id="EPin_Flow_Out1"
+            type="source"
+            position={Position.Right}
+            style={{ top: '34%', background: '#22c55e', width: 9, height: 9 }}
+            title="正常流转"
+          />
+          <Handle
+            id="EPin_Flow_Out2"
+            type="source"
+            position={Position.Right}
+            style={{ top: '72%', background: '#f43f5e', width: 9, height: 9 }}
+            title="异常捕获分支"
+          />
+        </>
+      ) : isLoop ? (
+        <>
+          <Handle
+            id="EPin_Sub_Out1"
+            type="source"
+            position={Position.Right}
+            style={{ top: '34%', background: '#a855f7', width: 9, height: 9 }}
+            title="循环体"
+          />
+          <Handle
+            id="EPin_Sub_Out2"
+            type="source"
+            position={Position.Right}
+            style={{ top: '72%', background: '#60a5fa', width: 9, height: 9 }}
+            title="循环结束"
+          />
+        </>
+      ) : !isRaise ? (
+        <Handle
+          id="EPin_Flow_Out"
+          type="source"
+          position={Position.Right}
+          className="!w-2.5 !h-2.5 !bg-emerald-400 !border-2 !border-white"
+        />
+      ) : null}
+    </div>
+  );
+}
+
 const nodeTypes = {
+  mainStartNode: MainStartNode,
   mainSubflowNode: MainSubflowNode,
+  mainLogicNode: MainLogicNode,
 };
 
-function autoLayoutMain(nodes: MainCanvasNode[], edges: MainCanvasEdge[]): MainCanvasNode[] {
+function autoLayoutMain(nodes: AnyMainCanvasNode[], edges: MainCanvasEdge[]): AnyMainCanvasNode[] {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'LR', ranksep: 110, nodesep: 65 });
+  g.setGraph({ rankdir: 'LR', ranksep: 100, nodesep: 65 });
 
   for (const n of nodes) {
-    g.setNode(n.id, { width: 290, height: 175 });
+    const dims =
+      n.type === 'mainStartNode'
+        ? { width: 100, height: 42 }
+        : n.type === 'mainLogicNode'
+          ? { width: 225, height: 85 }
+          : { width: 290, height: 175 };
+    g.setNode(n.id, dims);
   }
   for (const e of edges) {
     g.setEdge(e.source, e.target);
@@ -253,11 +548,13 @@ function autoLayoutMain(nodes: MainCanvasNode[], edges: MainCanvasEdge[]): MainC
   return nodes.map((n) => {
     const pos = g.node(n.id);
     if (!pos) return n;
+    const hw = n.type === 'mainStartNode' ? 50 : n.type === 'mainLogicNode' ? 112 : 145;
+    const hh = n.type === 'mainStartNode' ? 21 : n.type === 'mainLogicNode' ? 42 : 87;
     return {
       ...n,
       position: {
-        x: Math.round(pos.x - 145),
-        y: Math.round(pos.y - 87),
+        x: Math.round(pos.x - hw),
+        y: Math.round(pos.y - hh),
       },
     };
   });
@@ -267,47 +564,131 @@ function buildMainNodes(
   subflows: RpaSubflowItem[],
   mainFlow: RpaMainFlow | undefined,
   onEnterSubflow: (subflowId: string) => void,
-  onEditContract: (subflowId: string) => void
-): MainCanvasNode[] {
-  const posMap = new Map<string, { x: number; y: number }>();
-  for (const mn of mainFlow?.nodes || []) {
-    if (mn.subflow_id && mn.pos) {
-      posMap.set(mn.subflow_id, mn.pos);
+  onEditContract: (subflowId: string) => void,
+  onCopySubflow: (subflowId: string) => void,
+  onRemoveSubflow: (subflowId: string) => void
+): AnyMainCanvasNode[] {
+  const sfById = new Map(subflows.map((s) => [s.id, s]));
+  const rawNodes = Array.isArray(mainFlow?.nodes) ? mainFlow.nodes : [];
+
+  if (rawNodes.length === 0) {
+    const list: AnyMainCanvasNode[] = [
+      {
+        id: 'start',
+        type: 'mainStartNode',
+        deletable: false,
+        position: { x: 20, y: 145 },
+        data: { title: '开始' },
+      },
+    ];
+    subflows.forEach((sf, idx) => {
+      list.push({
+        id: sf.id,
+        type: 'mainSubflowNode',
+        position: sf.layer_code === '99' ? { x: 420, y: 360 } : { x: 220 + idx * 340, y: 120 },
+        data: { subflow: sf, isCopied: false, onEnterSubflow, onEditContract, onCopySubflow, onRemoveSubflow },
+      });
+    });
+    return list;
+  }
+
+  const out: AnyMainCanvasNode[] = [];
+  let hasStart = false;
+  for (const mn of rawNodes) {
+    const kind = mn.node_kind || (mn.type === 'start' ? 'start' : mn.subflow_id ? 'subflow' : 'logic');
+    if (kind === 'start') {
+      if (hasStart) continue;
+      hasStart = true;
+      out.push({
+        id: mn.id || 'start',
+        type: 'mainStartNode',
+        deletable: false,
+        position: mn.pos || { x: 20, y: 145 },
+        data: { title: mn.title || '开始' },
+      });
+    } else if (kind === 'logic') {
+      out.push({
+        id: mn.id,
+        type: 'mainLogicNode',
+        position: mn.pos || { x: 260, y: 140 },
+        data: {
+          logicType: mn.type || 'if',
+          title: mn.title || '逻辑节点',
+          note: mn.note || '',
+          params: mn.params || {},
+        },
+      });
+    } else {
+      const sf = mn.subflow_id ? sfById.get(mn.subflow_id) : undefined;
+      if (!sf) continue;
+      out.push({
+        id: sf.id,
+        type: 'mainSubflowNode',
+        position: mn.pos || { x: 220, y: 130 },
+        data: {
+          subflow: sf,
+          isCopied: false,
+          onEnterSubflow,
+          onEditContract,
+          onCopySubflow,
+          onRemoveSubflow,
+        },
+      });
     }
   }
 
-  return subflows.map((sf, idx) => {
-    const savedPos = posMap.get(sf.id);
-    const defaultPos =
-      sf.layer_code === '99'
-        ? { x: 420, y: 310 }
-        : { x: 60 + idx * 350, y: 90 };
-    return {
-      id: sf.id,
-      type: 'mainSubflowNode',
-      position: savedPos || defaultPos,
-      data: {
-        subflow: sf,
-        onEnterSubflow,
-        onEditContract,
-      },
-    };
-  });
+  if (!hasStart) {
+    out.unshift({
+      id: 'start',
+      type: 'mainStartNode',
+      deletable: false,
+      position: { x: 20, y: 145 },
+      data: { title: '开始' },
+    });
+  }
+  return out;
 }
 
-function buildMainEdges(mainFlow: RpaMainFlow | undefined, subflows: RpaSubflowItem[]): MainCanvasEdge[] {
-  const sfIds = new Set(subflows.map((s) => s.id));
-  const rawEdges = (mainFlow?.edges || []).filter(
-    (e) => sfIds.has(e.source_subflow_id) && sfIds.has(e.target_subflow_id)
-  );
-  return rawEdges.map((e, idx) => {
+function buildMainEdges(
+  mainFlow: RpaMainFlow | undefined,
+  nodes: AnyMainCanvasNode[]
+): MainCanvasEdge[] {
+  const validNodeIds = new Set(nodes.map((n) => n.id));
+  const aliasMap = new Map<string, string>();
+  for (const n of nodes) {
+    aliasMap.set(n.id, n.id);
+    aliasMap.set(`m_${n.id}`, n.id);
+  }
+  const rawEdges = mainFlow?.edges || [];
+  const edges: MainCanvasEdge[] = [];
+  rawEdges.forEach((e, idx) => {
+    const rawSrc = e.source || e.source_subflow_id || '';
+    const rawTgt = e.target || e.target_subflow_id || '';
+    const src = aliasMap.get(rawSrc) || rawSrc;
+    const tgt = aliasMap.get(rawTgt) || rawTgt;
+    if (!validNodeIds.has(src) || !validNodeIds.has(tgt) || src === tgt) {
+      return;
+    }
     const isExc = e.kind === 'exception';
     const contract = e.data_contract || '';
-    return {
-      id: e.id || `main_e_${idx}_${e.source_subflow_id}_${e.target_subflow_id}`,
-      source: e.source_subflow_id,
-      target: e.target_subflow_id,
-      label: contract || (isExc ? '异常捕获转交' : '顺序流转'),
+    const srcPin = e.source_pin || 'EPin_Flow_Out';
+    const pinPrefix =
+      srcPin === 'EPin_Sub_Out|1'
+        ? '[真] '
+        : srcPin === 'EPin_Sub_Out|2'
+          ? '[假] '
+          : srcPin === 'EPin_Flow_Out1'
+            ? '[正常] '
+            : srcPin === 'EPin_Flow_Out2'
+              ? '[异常] '
+              : '';
+    edges.push({
+      id: e.id || `main_e_${idx}_${src}_${tgt}`,
+      source: src,
+      sourceHandle: srcPin,
+      target: tgt,
+      targetHandle: e.target_pin || 'EPin_Flow_In',
+      label: `${pinPrefix}${contract || (isExc ? '异常捕获转交' : '顺序流转')}`,
       animated: !isExc,
       style: {
         stroke: isExc ? '#f43f5e' : '#3b82f6',
@@ -331,24 +712,33 @@ function buildMainEdges(mainFlow: RpaMainFlow | undefined, subflows: RpaSubflowI
         dataContract: contract,
         kind: isExc ? 'exception' : 'flow',
       },
-    };
+    });
   });
+  return edges;
 }
 
 export default function MainFlowCanvas() {
   const {
     detail,
+    selectedNodeIds,
+    setSelectedNodeIds,
     enterSubflowCanvas,
     saveMainFlow,
     updateSubflowContract,
+    copySubflowNameAndFlowCopy,
+    exportCurrentProjectBundle,
+    triggerAiModifySelection,
     showToast,
   } = useRpaStore();
+
+  const scopeKey = detail?.project.id || '';
 
   const mainFlow = detail?.project.main_flow;
   const subflows = useMemo(() => detail?.subflows || [], [detail?.subflows]);
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<MainCanvasNode>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<AnyMainCanvasNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<MainCanvasEdge>([]);
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [dirtyForMain, setDirtyForMain] = useState<RpaMainFlow | undefined>(undefined);
   const dirty = Boolean(dirtyForMain && dirtyForMain === mainFlow);
 
@@ -356,6 +746,12 @@ export default function MainFlowCanvas() {
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [edgeContractText, setEdgeContractText] = useState('');
   const [edgeKind, setEdgeKind] = useState<'flow' | 'exception'>('flow');
+
+  // 编辑主画布逻辑节点属性
+  const [editingLogicId, setEditingLogicId] = useState<string | null>(null);
+  const [logicTitle, setLogicTitle] = useState('');
+  const [logicNote, setLogicNote] = useState('');
+  const [logicParamsJson, setLogicParamsJson] = useState('{}');
 
   // 编辑子流程职责与输入/输出契约弹窗
   const [editingSubflowId, setEditingSubflowId] = useState<string | null>(null);
@@ -365,6 +761,87 @@ export default function MainFlowCanvas() {
   const [sfInputsDraft, setSfInputsDraft] = useState<RpaSubflowParamContract[]>([]);
   const [sfOutputsDraft, setSfOutputsDraft] = useState<RpaSubflowParamContract[]>([]);
   const [isSavingContract, setIsSavingContract] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const nodesRef = useRef<AnyMainCanvasNode[]>(nodes);
+  const edgesRef = useRef<MainCanvasEdge[]>(edges);
+  useEffect(() => {
+    nodesRef.current = nodes;
+    edgesRef.current = edges;
+  }, [nodes, edges]);
+
+  const historyRef = useRef<MainUndoSnapshot[]>([]);
+  const historyScopeRef = useRef<string>('');
+  const [undoState, setUndoState] = useState<{ scopeKey: string; count: number }>({
+    scopeKey: '',
+    count: 0,
+  });
+  const undoCount = undoState.scopeKey === scopeKey ? undoState.count : 0;
+
+  const markDirty = useCallback(() => {
+    setDirtyForMain(mainFlow || { nodes: [], edges: [] });
+  }, [mainFlow]);
+
+  const pushUndoSnapshot = useCallback(
+    (curNodes: AnyMainCanvasNode[], curEdges: MainCanvasEdge[]) => {
+      if (historyScopeRef.current !== scopeKey) {
+        historyRef.current = [];
+        historyScopeRef.current = scopeKey;
+      }
+      const stack = historyRef.current;
+      stack.push(cloneMainSnapshot(curNodes, curEdges));
+      if (stack.length > 50) {
+        stack.shift();
+      }
+      setUndoState({ scopeKey, count: stack.length });
+    },
+    [scopeKey]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (historyScopeRef.current !== scopeKey || historyRef.current.length === 0) {
+      return;
+    }
+    const snap = historyRef.current.pop();
+    if (!snap) return;
+    setUndoState({ scopeKey, count: historyRef.current.length });
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setEditingEdgeId(null);
+    setEditingLogicId(null);
+    markDirty();
+    showToast(
+      'ok',
+      historyRef.current.length > 0
+        ? `已撤销上一步操作（还可撤销 ${historyRef.current.length} 步）`
+        : '已撤销上一步操作'
+    );
+  }, [scopeKey, setNodes, setEdges, markDirty, showToast]);
+
+  const handleCopySubflowCard = useCallback(
+    (subflowId: string) => {
+      void copySubflowNameAndFlowCopy(subflowId).then((ok) => {
+        if (!ok) return;
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.type === 'mainSubflowNode' && n.id === subflowId
+              ? { ...n, data: { ...n.data, isCopied: true } }
+              : n
+          )
+        );
+        window.setTimeout(() => {
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.type === 'mainSubflowNode' && n.id === subflowId
+                ? { ...n, data: { ...n.data, isCopied: false } }
+                : n
+            )
+          );
+        }, 1800);
+      });
+    },
+    [copySubflowNameAndFlowCopy, setNodes]
+  );
 
   const handleOpenContractModal = useCallback(
     (subflowId: string) => {
@@ -380,34 +857,124 @@ export default function MainFlowCanvas() {
     [subflows]
   );
 
-  useEffect(() => {
-    setNodes(buildMainNodes(subflows, mainFlow, enterSubflowCanvas, handleOpenContractModal));
-    setEdges(buildMainEdges(mainFlow, subflows));
-  }, [subflows, mainFlow, enterSubflowCanvas, handleOpenContractModal, setNodes, setEdges]);
-
-  const markDirty = useCallback(() => {
-    setDirtyForMain(
-      mainFlow || {
-        nodes: [],
-        edges: [],
+  const handleRemoveSubflowFromCanvas = useCallback(
+    (subflowId: string) => {
+      const curNodes = nodesRef.current;
+      const curEdges = edgesRef.current;
+      const remainingSubflows = curNodes.filter(
+        (n) => n.type === 'mainSubflowNode' && n.id !== subflowId
+      );
+      if (remainingSubflows.length === 0) {
+        showToast('err', '主画布至少需要保留 1 个子流程，无法全部删除');
+        return;
       }
+      pushUndoSnapshot(curNodes, curEdges);
+      setNodes((prev) => prev.filter((n) => n.id !== subflowId));
+      setEdges((ePrev) => ePrev.filter((e) => e.source !== subflowId && e.target !== subflowId));
+      markDirty();
+    },
+    [pushUndoSnapshot, setNodes, setEdges, markDirty, showToast]
+  );
+
+  useEffect(() => {
+    const builtNodes = buildMainNodes(
+      subflows,
+      mainFlow,
+      enterSubflowCanvas,
+      handleOpenContractModal,
+      handleCopySubflowCard,
+      handleRemoveSubflowFromCanvas
     );
-  }, [mainFlow]);
+    setNodes(builtNodes);
+    setEdges(buildMainEdges(mainFlow, builtNodes));
+  }, [
+    subflows,
+    mainFlow,
+    enterSubflowCanvas,
+    handleOpenContractModal,
+    handleCopySubflowCard,
+    handleRemoveSubflowFromCanvas,
+    setNodes,
+    setEdges,
+  ]);
+
+  const undoRef = useRef(handleUndo);
+  useEffect(() => {
+    undoRef.current = handleUndo;
+  }, [handleUndo]);
+
+  const editingSubflowOpenRef = useRef(false);
+  useEffect(() => {
+    editingSubflowOpenRef.current = Boolean(editingSubflowId);
+  }, [editingSubflowId]);
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') {
+        return;
+      }
+      if (editingSubflowOpenRef.current) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() || '';
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable ||
+        Boolean(target?.closest('.cm-editor'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      undoRef.current();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, []);
 
   const buildMainFlowPayload = useCallback(
-    (curNodes: MainCanvasNode[], curEdges: MainCanvasEdge[]): RpaMainFlow => {
-      const mainNodes: RpaMainFlowNode[] = curNodes.map((n) => ({
-        id: `m_${n.id}`,
-        subflow_id: n.id,
-        pos: {
+    (curNodes: AnyMainCanvasNode[], curEdges: MainCanvasEdge[]): RpaMainFlow => {
+      const mainNodes: RpaMainFlowNode[] = curNodes.map((n) => {
+        const pos = {
           x: Math.round(n.position.x),
           y: Math.round(n.position.y),
-        },
-      }));
+        };
+        if (n.type === 'mainStartNode') {
+          return {
+            id: n.id || 'start',
+            node_kind: 'start',
+            type: 'start',
+            title: n.data.title || '开始',
+            pos,
+          };
+        }
+        if (n.type === 'mainLogicNode') {
+          return {
+            id: n.id,
+            node_kind: 'logic',
+            type: n.data.logicType,
+            title: n.data.title,
+            note: n.data.note,
+            params: n.data.params,
+            pos,
+          };
+        }
+        return {
+          id: n.id,
+          node_kind: 'subflow',
+          subflow_id: n.data.subflow.id,
+          pos,
+        };
+      });
+
       const mainEdges: RpaMainFlowEdge[] = curEdges.map((e, idx) => ({
         id: e.id || `me_${idx + 1}`,
+        source: e.source,
+        target: e.target,
         source_subflow_id: e.source,
         target_subflow_id: e.target,
+        source_pin: e.sourceHandle || 'EPin_Flow_Out',
+        target_pin: e.targetHandle || 'EPin_Flow_In',
         data_contract: e.data?.dataContract || (typeof e.label === 'string' ? e.label : ''),
         kind: e.data?.kind === 'exception' ? 'exception' : 'flow',
       }));
@@ -420,13 +987,139 @@ export default function MainFlowCanvas() {
   );
 
   const handleSaveMain = async () => {
-    await saveMainFlow(buildMainFlowPayload(nodes, edges));
+    const sfCount = nodes.filter((n) => n.type === 'mainSubflowNode').length;
+    if (sfCount === 0) {
+      showToast('err', '主画布至少需要保留 1 个子流程');
+      return;
+    }
+    await saveMainFlow(buildMainFlowPayload(nodes, edges), false, true);
     setDirtyForMain(undefined);
   };
 
   const handleAutoLayout = () => {
+    pushUndoSnapshot(nodes, edges);
     setNodes((prev) => autoLayoutMain(prev, edges));
     markDirty();
+  };
+
+  const handleSelectAllNodes = useCallback(() => {
+    setNodes((prev) => prev.map((n) => ({ ...n, selected: true })));
+    setSelectedNodeIds(nodes.map((n) => n.id));
+  }, [nodes, setNodes, setSelectedNodeIds]);
+
+  const handleSelectionChange = useCallback(
+    ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
+      setSelectedNodeIds(selNodes.map((n) => n.id));
+      setSelectedEdgeIds(selEdges.map((e) => e.id));
+    },
+    [setSelectedNodeIds]
+  );
+
+  const handleDeleteSelected = useCallback(() => {
+    const delNodeIds = selectedNodeIds.filter((id) => id !== 'start');
+    const delEdgeIds = [...selectedEdgeIds];
+    if (delNodeIds.length === 0 && delEdgeIds.length === 0) {
+      if (selectedNodeIds.includes('start')) {
+        showToast('err', '「开始」节点为流程起点，不可删除');
+      }
+      return;
+    }
+    const delNodeSet = new Set(delNodeIds);
+    const delEdgeSet = new Set(delEdgeIds);
+    const removingSubflows = nodes.some((n) => n.type === 'mainSubflowNode' && delNodeSet.has(n.id));
+    const remainSubflows = nodes.filter(
+      (n) => n.type === 'mainSubflowNode' && !delNodeSet.has(n.id)
+    );
+    if (removingSubflows && remainSubflows.length === 0) {
+      showToast('err', '主画布至少需要保留 1 个子流程，无法全部删除');
+      return;
+    }
+    pushUndoSnapshot(nodes, edges);
+    setNodes((prev) => prev.filter((n) => !delNodeSet.has(n.id)));
+    setEdges((prev) =>
+      prev.filter(
+        (e) => !delEdgeSet.has(e.id) && !delNodeSet.has(e.source) && !delNodeSet.has(e.target)
+      )
+    );
+    if (editingLogicId && delNodeSet.has(editingLogicId)) setEditingLogicId(null);
+    if (editingEdgeId && delEdgeSet.has(editingEdgeId)) setEditingEdgeId(null);
+    setSelectedNodeIds([]);
+    setSelectedEdgeIds([]);
+    markDirty();
+  }, [
+    selectedNodeIds,
+    selectedEdgeIds,
+    nodes,
+    edges,
+    pushUndoSnapshot,
+    setNodes,
+    setEdges,
+    editingLogicId,
+    editingEdgeId,
+    setSelectedNodeIds,
+    markDirty,
+    showToast,
+  ]);
+
+  const handleAddLogicNode = (tpl: (typeof MAIN_LOGIC_PALETTE)[number]) => {
+    const existingIds = new Set(nodes.map((n) => n.id));
+    let k = nodes.filter((n) => n.type === 'mainLogicNode').length + 1;
+    let newId = `logic_${k}`;
+    while (existingIds.has(newId)) {
+      k += 1;
+      newId = `logic_${k}`;
+    }
+    const newNode: MainLogicCanvasNode = {
+      id: newId,
+      type: 'mainLogicNode',
+      position: { x: 240 + (k % 4) * 180, y: 260 + Math.floor(k / 4) * 110 },
+      data: {
+        logicType: tpl.type,
+        title: tpl.title,
+        note: '',
+        params: JSON.parse(JSON.stringify(tpl.params)) as Record<string, unknown>,
+      },
+    };
+    pushUndoSnapshot(nodes, edges);
+    setNodes((prev) => [...prev, newNode]);
+    markDirty();
+  };
+
+  const handleApplyLogicEdit = () => {
+    if (!editingLogicId) return;
+    let parsedParams: Record<string, unknown> = {};
+    try {
+      const obj = JSON.parse(logicParamsJson || '{}');
+      if (obj && typeof obj === 'object') parsedParams = obj as Record<string, unknown>;
+    } catch {
+      showToast('err', '节点 params JSON 格式不合法');
+      return;
+    }
+    pushUndoSnapshot(nodes, edges);
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (n.id !== editingLogicId || n.type !== 'mainLogicNode') return n;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            title: logicTitle.trim() || n.data.title,
+            note: logicNote,
+            params: parsedParams,
+          },
+        };
+      })
+    );
+    markDirty();
+    setEditingLogicId(null);
+  };
+
+  const handleDeleteLogicNode = (nodeId: string) => {
+    pushUndoSnapshot(nodes, edges);
+    setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+    setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
+    markDirty();
+    if (editingLogicId === nodeId) setEditingLogicId(null);
   };
 
   const handleConnect = useCallback(
@@ -434,21 +1127,26 @@ export default function MainFlowCanvas() {
       if (!connection.source || !connection.target || connection.source === connection.target) {
         return;
       }
+      pushUndoSnapshot(nodes, edges);
       const srcSf = subflows.find((s) => s.id === connection.source);
       const dstSf = subflows.find((s) => s.id === connection.target);
       const outNames = (srcSf?.outputs || []).map((o) => o.name).filter(Boolean);
       const inNames = (dstSf?.inputs || []).map((i) => i.name).filter(Boolean);
       const autoContract =
-        outNames.length > 0
-          ? outNames.join(', ')
-          : inNames.length > 0
-            ? inNames.join(', ')
-            : 'status, data';
+        connection.source === 'start'
+          ? '流程启动'
+          : outNames.length > 0
+            ? outNames.join(', ')
+            : inNames.length > 0
+              ? inNames.join(', ')
+              : '顺序流转';
 
       const newEdge: MainCanvasEdge = {
         id: `main_e_${Date.now()}_${connection.source}_${connection.target}`,
         source: connection.source,
+        sourceHandle: connection.sourceHandle || 'EPin_Flow_Out',
         target: connection.target,
+        targetHandle: connection.targetHandle || 'EPin_Flow_In',
         label: autoContract,
         animated: true,
         style: { stroke: '#3b82f6', strokeWidth: 2 },
@@ -460,11 +1158,12 @@ export default function MainFlowCanvas() {
       setEdges((eds) => addEdge(newEdge, eds));
       markDirty();
     },
-    [subflows, setEdges, markDirty]
+    [nodes, edges, pushUndoSnapshot, subflows, setEdges, markDirty]
   );
 
   const handleApplyEdgeEdit = () => {
     if (!editingEdgeId) return;
+    pushUndoSnapshot(nodes, edges);
     const isExc = edgeKind === 'exception';
     const contract = edgeContractText.trim();
     setEdges((prev) =>
@@ -500,6 +1199,7 @@ export default function MainFlowCanvas() {
   };
 
   const handleDeleteEdge = (edgeId: string) => {
+    pushUndoSnapshot(nodes, edges);
     setEdges((prev) => prev.filter((e) => e.id !== edgeId));
     markDirty();
     if (editingEdgeId === edgeId) setEditingEdgeId(null);
@@ -507,8 +1207,8 @@ export default function MainFlowCanvas() {
 
   const handleSaveContract = async () => {
     if (!editingSubflowId) return;
-    const cleanName = sfNameDraft.trim();
-    if (!cleanName) {
+    const cleanName = normalizeSubflowName(sfNameDraft.trim(), sfLayerDraft);
+    if (!sfNameDraft.trim()) {
       showToast('err', '子流程名称不能为空');
       return;
     }
@@ -527,8 +1227,22 @@ export default function MainFlowCanvas() {
     }
   };
 
+  const nonStartSelectedIds = selectedNodeIds.filter((id) => id !== 'start');
+
   return (
     <div
+      ref={containerRef}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase() || '';
+          if (tag !== 'input' && tag !== 'textarea') {
+            e.preventDefault();
+            handleSelectAllNodes();
+          }
+        }
+      }}
+      onContextMenu={(e) => e.preventDefault()}
       style={{ backgroundColor: 'var(--bg-base)' }}
       className="flex-1 h-full relative focus:outline-none overflow-hidden"
     >
@@ -537,21 +1251,66 @@ export default function MainFlowCanvas() {
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        panOnDrag={[2]}
+        selectionOnDrag
+        selectionMode={SelectionMode.Partial}
+        onPaneContextMenu={(e) => e.preventDefault()}
+        onNodeDragStart={() => pushUndoSnapshot(nodes, edges)}
+        onSelectionChange={handleSelectionChange}
         onNodesChange={(changes) => {
+          const removeChanges = changes.getByType('remove');
+          if (removeChanges.length > 0) {
+            const currentNodes = nodes;
+            const removingStart = removeChanges.some((c) => c.id === 'start');
+            if (removingStart) {
+              showToast('err', '「开始」节点为流程起点，不可删除');
+              return;
+            }
+            const removedSet = new Set(removeChanges.map((c) => c.id));
+            const remainSubflows = currentNodes.filter(
+              (n) => n.type === 'mainSubflowNode' && !removedSet.has(n.id)
+            );
+            if (
+              currentNodes.some((n) => n.type === 'mainSubflowNode' && removedSet.has(n.id)) &&
+              remainSubflows.length === 0
+            ) {
+              showToast('err', '主画布至少需要保留 1 个子流程');
+              return;
+            }
+            pushUndoSnapshot(nodes, edges);
+            markDirty();
+          }
           onNodesChange(changes);
-          if (changes.getByType('position').length > 0 || changes.getByType('remove').length > 0) {
+          if (changes.getByType('position').length > 0) {
             markDirty();
           }
         }}
         onEdgesChange={(changes) => {
-          onEdgesChange(changes);
           if (changes.getByType('remove').length > 0) {
+            pushUndoSnapshot(nodes, edges);
             markDirty();
           }
+          onEdgesChange(changes);
         }}
         onConnect={handleConnect}
-        onNodeDoubleClick={(_, node) => enterSubflowCanvas(node.id)}
+        onNodeClick={(_, node) => {
+          setEditingEdgeId(null);
+          if (node.type === 'mainLogicNode') {
+            setEditingLogicId(node.id);
+            setLogicTitle(node.data.title || '');
+            setLogicNote(node.data.note || '');
+            setLogicParamsJson(JSON.stringify(node.data.params || {}, null, 2));
+          } else {
+            setEditingLogicId(null);
+          }
+        }}
+        onNodeDoubleClick={(_, node) => {
+          if (node.type === 'mainSubflowNode') {
+            enterSubflowCanvas(node.id);
+          }
+        }}
         onEdgeClick={(_, edge) => {
+          setEditingLogicId(null);
           setEditingEdgeId(edge.id);
           setEdgeContractText(edge.data?.dataContract || '');
           setEdgeKind(edge.data?.kind === 'exception' ? 'exception' : 'flow');
@@ -565,10 +1324,16 @@ export default function MainFlowCanvas() {
           pannable
           zoomable
           style={{ backgroundColor: 'var(--bg-panel)' }}
-          nodeColor={() => '#3b82f6'}
+          nodeColor={(n) =>
+            n.type === 'mainStartNode'
+              ? '#10b981'
+              : n.type === 'mainLogicNode'
+                ? '#f59e0b'
+                : '#3b82f6'
+          }
         />
 
-        <Panel position="top-left" className="flex flex-wrap items-center gap-2">
+        <Panel position="top-left" className="flex flex-wrap items-center gap-1.5">
           <div
             style={{
               backgroundColor: 'var(--bg-surface)',
@@ -576,13 +1341,57 @@ export default function MainFlowCanvas() {
               color: 'var(--text-primary)',
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs shadow-sm"
+            title="左键拖拽可框选多个子流程与逻辑节点，按住鼠标右键可拖动画布"
           >
             <Layers size={13} className="text-blue-400" />
             <span className="font-semibold">Main 主编排画布</span>
-            <span style={{ color: 'var(--text-muted)' }} className="text-[11px] hidden sm:inline">
-              · 连线设定上下游传参，双击卡片下钻搭建子流程组件
+            <span style={{ color: 'var(--text-muted)' }} className="text-[10px] hidden xl:inline">
+              · 左键框选 / 右键拖动画布 / Ctrl+Z 撤销 / 双击进入
             </span>
           </div>
+
+          {nonStartSelectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={triggerAiModifySelection}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shadow-md"
+              title="将当前框选的子流程/逻辑节点作为定向范围交由左侧 AI 修改"
+            >
+              <Sparkles size={13} />
+              <span>AI 修改选中({nonStartSelectedIds.length})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleSelectAllNodes}
+            disabled={nodes.length === 0}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
+            title="全选画布节点 (Ctrl+A)"
+          >
+            <CheckSquare size={13} className="text-sky-400" />
+            <span>全选</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void exportCurrentProjectBundle()}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:border-emerald-500/60 hover:text-emerald-400 shadow-sm"
+            title="导出完整 RPA 工程包 (.rpa-project.json) 用于迁移备份"
+          >
+            <Download size={13} className="text-emerald-400" />
+            <span>导出工程</span>
+          </button>
 
           <button
             type="button"
@@ -597,6 +1406,38 @@ export default function MainFlowCanvas() {
           >
             <LayoutGrid size={13} />
             <span>自动排版</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoCount === 0}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
+            title="撤销上一步画布操作（含自动排版、移动、连线与删除，快捷键 Ctrl+Z）"
+          >
+            <Undo2 size={13} />
+            <span>撤销{undoCount > 0 ? `(${undoCount})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDeleteSelected}
+            disabled={nonStartSelectedIds.length === 0 && selectedEdgeIds.length === 0}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-300 text-xs font-medium shadow-sm transition-colors"
+            title="删除画布中框选/点选的逻辑组件、子流程卡片或连线（至少保留 1 个子流程）"
+          >
+            <Trash2 size={13} />
+            <span>
+              删除选中
+              {nonStartSelectedIds.length + selectedEdgeIds.length > 0
+                ? `(${nonStartSelectedIds.length + selectedEdgeIds.length})`
+                : ''}
+            </span>
           </button>
 
           <button
@@ -620,7 +1461,112 @@ export default function MainFlowCanvas() {
             <span>{dirty ? '保存主画布*' : '已同步'}</span>
           </button>
         </Panel>
+
+        {/* 左下角快捷添加主画布逻辑组件 */}
+        <Panel position="bottom-left">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-secondary)',
+            }}
+            className="rounded-xl border px-2 py-1.5 shadow-lg flex items-center gap-1 flex-wrap max-w-[560px]"
+          >
+            <span
+              style={{ color: 'var(--text-muted)' }}
+              className="text-[10px] font-semibold px-1 inline-flex items-center gap-1"
+            >
+              <Plus size={11} />
+              逻辑组件:
+            </span>
+            {MAIN_LOGIC_PALETTE.map((tpl) => (
+              <button
+                key={tpl.type}
+                type="button"
+                onClick={() => handleAddLogicNode(tpl)}
+                style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                className="text-[11px] px-2 py-0.5 rounded-lg border hover:border-blue-500/60 hover:text-blue-400 transition-colors"
+              >
+                {tpl.title}
+              </button>
+            ))}
+          </div>
+        </Panel>
       </ReactFlow>
+
+      {/* 逻辑节点属性快编浮窗 */}
+      {editingLogicId && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-main)',
+            color: 'var(--text-primary)',
+          }}
+          className="absolute top-14 right-3 w-72 rounded-2xl border p-3.5 shadow-2xl z-20 space-y-2.5 text-xs"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-bold">编辑逻辑节点 ({editingLogicId})</span>
+            <button
+              type="button"
+              onClick={() => setEditingLogicId(null)}
+              className="text-gray-400 hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              节点标题
+            </label>
+            <input
+              value={logicTitle}
+              onChange={(e) => setLogicTitle(e.target.value)}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              中文备注
+            </label>
+            <input
+              value={logicNote}
+              onChange={(e) => setLogicNote(e.target.value)}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+              参数 JSON (params)
+            </label>
+            <textarea
+              value={logicParamsJson}
+              onChange={(e) => setLogicParamsJson(e.target.value)}
+              rows={5}
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+              className="w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-mono"
+            />
+          </div>
+          <div className="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              onClick={() => handleDeleteLogicNode(editingLogicId)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-400 hover:bg-rose-500/15"
+            >
+              <Trash2 size={12} />
+              <span>删除节点</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyLogicEdit}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+            >
+              应用修改
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 连线参数传递契约快编浮窗 */}
       {editingEdgeId && (

@@ -4,7 +4,8 @@
 严格兼容 Python 3.8（纯标准库）。
 """
 
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def build_default_requirements_ledger() -> Dict[str, Any]:
@@ -152,9 +153,173 @@ def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
 '''
 
 
+_SUBFLOW_TERM_MAP: List[Tuple[str, str]] = [
+    ("初始化与环境校验", "init_env"),
+    ("初始化环境", "init_env"),
+    ("环境校验", "init_env"),
+    ("初始化", "init_env"),
+    ("前置数据准备", "prepare_data"),
+    ("前置准备", "prepare_data"),
+    ("数据准备", "prepare_data"),
+    ("核心业务流程", "core_business"),
+    ("核心业务处理", "core_business"),
+    ("核心业务", "core_business"),
+    ("后置扩展钩子", "post_hooks"),
+    ("扩展钩子", "post_hooks"),
+    ("后置钩子", "post_hooks"),
+    ("全局异常与清理", "error_cleanup"),
+    ("全局异常", "error_cleanup"),
+    ("异常与清理", "error_cleanup"),
+    ("异常清理", "error_cleanup"),
+    ("锁屏", "screen_lock"),
+    ("批量", "batch"),
+    ("定时", "scheduled"),
+    ("登录", "login"),
+    ("邮件", "mail"),
+    ("转发", "forward"),
+    ("下载", "download"),
+    ("导出", "export"),
+    ("导入", "import"),
+    ("归档", "archive"),
+    ("通知", "notify"),
+    ("校验", "check"),
+    ("检查", "check"),
+    ("配置", "config"),
+    ("计划", "schedule"),
+    ("文件", "file"),
+    ("目录", "file"),
+    ("数据", "data"),
+    ("报表", "report"),
+    ("报告", "report"),
+    ("清理", "cleanup"),
+    ("异常", "error"),
+    ("发送", "send"),
+    ("读取", "read"),
+    ("处理", "process"),
+    ("生成", "generate"),
+]
+
+
+def normalize_subflow_name(raw_name: str, layer_code: str = "") -> str:
+    """规范化子流程命名：强制纯 ASCII 小写蛇形（sf_<layer>_<english_snake_case>），防跨编码解压乱码。"""
+    lc_clean = re.sub(r"[^a-z0-9]", "", (layer_code or "02").strip().lower()) or "02"
+    working = (raw_name or "").strip()
+    if not working:
+        return f"sf_{lc_clean}_subflow"[:64]
+
+    for cn_term, en_slug in _SUBFLOW_TERM_MAP:
+        if cn_term in working:
+            working = working.replace(cn_term, f"_{en_slug}_")
+
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", working.lower())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+
+    if not cleaned or cleaned == "sf":
+        return f"sf_{lc_clean}_subflow"[:64]
+    if re.fullmatch(r"\d+", cleaned):
+        return f"sf_{cleaned}_subflow"[:64]
+    if re.fullmatch(r"sf_\d+", cleaned):
+        return f"{cleaned}_subflow"[:64]
+    if cleaned[0].isdigit():
+        cleaned = f"sf_{cleaned}"
+    elif not cleaned[0].isalpha():
+        cleaned = f"sf_{lc_clean}_{cleaned}"
+
+    return cleaned[:64].rstrip("_") or f"sf_{lc_clean}_subflow"
+
+
+def ensure_subflow_start_node(flow_ir: Optional[Dict[str, Any]], fallback_name: str = "sf_02_subflow") -> Dict[str, Any]:
+    """确保任意子流程 Flow IR 均包含且以不可删除的「开始」节点为起点。"""
+    base = dict(flow_ir) if isinstance(flow_ir, dict) else {}
+    nodes = [dict(n) for n in (base.get("nodes") or []) if isinstance(n, dict)]
+    edges = [dict(e) for e in (base.get("edges") or []) if isinstance(e, dict)]
+
+    has_start = any(str(n.get("type") or "").strip().lower() == "start" for n in nodes)
+    if not has_start:
+        min_x = 180
+        first_y = 140
+        if nodes:
+            xs = [float((n.get("pos") or {}).get("x", 180)) for n in nodes]
+            min_x = int(min(xs))
+            first_y = int(float((nodes[0].get("pos") or {}).get("y", 140)))
+            # 若最左侧节点坐标太靠左，整体右移留出开始节点空间
+            if min_x < 180:
+                shift = 200 - min_x
+                for n in nodes:
+                    pos = dict(n.get("pos") or {})
+                    pos["x"] = float(pos.get("x", 0)) + shift
+                    n["pos"] = pos
+                min_x = 200
+
+        start_node: Dict[str, Any] = {
+            "id": "start",
+            "type": "start",
+            "title": "开始",
+            "note": "流程起始节点",
+            "params": {},
+            "pos": {"x": max(20, min_x - 160), "y": first_y},
+        }
+
+        incoming_targets = {
+            str(e.get("target") or "")
+            for e in edges
+            if str(e.get("kind") or "flow") == "flow" and e.get("target")
+        }
+        entry_candidates = [
+            str(n.get("id") or "")
+            for n in nodes
+            if str(n.get("id") or "")
+            and str(n.get("id") or "") not in incoming_targets
+            and str(n.get("type") or "") not in ("var_get", "var_set")
+        ]
+        if not entry_candidates and nodes:
+            first_id = str(nodes[0].get("id") or "")
+            if first_id:
+                entry_candidates = [first_id]
+
+        nodes.insert(0, start_node)
+        for target_id in entry_candidates[:3]:
+            edges.insert(
+                0,
+                {
+                    "source": "start",
+                    "source_pin": "EPin_Flow_Out",
+                    "target": target_id,
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                },
+            )
+
+    safe_name = normalize_subflow_name(str(base.get("name") or fallback_name))
+    return {
+        "subflow_id": str(base.get("subflow_id") or "sf_02"),
+        "name": safe_name,
+        "nodes": nodes,
+        "edges": edges,
+        **({"external_edges": base["external_edges"]} if isinstance(base.get("external_edges"), list) else {}),
+    }
+
+
 def build_default_main_flow(subflows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """根据子流程列表构建顶层 Main 编排画布节点与默认上下游传参连线。"""
-    nodes: List[Dict[str, Any]] = []
+    """根据子流程列表构建顶层 Main 编排画布（含「开始」、全局 Try/IF 逻辑控制节点与上下游传参连线）。"""
+    nodes: List[Dict[str, Any]] = [
+        {
+            "id": "start",
+            "node_kind": "start",
+            "type": "start",
+            "title": "开始",
+            "pos": {"x": 20, "y": 165},
+        },
+        {
+            "id": "logic_try_main",
+            "node_kind": "logic",
+            "type": "try",
+            "title": "全局 Try 异常捕获",
+            "note": "包裹主干流程，未捕获异常统一转交 sf_99 清理",
+            "params": {},
+            "pos": {"x": 185, "y": 145},
+        },
+    ]
     normal_sfs: List[Dict[str, Any]] = []
     cleanup_sf: Optional[Dict[str, Any]] = None
 
@@ -164,57 +329,246 @@ def build_default_main_flow(subflows: List[Dict[str, Any]]) -> Dict[str, Any]:
         else:
             normal_sfs.append(sf)
 
+    edges: List[Dict[str, Any]] = [
+        {
+            "id": "me_start",
+            "source": "start",
+            "target": "logic_try_main",
+            "source_subflow_id": "start",
+            "target_subflow_id": "logic_try_main",
+            "source_pin": "EPin_Flow_Out",
+            "target_pin": "EPin_Flow_In",
+            "kind": "flow",
+            "data_contract": "流程启动",
+        }
+    ]
+
+    cursor_x = 460
+    edge_seq = 1
+    clean_id = str(cleanup_sf.get("id") or cleanup_sf.get("subflow_id") or "sf_99") if cleanup_sf is not None else ""
+
+    if normal_sfs:
+        first_id = str(normal_sfs[0].get("id") or normal_sfs[0].get("subflow_id") or "")
+        if first_id:
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": "logic_try_main",
+                    "target": first_id,
+                    "source_subflow_id": "logic_try_main",
+                    "target_subflow_id": first_id,
+                    "source_pin": "EPin_Flow_Out1",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": "进入主干 Try 块",
+                }
+            )
+            edge_seq += 1
+        if clean_id:
+            edges.append(
+                {
+                    "id": "me_try_catch_99",
+                    "source": "logic_try_main",
+                    "target": clean_id,
+                    "source_subflow_id": "logic_try_main",
+                    "target_subflow_id": clean_id,
+                    "source_pin": "EPin_Flow_Out2",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "exception",
+                    "data_contract": "捕获全局异常 err_msg",
+                }
+            )
+
     for idx, sf in enumerate(normal_sfs):
         sf_id = str(sf.get("id") or sf.get("subflow_id") or f"sf_{idx}")
+        layer_code = str(sf.get("layer_code") or "")
         nodes.append(
             {
-                "id": f"m_{sf_id}",
+                "id": sf_id,
+                "node_kind": "subflow",
                 "subflow_id": sf_id,
-                "pos": {"x": 80 + idx * 320, "y": 130},
+                "pos": {"x": cursor_x, "y": 120},
             }
         )
+        cursor_x += 340
 
-    if cleanup_sf is not None:
-        c_id = str(cleanup_sf.get("id") or cleanup_sf.get("subflow_id") or "sf_99")
-        mid_x = max(240, int((len(normal_sfs) * 320) / 2))
-        nodes.append(
-            {
-                "id": f"m_{c_id}",
-                "subflow_id": c_id,
-                "pos": {"x": mid_x, "y": 380},
-            }
-        )
+        if idx >= len(normal_sfs) - 1:
+            continue
 
-    edges: List[Dict[str, Any]] = []
-    for idx in range(len(normal_sfs) - 1):
-        src_sf = normal_sfs[idx]
-        tgt_sf = normal_sfs[idx + 1]
-        src_id = str(src_sf.get("id") or "")
-        tgt_id = str(tgt_sf.get("id") or "")
-        src_outs = src_sf.get("outputs") if isinstance(src_sf.get("outputs"), list) else []
+        next_sf = normal_sfs[idx + 1]
+        next_id = str(next_sf.get("id") or next_sf.get("subflow_id") or "")
+        if not next_id:
+            continue
+
+        src_outs = sf.get("outputs") if isinstance(sf.get("outputs"), list) else []
         out_names = [str(o.get("name") or "") for o in src_outs if isinstance(o, dict) and o.get("name")]
         contract = ", ".join(out_names[:3]) if out_names else "流程控制信号"
-        edges.append(
-            {
-                "id": f"me_{idx + 1}",
-                "source_subflow_id": src_id,
-                "target_subflow_id": tgt_id,
-                "kind": "flow",
-                "data_contract": contract,
-            }
-        )
 
-    if cleanup_sf is not None and normal_sfs:
-        core_sf = next((s for s in normal_sfs if str(s.get("layer_code")) == "02"), normal_sfs[-1])
-        edges.append(
+        if layer_code == "00":
+            if_id = "logic_if_init"
+            nodes.append(
+                {
+                    "id": if_id,
+                    "node_kind": "logic",
+                    "type": "if",
+                    "title": "初始化校验是否通过",
+                    "note": "校验 self.init_result['status']",
+                    "params": {
+                        "conditions": [
+                            {"value": "bool(self.init_result.get('status'))", "mode": 2, "name": "初始化通过"}
+                        ]
+                    },
+                    "pos": {"x": cursor_x, "y": 145},
+                }
+            )
+            cursor_x += 270
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": sf_id,
+                    "target": if_id,
+                    "source_subflow_id": sf_id,
+                    "target_subflow_id": if_id,
+                    "source_pin": "EPin_Flow_Out",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": contract,
+                }
+            )
+            edge_seq += 1
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": if_id,
+                    "target": next_id,
+                    "source_subflow_id": if_id,
+                    "target_subflow_id": next_id,
+                    "source_pin": "EPin_Sub_Out|1",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": "校验通过继续",
+                }
+            )
+            edge_seq += 1
+            if clean_id:
+                edges.append(
+                    {
+                        "id": f"me_err_{edge_seq}",
+                        "source": if_id,
+                        "target": clean_id,
+                        "source_subflow_id": if_id,
+                        "target_subflow_id": clean_id,
+                        "source_pin": "EPin_Sub_Out|2",
+                        "target_pin": "EPin_Flow_In",
+                        "kind": "exception",
+                        "data_contract": "初始化失败转交",
+                    }
+                )
+                edge_seq += 1
+        elif layer_code == "01":
+            if_id = "logic_if_prepare"
+            nodes.append(
+                {
+                    "id": if_id,
+                    "node_kind": "logic",
+                    "type": "if",
+                    "title": "前置数据是否就绪",
+                    "note": "校验 self.prepare_result['status']",
+                    "params": {
+                        "conditions": [
+                            {"value": "bool(self.prepare_result.get('status'))", "mode": 2, "name": "数据就绪"}
+                        ]
+                    },
+                    "pos": {"x": cursor_x, "y": 145},
+                }
+            )
+            cursor_x += 270
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": sf_id,
+                    "target": if_id,
+                    "source_subflow_id": sf_id,
+                    "target_subflow_id": if_id,
+                    "source_pin": "EPin_Flow_Out",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": contract,
+                }
+            )
+            edge_seq += 1
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": if_id,
+                    "target": next_id,
+                    "source_subflow_id": if_id,
+                    "target_subflow_id": next_id,
+                    "source_pin": "EPin_Sub_Out|1",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": "数据就绪进入业务",
+                }
+            )
+            edge_seq += 1
+            if clean_id:
+                edges.append(
+                    {
+                        "id": f"me_err_{edge_seq}",
+                        "source": if_id,
+                        "target": clean_id,
+                        "source_subflow_id": if_id,
+                        "target_subflow_id": clean_id,
+                        "source_pin": "EPin_Sub_Out|2",
+                        "target_pin": "EPin_Flow_In",
+                        "kind": "exception",
+                        "data_contract": "前置未就绪转交",
+                    }
+                )
+                edge_seq += 1
+        else:
+            edges.append(
+                {
+                    "id": f"me_{edge_seq}",
+                    "source": sf_id,
+                    "target": next_id,
+                    "source_subflow_id": sf_id,
+                    "target_subflow_id": next_id,
+                    "source_pin": "EPin_Flow_Out",
+                    "target_pin": "EPin_Flow_In",
+                    "kind": "flow",
+                    "data_contract": contract,
+                }
+            )
+            edge_seq += 1
+
+    if cleanup_sf is not None:
+        mid_x = max(460, int(cursor_x / 2) - 140)
+        nodes.append(
             {
-                "id": "me_err_99",
-                "source_subflow_id": str(core_sf.get("id") or ""),
-                "target_subflow_id": str(cleanup_sf.get("id") or ""),
-                "kind": "exception",
-                "data_contract": "异常信息 / err_msg",
+                "id": clean_id,
+                "node_kind": "subflow",
+                "subflow_id": clean_id,
+                "pos": {"x": mid_x, "y": 420},
             }
         )
+        if normal_sfs:
+            core_sf = next((s for s in normal_sfs if str(s.get("layer_code")) == "02"), normal_sfs[-1])
+            core_id = str(core_sf.get("id") or "")
+            if core_id:
+                edges.append(
+                    {
+                        "id": "me_err_99",
+                        "source": core_id,
+                        "target": clean_id,
+                        "source_subflow_id": core_id,
+                        "target_subflow_id": clean_id,
+                        "source_pin": "EPin_Flow_Out",
+                        "target_pin": "EPin_Flow_In",
+                        "kind": "exception",
+                        "data_contract": "异常信息 / err_msg",
+                    }
+                )
 
     return {"nodes": nodes, "edges": edges}
 
@@ -224,7 +578,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
     subflows: List[Dict[str, Any]] = [
         {
             "layer_code": "00",
-            "name": "00_初始化与环境校验",
+            "name": "sf_00_init_env",
             "description": "读取 config.ini 路径/开关配置并检测系统锁屏与运行目录环境",
             "inputs": [
                 {"name": "config.ini", "type": "file", "desc": "项目基础配置文件路径"},
@@ -236,7 +590,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "acceptance_status": "draft",
             "flow_ir": {
                 "subflow_id": "sf_00_init",
-                "name": "00_初始化与环境校验",
+                "name": "sf_00_init_env",
                 "nodes": [
                     {
                         "id": "n1",
@@ -296,7 +650,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         },
         {
             "layer_code": "01",
-            "name": "01_前置数据准备",
+            "name": "sf_01_prepare_data",
             "description": "收集、校验并清洗本批次业务所需的原始输入文件与前置条件",
             "inputs": [
                 {"name": "self.init_result", "type": "dict", "desc": "已解析的 config.ini 路径配置"},
@@ -308,7 +662,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "acceptance_status": "draft",
             "flow_ir": {
                 "subflow_id": "sf_01_prepare",
-                "name": "01_前置数据准备",
+                "name": "sf_01_prepare_data",
                 "nodes": [
                     {
                         "id": "n1",
@@ -324,7 +678,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         },
         {
             "layer_code": "02",
-            "name": "02_核心业务流程",
+            "name": "sf_02_core_business",
             "description": f"执行「{project_name}」核心自动化处理与业务系统交互",
             "inputs": [
                 {"name": "self.prepare_result", "type": "dict", "desc": "前置校验通过的业务数据清单"},
@@ -336,7 +690,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "acceptance_status": "draft",
             "flow_ir": {
                 "subflow_id": "sf_02_core",
-                "name": "02_核心业务流程",
+                "name": "sf_02_core_business",
                 "nodes": [
                     {
                         "id": "n1",
@@ -352,7 +706,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         },
         {
             "layer_code": "98",
-            "name": "98_后置扩展钩子",
+            "name": "sf_98_post_hooks",
             "description": "按开关触发结果归档、邮件汇报或状态回传等后置通知动作",
             "inputs": [
                 {"name": "self.core_result", "type": "dict", "desc": "核心流程生成的产物与执行摘要"},
@@ -364,7 +718,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "acceptance_status": "draft",
             "flow_ir": {
                 "subflow_id": "sf_98_hooks",
-                "name": "98_后置扩展钩子",
+                "name": "sf_98_post_hooks",
                 "nodes": [
                     {
                         "id": "n1",
@@ -398,7 +752,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         },
         {
             "layer_code": "99",
-            "name": "99_全局异常与清理",
+            "name": "sf_99_error_cleanup",
             "description": "捕获未处理异常、释放占用进程/锁文件并记录中文定位告警",
             "inputs": [
                 {"name": "err_msg", "type": "string", "desc": "上游抛出的异常上下文信息"},
@@ -410,7 +764,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "acceptance_status": "draft",
             "flow_ir": {
                 "subflow_id": "sf_99_cleanup",
-                "name": "99_全局异常与清理",
+                "name": "sf_99_error_cleanup",
                 "nodes": [
                     {
                         "id": "n1",
@@ -489,6 +843,9 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "code": _POST_HOOKS_CODE.strip() + "\n",
         },
     ]
+
+    for sf in subflows:
+        sf["flow_ir"] = ensure_subflow_start_node(sf.get("flow_ir"), fallback_name=str(sf.get("name") or "子流程"))
 
     return {
         "subflows": subflows,

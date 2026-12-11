@@ -1,0 +1,6 @@
+cd "D:\Desktop\我的项目\AI_Transfer"
+npm run dev
+
+# 启动 agy 桥接（请保持仅一个窗口运行，避免 4009 互踢）
+cd "D:\Desktop\我的项目\AI_Transfer"
+python tools/agy_bridge.py --token CbfdDuYFdxAv3KTiezDXzJcY475B9GKNewVcI0cFHKA --url wss://www.dacsmy.online:8443/api/rpa/ws/bridge

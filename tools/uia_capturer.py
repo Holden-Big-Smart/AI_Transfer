@@ -64,6 +64,126 @@ _RE_LONG_DIGITS = re.compile(r"(?<!\d)\d{10,}(?!\d)")
 _RE_WIN_PATH = re.compile(r"[A-Za-z]:\\(?:[^\s\\/:*?\"<>|]+\\)*[^\s\\/:*?\"<>|]*")
 _RE_SECRET_KV = re.compile(r"(?i)(password|passwd|pwd|secret|token)\s*([:=])\s*\S+")
 
+_DPI_MODE_CACHE: Optional[str] = None
+
+
+def enable_windows_dpi_awareness() -> str:
+    """启用 Windows Per-Monitor DPI 感知，避免高分屏 125%/150%/200% 缩放导致拾取偏移。"""
+    global _DPI_MODE_CACHE
+    if _DPI_MODE_CACHE is not None:
+        return _DPI_MODE_CACHE
+    if sys.platform != "win32":
+        _DPI_MODE_CACHE = "non_windows"
+        return _DPI_MODE_CACHE
+
+    # 1) Windows 10 1703+: SetProcessDpiAwarenessContext(-4) == PER_MONITOR_AWARE_V2
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if hasattr(user32, "SetProcessDpiAwarenessContext"):
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                _DPI_MODE_CACHE = "per_monitor_v2"
+                return _DPI_MODE_CACHE
+    except Exception:
+        pass
+
+    # 2) Windows 8.1+: shcore.SetProcessDpiAwareness(2) == PROCESS_PER_MONITOR_DPI_AWARE
+    try:
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        if hasattr(shcore, "SetProcessDpiAwareness"):
+            hr = shcore.SetProcessDpiAwareness(2)
+            # S_OK (0) 或 E_ACCESSDENIED (-2147024891 / 0x80070005 表示已设置过)
+            if hr == 0 or hr == -2147024891:
+                _DPI_MODE_CACHE = "per_monitor_v1"
+                return _DPI_MODE_CACHE
+    except Exception:
+        pass
+
+    # 3) Vista+ fallback: SetProcessDPIAware
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetProcessDPIAware()
+        _DPI_MODE_CACHE = "system_dpi"
+        return _DPI_MODE_CACHE
+    except Exception:
+        _DPI_MODE_CACHE = "unknown"
+        return _DPI_MODE_CACHE
+
+
+def is_process_elevated() -> bool:
+    """检测当前拾取代理是否以管理员权限运行（仅 Windows 有效）。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        return bool(shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def check_target_process_elevation(pid: int) -> Dict[str, Any]:
+    """检测目标进程是否高权限运行，预判 Windows UIPI 跨权限拾取阻断并生成友好告警。"""
+    agent_elevated = is_process_elevated()
+    result: Dict[str, Any] = {
+        "agent_elevated": agent_elevated,
+        "target_elevated": None,
+        "uipi_blocked": False,
+        "warning": "",
+    }
+    if sys.platform != "win32" or not pid or pid <= 0 or agent_elevated:
+        return result
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TOKEN_ELEVATION = 20
+    ERROR_ACCESS_DENIED = 5
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    proc_handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, wintypes.DWORD(pid))
+    if not proc_handle:
+        last_err = ctypes.get_last_error()
+        if last_err == ERROR_ACCESS_DENIED:
+            result["target_elevated"] = True
+            result["uipi_blocked"] = True
+            result["warning"] = (
+                "目标窗口以管理员权限（或受保护进程）运行，当前普通权限拾取器受 Windows UIPI 隔离限制，"
+                "建议右键「以管理员身份运行」DCM_RemoteAgent 后重新拾取。"
+            )
+        return result
+
+    token_handle = wintypes.HANDLE()
+    try:
+        if not advapi32.OpenProcessToken(proc_handle, TOKEN_QUERY, ctypes.byref(token_handle)):
+            return result
+        try:
+            elevation = wintypes.DWORD(0)
+            ret_len = wintypes.DWORD(0)
+            ok = advapi32.GetTokenInformation(
+                token_handle,
+                TOKEN_ELEVATION,
+                ctypes.byref(elevation),
+                ctypes.sizeof(elevation),
+                ctypes.byref(ret_len),
+            )
+            if ok:
+                target_high = bool(elevation.value)
+                result["target_elevated"] = target_high
+                if target_high and not agent_elevated:
+                    result["uipi_blocked"] = True
+                    result["warning"] = (
+                        "目标窗口处于管理员提权状态，当前拾取器为普通权限（受 Windows UIPI 限制可能无法写入或深度取树），"
+                        "建议「以管理员身份运行」DCM_RemoteAgent。"
+                    )
+        finally:
+            kernel32.CloseHandle(token_handle)
+    except Exception:
+        pass
+    finally:
+        kernel32.CloseHandle(proc_handle)
+
+    return result
+
 
 def sanitize_text_for_uia(text: str) -> Tuple[str, List[str]]:
     """对拾取到的窗口标题/控件文本执行轻量敏感信息脱敏。"""
@@ -142,6 +262,9 @@ def format_captured_payload(
     window_title: str,
     bounding_rect: Optional[Dict[str, int]] = None,
     capture_backend: str = "uia",
+    dpi_awareness: str = "",
+    agent_elevated: bool = False,
+    elevation_warning: str = "",
 ) -> Dict[str, Any]:
     """将采集的控件树格式化为前后端通用 Element Payload。"""
     safe_win_title, win_warns = sanitize_text_for_uia(window_title)
@@ -165,10 +288,14 @@ def format_captured_payload(
     el_name = f"{ctrl_type}_{leaf_label_clean}" if leaf_label_clean else f"{ctrl_type}_控件"
 
     notes_parts = [f"拾取引擎: {capture_backend}", f"控件类型: {ctrl_type}"]
+    if dpi_awareness:
+        notes_parts.append(f"DPI: {dpi_awareness}")
     if leaf.get("AutomationId"):
         notes_parts.append(f"AutomationId: {leaf['AutomationId']}")
     if leaf.get("ClassName"):
         notes_parts.append(f"ClassName: {leaf['ClassName']}")
+    if elevation_warning:
+        notes_parts.append(f"权限提示: {elevation_warning}")
     if warnings:
         notes_parts.append("已脱敏: " + "；".join(warnings))
 
@@ -185,6 +312,9 @@ def format_captured_payload(
         "notes": " | ".join(notes_parts)[:500],
         "sanitized_warnings": warnings,
         "capture_backend": capture_backend,
+        "dpi_awareness": dpi_awareness,
+        "agent_elevated": agent_elevated,
+        "elevation_warning": elevation_warning,
     }
 
 
@@ -332,8 +462,9 @@ def _capture_via_uia_com(x: int, y: int) -> Dict[str, Any]:
 
         chain_top_down = list(reversed(chain_bottom_up))
         top_win = chain_top_down[0]
-        leaf_pid = chain_bottom_up[0].get("ProcessId") or top_win.get("ProcessId") or 0
-        process_name = _get_process_name_by_pid(int(leaf_pid))
+        leaf_pid = int(chain_bottom_up[0].get("ProcessId") or top_win.get("ProcessId") or 0)
+        process_name = _get_process_name_by_pid(leaf_pid)
+        elev_info = check_target_process_elevation(leaf_pid)
 
         rect_obj = {"left": 0, "top": 0, "right": 0, "bottom": 0}
         try:
@@ -354,6 +485,9 @@ def _capture_via_uia_com(x: int, y: int) -> Dict[str, Any]:
             window_title=str(top_win.get("Name") or ""),
             bounding_rect=rect_obj,
             capture_backend="UIA COM",
+            dpi_awareness=enable_windows_dpi_awareness(),
+            agent_elevated=bool(elev_info.get("agent_elevated")),
+            elevation_warning=str(elev_info.get("warning") or ""),
         )
     finally:
         try:
@@ -389,6 +523,7 @@ def _capture_via_win32_fallback(x: int, y: int) -> Dict[str, Any]:
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     process_name = _get_process_name_by_pid(int(pid.value))
+    elev_info = check_target_process_elevation(int(pid.value))
 
     win_class = _win_class(root_hwnd)
     win_title = _win_text(root_hwnd)
@@ -433,6 +568,9 @@ def _capture_via_win32_fallback(x: int, y: int) -> Dict[str, Any]:
         window_title=win_title,
         bounding_rect=rect_obj,
         capture_backend="Win32 Fallback",
+        dpi_awareness=enable_windows_dpi_awareness(),
+        agent_elevated=bool(elev_info.get("agent_elevated")),
+        elevation_warning=str(elev_info.get("warning") or ""),
     )
 
 
@@ -440,6 +578,7 @@ def capture_element_at_point(x: int, y: int) -> Dict[str, Any]:
     """抓取指定屏幕物理坐标 (x, y) 处的 UI 控件信息并转为艺赛旗兼容结构。"""
     if sys.platform != "win32":
         raise RuntimeError("UIA 元素拾取仅支持 Windows 系统")
+    enable_windows_dpi_awareness()
     try:
         return _capture_via_uia_com(x, y)
     except Exception:
@@ -450,6 +589,7 @@ def capture_element_at_cursor() -> Dict[str, Any]:
     """读取当前鼠标指针位置并抓取其下方的 UI 控件信息。"""
     if sys.platform != "win32":
         raise RuntimeError("UIA 元素拾取仅支持 Windows 系统")
+    enable_windows_dpi_awareness()
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     pt = wintypes.POINT()
     if not user32.GetCursorPos(ctypes.byref(pt)):

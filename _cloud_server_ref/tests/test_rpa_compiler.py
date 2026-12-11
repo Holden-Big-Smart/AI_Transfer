@@ -18,7 +18,11 @@ from app.rpa.component_registry import (
     unwrap_val,
 )
 from app.rpa.debug_slicer import slice_debug_context
-from app.rpa.flow_builder import HardcodeBlockedError, compile_flow_ir
+from app.rpa.flow_builder import (
+    HardcodeBlockedError,
+    compile_flow_ir,
+    compile_main_selection,
+)
 from app.rpa.flow_decompiler import decompile_flow_copy, scan_hardcodes
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "golden_unlock_screen_flow_copy.json"
@@ -108,7 +112,9 @@ class TestRPACompilerAndSlicer(unittest.TestCase):
         self.assertGreater(decompiled["stats"]["compression_ratio"], 60.0)
 
         nodes = decompiled["subflow"]["nodes"]
-        by_tag = {n["original_tag"]: n for n in nodes}
+        self.assertEqual(nodes[0]["type"], "start")
+        self.assertEqual(nodes[0]["title"], "开始")
+        by_tag = {n["original_tag"]: n for n in nodes if n.get("original_tag")}
 
         # 解码内容断言
         self.assertEqual(by_tag["20261117154451702473"]["type"], "cloud_get_var")
@@ -250,6 +256,170 @@ class TestRPACompilerAndSlicer(unittest.TestCase):
         cfg_keys = {c["key"] for c in res["related_configs"]}
         self.assertEqual(cfg_keys, {"dir_dayend", "ERP_PWD"})
         self.assertLessEqual(res["estimated_tokens"], 2000)
+
+    def test_start_node_skipped_and_main_batch_compile(self) -> None:
+        # 1) start + 可执行节点编译时：自动跳过 start，不写入 NodeList，并输出 connect_start 指引
+        sf_ir = {
+            "subflow": {
+                "nodes": [
+                    {"id": "start", "type": "start", "title": "开始", "params": {}, "pos": {"x": 40, "y": 140}},
+                    {"id": "n1", "type": "wait", "title": "等待1秒", "params": {"wait_time": "1"}, "pos": {"x": 240, "y": 140}},
+                    {"id": "n2", "type": "log", "title": "日志", "params": {"outputs": [{"value": '"ok"', "mode": 2}]}, "pos": {"x": 480, "y": 140}},
+                ],
+                "edges": [
+                    {"source": "start", "source_pin": "EPin_Flow_Out", "target": "n1", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                    {"source": "n1", "source_pin": "EPin_Flow_Out", "target": "n2", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                ],
+            }
+        }
+        res = compile_flow_ir(sf_ir, pro_dir="D:/RPA/Bot")
+        self.assertEqual(res["stats"]["compiled_nodes"], 2)
+        self.assertEqual(res["stats"]["compiled_edges"], 1)
+        self.assertTrue(any(c["kind"] == "connect_start" for c in res["manual_checklist"]))
+
+        # 2) 仅选中 start 节点时：返回合法空 flow_copy（NodeList=[], LineList=[]），匹配艺赛旗设计器行为
+        start_only = compile_flow_ir(sf_ir, pro_dir="D:/RPA/Bot", selected_node_ids=["start"])
+        self.assertEqual(start_only["flow_copy"]["type"], "flow_copy")
+        self.assertEqual(start_only["flow_copy"]["data"]["NodeList"], [])
+        self.assertEqual(start_only["flow_copy"]["data"]["LineList"], [])
+        self.assertTrue(any(c["kind"] == "connect_start" for c in start_only["manual_checklist"]))
+
+        # 3) Main 画布批量编译（含 Main 逻辑节点 + 框选子流程展开内部组件）
+        main_flow = {
+            "nodes": [
+                {"id": "start", "node_kind": "start", "type": "start", "title": "开始", "pos": {"x": 40, "y": 200}},
+                {
+                    "id": "logic_if",
+                    "node_kind": "logic",
+                    "type": "if",
+                    "title": "是否执行初始化",
+                    "params": {"conditions": [{"value": "True", "mode": 2, "name": "C1"}]},
+                    "pos": {"x": 240, "y": 200},
+                },
+                {
+                    "id": "card_sf00",
+                    "node_kind": "subflow",
+                    "subflow_id": "sf_00",
+                    "layer_code": "00",
+                    "title": "00_初始化",
+                    "pos": {"x": 520, "y": 200},
+                },
+            ],
+            "edges": [
+                {"source": "start", "target": "logic_if", "kind": "normal"},
+                {"source": "logic_if", "source_pin": "EPin_Flow_True", "target": "card_sf00", "target_pin": "EPin_Flow_In", "kind": "normal"},
+            ],
+        }
+        subflows = [
+            {
+                "id": "sf_00",
+                "layer_code": "00",
+                "name": "00_初始化",
+                "flow_ir": sf_ir["subflow"],
+            }
+        ]
+        batch = compile_main_selection(
+            main_flow=main_flow,
+            subflows=subflows,
+            python_modules=[],
+            pro_dir="D:/RPA/Bot",
+            selected_node_ids=["logic_if", "card_sf00"],
+        )
+        # logic_if(1) + sf_00 内部可执行节点(n1, n2) = 3 个节点
+        self.assertEqual(batch["stats"]["compiled_nodes"], 3)
+        self.assertEqual(len(batch["subflow_exports"]), 1)
+        self.assertEqual(batch["subflow_exports"][0]["subflow_id"], "sf_00")
+
+    def test_ep_ret_output_var_roundtrip_and_unbound_checklist(self) -> None:
+        # 1. 使用用户提供的真实「是否锁屏」flow_copy 验证 EP_RET.EPin_Ret1 反编译与重编译无损往返
+        sample_lock_fc = {
+            "data": {
+                "LineList": [],
+                "NodeList": [
+                    {
+                        "NodePanelData": {
+                            "ExpandedGroups": [],
+                            "InputProperty": {"mouse_x": 0, "mouse_y": 0},
+                            "PubProperty": "",
+                            "RetPins": [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": "tvar_2026121113213930122"}],
+                        },
+                        "NodeProperty": {
+                            "EP_Gen": {
+                                "EP_Gen_AFTERDELAY": '{\n    "val": "MA=="\n}\n',
+                                "EP_Gen_BEFOREDELAY": '{\n    "val": "MA=="\n}\n',
+                                "EP_Gen_NOTE": '{\n    "val": "5qOA5p+l5b2T5YmN5qGM6Z2i5piv5ZCm5aSE5LqO6ZSB5bGP54q25oCB"\n}\n',
+                            },
+                            "EP_RET": {
+                                "EPin_Ret1": '{\n    "val": "aXNfc2NyZWVuX2xvY2tlZA=="\n}\n',
+                            },
+                        },
+                        "NodeUI": {
+                            "NodeElementID": "",
+                            "NodeModel": "2",
+                            "NodePropErr": False,
+                            "NodePx": "2733",
+                            "NodePy": "2419",
+                            "NodeSubType": "EnumWidget_Program_GetScreenLock",
+                            "NodeTag": "2026121113213930121",
+                            "NodeTitle": "是否锁屏",
+                        },
+                    }
+                ],
+                "ProDir": "D:/Program Files (x86)/ISRPA-Projects/自定义邮箱",
+            },
+            "name": "2026121113213567515",
+            "type": "flow_copy",
+        }
+        decomp = decompile_flow_copy(sample_lock_fc)
+        non_start_nodes = [n for n in decomp["subflow"]["nodes"] if n.get("type") != "start"]
+        self.assertEqual(len(non_start_nodes), 1)
+        lock_node = non_start_nodes[0]
+        self.assertEqual(lock_node["type"], "get_screen_lock")
+        self.assertEqual(lock_node["params"].get("output_var"), "is_screen_locked")
+
+        recompiled = compile_flow_ir(decomp["subflow"], pro_dir="D:/RPA/Bot")
+        re_node = recompiled["flow_copy"]["data"]["NodeList"][0]
+        ep_ret_raw = re_node["NodeProperty"]["EP_RET"]["EPin_Ret1"]
+        self.assertEqual(json.loads(ep_ret_raw)["val"], "aXNfc2NyZWVuX2xvY2tlZA==")
+        self.assertFalse(any(c["kind"] == "bind_output_var" for c in recompiled["manual_checklist"]))
+
+        # 2. 验证 cloud_get_var / uia_gettext / wait 均正确写入 EP_RET.EPin_Ret1
+        multi_ret_ir = {
+            "nodes": [
+                {"id": "n1", "type": "cloud_get_var", "title": "获取变量", "params": {"var_name": "'ERP_PWD'", "output_var": "erp_pwd"}, "pos": {"x": 0, "y": 0}},
+                {"id": "n2", "type": "uia_gettext", "title": "取文本", "params": {"control_path": [{"name": "A"}], "output_var": "txt_val"}, "pos": {"x": 200, "y": 0}},
+                {"id": "n3", "type": "wait", "title": "等待", "params": {"wait_time": "2", "ret_var": "wait_ok"}, "pos": {"x": 400, "y": 0}},
+            ],
+            "edges": [],
+        }
+        multi_res = compile_flow_ir(multi_ret_ir, pro_dir="D:/RPA/Bot")
+        nlist = multi_res["flow_copy"]["data"]["NodeList"]
+        self.assertEqual(unwrap_val(nlist[0]["NodeProperty"]["EP_RET"]["EPin_Ret1"]), "erp_pwd")
+        self.assertEqual(unwrap_val(nlist[1]["NodeProperty"]["EP_RET"]["EPin_Ret1"]), "txt_val")
+        self.assertEqual(unwrap_val(nlist[2]["NodeProperty"]["EP_RET"]["EPin_Ret1"]), "wait_ok")
+
+        # 3. get_screen_lock 未填 output_var 且未连 EPin_Ret1 -> 提示 bind_output_var；连上蓝色数据线后提醒消失
+        unbound_ir = {
+            "nodes": [
+                {"id": "n1", "type": "get_screen_lock", "title": "是否锁屏", "params": {}, "pos": {"x": 100, "y": 100}},
+                {"id": "n2", "type": "if", "title": "判断锁屏", "params": {"conditions": [{"value": "", "mode": 1, "name": "Condition 1"}]}, "pos": {"x": 360, "y": 100}},
+            ],
+            "edges": [
+                {"source": "n1", "source_pin": "EPin_Flow_Out", "target": "n2", "target_pin": "EPin_Flow_In", "kind": "flow"},
+            ],
+        }
+        unbound_res = compile_flow_ir(unbound_ir, pro_dir="D:/RPA/Bot")
+        self.assertTrue(any(c["kind"] == "bind_output_var" for c in unbound_res["manual_checklist"]))
+
+        data_wired_ir = {
+            "nodes": unbound_ir["nodes"],
+            "edges": [
+                {"source": "n1", "source_pin": "EPin_Flow_Out", "target": "n2", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                {"source": "n1", "source_pin": "EPin_Ret1", "target": "n2", "target_pin": "EPin_Par|1", "kind": "data"},
+            ],
+        }
+        wired_res = compile_flow_ir(data_wired_ir, pro_dir="D:/RPA/Bot")
+        self.assertFalse(any(c["kind"] == "bind_output_var" for c in wired_res["manual_checklist"]))
 
 
 if __name__ == "__main__":

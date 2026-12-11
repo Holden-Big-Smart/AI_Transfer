@@ -46,6 +46,11 @@ class BridgeTestStreamRequest(BaseModel):
     timeout_seconds: int = Field(default=300, ge=10, le=600)
 
 
+class ClipboardQueueRequest(BaseModel):
+    items: List[str] = Field(..., min_length=1, max_length=10, description="按粘贴顺序排列的文本列表")
+    timeout_seconds: int = Field(default=180, ge=15, le=600)
+
+
 class CreateProjectRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: str = Field(default="", max_length=500)
@@ -59,7 +64,27 @@ class UpdateProjectRequest(BaseModel):
     stage: Optional[str] = Field(default=None)
     requirements_ledger: Optional[Dict[str, Any]] = Field(default=None)
     main_flow: Optional[Dict[str, Any]] = Field(default=None)
+    sync_subflows: bool = Field(
+        default=False,
+        description="为 True 时同步从数据库删除已在 main_flow 中移除的子流程",
+    )
     reset_conversation: bool = Field(default=False)
+
+
+class CompileMainRequest(BaseModel):
+    selected_node_ids: Optional[List[str]] = Field(
+        default=None,
+        description="主画布框选节点 ID 列表（可包含子流程与逻辑节点），为空则编译全部节点",
+    )
+    strict_hardcode: bool = Field(
+        default=False,
+        description="为 True 时命中 error 级硬编码直接拦截",
+    )
+
+
+class ImportProjectBundleRequest(BaseModel):
+    bundle: Dict[str, Any] = Field(..., description="导出的完整工程包 JSON 对象")
+    name_override: Optional[str] = Field(default=None, max_length=64)
 
 
 class CreateSubflowRequest(BaseModel):
@@ -121,9 +146,37 @@ class ProjectChatRequest(BaseModel):
     confirmed: bool = Field(default=False, description="敏感信息确认后放行标记")
     engine: str = Field(default="auto", description="auto | agy | fallback")
     model: Optional[str] = Field(default=None, max_length=128, description="可选指定推理模型 ID")
+    execution_mode: str = Field(default="direct", description="direct | orchestrator")
+    planner_model: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="编排模式下负责规划拆解的高级指挥模型（支持 agy:<id> 或 api:<provider_id>）",
+    )
+    worker_model: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="编排模式下负责代码与 Flow IR 落地的低级执行模型（支持 agy:<id> 或 api:<provider_id>）",
+    )
+    orchestrator_require_confirm: bool = Field(
+        default=False,
+        description="编排模式下为 True 时，指挥官生成执行工单后暂停等待用户审核，确认后再派发给执行者",
+    )
+    approved_plan_brief: Optional[str] = Field(
+        default=None,
+        description="用户审核/微调后的执行工单；传入时跳过指挥官阶段直接派发给执行者落地",
+    )
     use_flow_ir_schema: bool = Field(default=False)
     auto_apply_ir: bool = Field(default=True)
     reset_conversation: bool = Field(default=False)
+    mode: str = Field(default="normal", description="normal | regenerate | continue")
+    target_message_id: Optional[str] = Field(
+        default=None,
+        description="重新回答或继续生成时指向的助手消息 ID",
+    )
+    selected_node_ids: Optional[List[str]] = Field(
+        default=None,
+        description="画布框选的定向修改节点 ID 列表",
+    )
 
 
 class CreateKbAssetRequest(BaseModel):
@@ -164,6 +217,10 @@ class ImportLegacyKbRequest(BaseModel):
     dry_run: bool = Field(default=True)
 
 
+class ParseComponentFlowCopyRequest(BaseModel):
+    flow_copy: Dict[str, Any] = Field(...)
+
+
 class ApplyKbAssetRequest(BaseModel):
     project_id: str = Field(..., min_length=1)
     target_subflow_id: Optional[str] = Field(default=None)
@@ -180,11 +237,43 @@ class ExportManualRequest(BaseModel):
     include_xlsx: bool = Field(default=False)
 
 
+class CreateModelProviderRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    protocol: str = Field(default="openai", description="openai | anthropic")
+    base_url: str = Field(..., min_length=4, max_length=300)
+    api_key: str = Field(..., min_length=1, max_length=512)
+    model_id: str = Field(..., min_length=1, max_length=160)
+    role_hint: str = Field(default="any", description="any | planner | worker")
+    extra_headers: Dict[str, str] = Field(default_factory=dict)
+    enabled: bool = Field(default=True)
+
+
+class UpdateModelProviderRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    protocol: Optional[str] = Field(default=None)
+    base_url: Optional[str] = Field(default=None, min_length=4, max_length=300)
+    api_key: Optional[str] = Field(default=None, max_length=512)
+    model_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    role_hint: Optional[str] = Field(default=None)
+    extra_headers: Optional[Dict[str, str]] = Field(default=None)
+    enabled: Optional[bool] = Field(default=None)
+
+
+class TestModelProviderRequest(BaseModel):
+    provider_id: Optional[str] = Field(default=None, max_length=64)
+    protocol: str = Field(default="openai")
+    base_url: str = Field(default="", max_length=300)
+    api_key: str = Field(default="", max_length=512)
+    model_id: str = Field(default="", max_length=160)
+    extra_headers: Dict[str, str] = Field(default_factory=dict)
+
+
 __all__ = [
     "CompileRequest",
     "DecompileRequest",
     "SliceDebugRequest",
     "BridgeTestStreamRequest",
+    "ClipboardQueueRequest",
     "CreateProjectRequest",
     "UpdateProjectRequest",
     "CreateSubflowRequest",
@@ -198,7 +287,11 @@ __all__ = [
     "UpdateKbAssetRequest",
     "PromoteProjectToKbRequest",
     "ImportLegacyKbRequest",
+    "ParseComponentFlowCopyRequest",
     "ApplyKbAssetRequest",
     "ExportManualRequest",
+    "CreateModelProviderRequest",
+    "UpdateModelProviderRequest",
+    "TestModelProviderRequest",
     "export_flow_ir_json_schema",
 ]

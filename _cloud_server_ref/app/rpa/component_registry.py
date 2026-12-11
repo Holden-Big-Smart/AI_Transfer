@@ -215,6 +215,16 @@ def format_coord(val: Union[int, float]) -> str:
     return f"{fval:g}"
 
 
+def extract_ret_var(params: Optional[Dict[str, Any]]) -> str:
+    """从节点 params 中提取返回输出变量名（兼容多种常见字段别名）。"""
+    p = params or {}
+    for key in ("output_var", "ret_var", "result_var", "return_var", "var_output", "output", "ret"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
 # 26 类已验证组件全量元信息字典
 COMPONENT_SPECS: Dict[str, Dict[str, Any]] = {
     "code": {
@@ -382,6 +392,8 @@ UI_PLACEHOLDER_TYPES = {
     "ui_gettext_placeholder",
     "ui_settext_placeholder",
 }
+
+VIRTUAL_ENTRY_TYPES = {"start"}
 
 SUBTYPE_TO_IR_TYPE: Dict[str, str] = {}
 for _ir_type, _spec in COMPONENT_SPECS.items():
@@ -802,7 +814,7 @@ def build_isearch_node(
             },
             "EP_Gen": make_ep_gen(note=note, before_delay=before_delay, after_delay=after_delay),
             "EP_RET": {
-                "EPin_Ret1": wrap_val(""),
+                "EPin_Ret1": wrap_val(extract_ret_var(params)),
             },
         }
 
@@ -851,7 +863,7 @@ def build_isearch_node(
                 "EP_INPUT_EDIT_TimeOut": wrap_val(timeout),
             },
             "EP_RET": {
-                "EPin_Ret1": wrap_val(""),
+                "EPin_Ret1": wrap_val(extract_ret_var(params)),
             },
         }
 
@@ -860,7 +872,7 @@ def build_isearch_node(
         node_prop = {
             "EP_Gen": make_ep_gen(note=note, before_delay=before_delay, after_delay=after_delay),
             "EP_RET": {
-                "EPin_Ret1": wrap_val(""),
+                "EPin_Ret1": wrap_val(extract_ret_var(params)),
             },
         }
 
@@ -946,7 +958,7 @@ def build_isearch_node(
         }
         if ir_type == "uia_gettext":
             panel_data["RetPins"] = [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": tvar_seed}]
-            node_prop["EP_RET"] = {"EPin_Ret1": wrap_val("")}
+            node_prop["EP_RET"] = {"EPin_Ret1": wrap_val(extract_ret_var(params))}
 
     elif ir_type in ("var_get", "var_set"):
         node_prop = ""

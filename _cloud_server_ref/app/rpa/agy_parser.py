@@ -6,9 +6,27 @@
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_FENCED_PYTHON_RE = re.compile(r"```(?:python|py)\s*\r?\n([\s\S]*?)```", re.IGNORECASE)
+_MOD_PATH_RE = re.compile(r"\bmodules/([A-Za-z_][A-Za-z0-9_/]*?)(?:\.py)?\b", re.IGNORECASE)
+_COMMENT_PY_FILE_RE = re.compile(
+    r"^\s*#\s*(?:file(?:name)?|path|模块|文件)?\s*[:：]?\s*(?:modules/)?([A-Za-z_][A-Za-z0-9_]*\.py)\b",
+    re.IGNORECASE,
+)
+_FLOW_IR_TOP_KEYS = (
+    "schema_version",
+    "subflow",
+    "main_architecture",
+    "python_modules",
+    "project_updates",
+    "assistant_reply",
+)
+
+
+def _is_flow_ir_dict(obj: Any) -> bool:
+    return isinstance(obj, dict) and any(k in obj for k in _FLOW_IR_TOP_KEYS)
 
 
 def extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
@@ -23,14 +41,25 @@ def extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
     except Exception:
         pass
 
-    match = _FENCED_JSON_RE.search(raw)
-    if match:
+    flow_ir_candidates: List[Dict[str, Any]] = []
+    other_dict_candidates: List[Dict[str, Any]] = []
+    for match in _FENCED_JSON_RE.finditer(raw):
+        body = match.group(1).strip()
+        if not body:
+            continue
         try:
-            parsed = json.loads(match.group(1).strip())
+            parsed = json.loads(body)
             if isinstance(parsed, dict):
-                return parsed
+                if _is_flow_ir_dict(parsed):
+                    flow_ir_candidates.append(parsed)
+                else:
+                    other_dict_candidates.append(parsed)
         except Exception:
             pass
+    if flow_ir_candidates:
+        return flow_ir_candidates[-1]
+    if other_dict_candidates:
+        return other_dict_candidates[0]
 
     first = raw.find("{")
     last = raw.rfind("}")
@@ -41,7 +70,267 @@ def extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
                 return parsed
         except Exception:
             pass
+
+    if first != -1:
+        decoder = json.JSONDecoder()
+        bare_ir_candidates: List[Dict[str, Any]] = []
+        bare_other_candidates: List[Dict[str, Any]] = []
+        idx = first
+        while idx != -1 and idx < len(raw):
+            try:
+                obj, end_idx = decoder.raw_decode(raw, idx)
+                if isinstance(obj, dict):
+                    if _is_flow_ir_dict(obj):
+                        bare_ir_candidates.append(obj)
+                    else:
+                        bare_other_candidates.append(obj)
+                idx = raw.find("{", end_idx)
+                continue
+            except Exception:
+                pass
+            idx = raw.find("{", idx + 1)
+        if bare_ir_candidates:
+            return bare_ir_candidates[-1]
+        if bare_other_candidates:
+            return bare_other_candidates[0]
     return None
+
+
+def format_assistant_display_text(raw_response: str, flow_ir: Optional[Dict[str, Any]]) -> str:
+    """生成用于对话落库与展示的回复文本：保留完整 Markdown 梳理与问题，仅剔除已同步画布的 Flow IR JSON 块。"""
+    raw = (raw_response or "").strip()
+    if not flow_ir or not isinstance(flow_ir, dict):
+        return raw
+
+    reply_head = str(flow_ir.get("assistant_reply") or "").strip()
+
+    # 情况 A：纯 JSON 响应（例如 --json-schema 强制模式）
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return reply_head or raw
+        except Exception:
+            pass
+
+    # 情况 B：混合 Markdown 正文 + 围栏 Flow IR JSON 代码块
+    remove_spans: List[Tuple[int, int]] = []
+    for match in _FENCED_JSON_RE.finditer(raw):
+        body = match.group(1).strip()
+        if not body:
+            continue
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and _is_flow_ir_dict(parsed):
+                remove_spans.append((match.start(), match.end()))
+        except Exception:
+            pass
+
+    if remove_spans:
+        parts: List[str] = []
+        cursor = 0
+        for s_idx, e_idx in remove_spans:
+            parts.append(raw[cursor:s_idx])
+            cursor = e_idx
+        parts.append(raw[cursor:])
+        cleaned = "".join(parts)
+    else:
+        cleaned = raw
+        # 情况 C：裸 Flow IR JSON 附在正文末尾、未加围栏
+        if raw.endswith("}"):
+            decoder = json.JSONDecoder()
+            idx = raw.find("{")
+            while idx != -1 and idx < len(raw):
+                try:
+                    obj, end_idx = decoder.raw_decode(raw, idx)
+                    if isinstance(obj, dict) and end_idx == len(raw) and _is_flow_ir_dict(obj):
+                        cleaned = raw[:idx]
+                        break
+                except Exception:
+                    pass
+                idx = raw.find("{", idx + 1)
+
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if not cleaned:
+        return reply_head or raw
+
+    if reply_head:
+        norm_reply = re.sub(r"\s+", "", reply_head)
+        norm_cleaned = re.sub(r"\s+", "", cleaned)
+        if norm_reply and norm_reply not in norm_cleaned:
+            return cleaned + "\n\n---\n\n" + reply_head
+
+    return cleaned
+
+
+def _canonical_module_path(raw_name: str) -> str:
+    """规范化 Python 模块路径为 modules/<name>.py，非法路径返回空字符串。"""
+    clean = (raw_name or "").strip().strip("`'\"\t ").replace("\\", "/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    clean = clean.lstrip("/")
+    if not clean or ".." in clean or "\n" in clean or "\r" in clean:
+        return ""
+    if clean.lower().endswith(".py"):
+        stem = clean[:-3]
+        if stem.lower().startswith("modules.") and "/" not in stem:
+            clean = "modules/" + stem[8:].replace(".", "/") + ".py"
+    elif clean.lower().startswith("modules.") and "/" not in clean:
+        clean = "modules/" + clean[8:].replace(".", "/") + ".py"
+    if clean.lower().startswith("modules/"):
+        clean = "modules/" + clean[8:]
+    else:
+        clean = "modules/" + clean
+    if not clean.lower().endswith(".py"):
+        clean = clean + ".py"
+    stem_check = clean[8:-3].strip("/")
+    if not stem_check:
+        return ""
+    return "modules/" + stem_check + ".py"
+
+
+def _extract_module_summary_from_code(code: str, filename: str) -> str:
+    """尝试从 Python 模块顶部 docstring 提取一句中文概述。"""
+    lines = (code or "").splitlines()
+    for ln in lines[:18]:
+        s = ln.strip()
+        if "模块概述" in s:
+            if " - " in s:
+                return s.split(" - ", 1)[1].strip()[:200]
+            if "：" in s:
+                return s.split("：", 1)[1].strip()[:200]
+            if ":" in s:
+                return s.split(":", 1)[1].strip()[:200]
+    in_doc = False
+    for ln in lines[:12]:
+        s = ln.strip()
+        if s.startswith('"""') or s.startswith("'''"):
+            rest = s[3:].strip()
+            if rest and not rest.endswith('"""') and not rest.endswith("'''"):
+                return rest[:200]
+            in_doc = not in_doc
+            continue
+        if in_doc and s and not s.startswith("#"):
+            return s[:200]
+    return f"AI 生成模块 {filename}"[:200]
+
+
+def _pick_first_str(mapping: Dict[str, Any], keys: Tuple[str, ...]) -> str:
+    for k in keys:
+        val = mapping.get(k)
+        if isinstance(val, str) and val.strip():
+            return val
+    return ""
+
+
+def extract_python_modules_from_response(
+    raw_response: str,
+    flow_ir: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, str]]:
+    """从 Flow IR 字典（含常见别名键/dict变体）及 Markdown ```python 代码块中提取 modules/*.py。"""
+    order: List[str] = []
+    by_fname: Dict[str, Dict[str, str]] = {}
+
+    def _record(raw_fname: str, code_val: Any, summary_val: Any = "") -> None:
+        fname = _canonical_module_path(raw_fname)
+        code_str = "" if code_val is None else str(code_val)
+        if not fname or not code_str.strip():
+            return
+        summary_str = str(summary_val or "").strip()[:300]
+        if not summary_str:
+            summary_str = _extract_module_summary_from_code(code_str, fname)
+        if fname not in by_fname:
+            order.append(fname)
+        by_fname[fname] = {
+            "filename": fname,
+            "summary": summary_str,
+            "code": code_str,
+        }
+
+    # 通道 1：宽容提取 Flow IR 中的 python_modules / modules（支持 list 与 dict 变体）
+    if isinstance(flow_ir, dict):
+        containers: List[Any] = []
+        sub_obj = flow_ir.get("subflow")
+        if isinstance(sub_obj, dict):
+            containers.append(sub_obj.get("modules"))
+            containers.append(sub_obj.get("python_modules"))
+        containers.append(flow_ir.get("modules"))
+        containers.append(flow_ir.get("python_modules"))
+
+        fname_keys = (
+            "filename",
+            "file_name",
+            "path",
+            "file_path",
+            "filepath",
+            "file",
+            "module_path",
+            "module_name",
+            "name",
+        )
+        code_keys = ("code", "content", "source", "source_code", "python_code", "body")
+        summary_keys = ("summary", "description", "desc")
+
+        for cont in containers:
+            if isinstance(cont, list):
+                for item in cont:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_fn = _pick_first_str(item, fname_keys)
+                    raw_code = _pick_first_str(item, code_keys)
+                    raw_sum = _pick_first_str(item, summary_keys)
+                    _record(raw_fn, raw_code, raw_sum)
+            elif isinstance(cont, dict):
+                for map_key, map_val in cont.items():
+                    if isinstance(map_val, str):
+                        _record(str(map_key), map_val, "")
+                    elif isinstance(map_val, dict):
+                        raw_fn = _pick_first_str(map_val, fname_keys) or str(map_key)
+                        raw_code = _pick_first_str(map_val, code_keys)
+                        raw_sum = _pick_first_str(map_val, summary_keys)
+                        _record(raw_fn, raw_code, raw_sum)
+
+    # 通道 2：从 Markdown ```python / ```py 围栏代码块兜底提取（跳过画布节点短片段）
+    raw_text = raw_response or ""
+    if raw_text:
+        for match in _FENCED_PYTHON_RE.finditer(raw_text):
+            code_block = match.group(1)
+            stripped = code_block.strip()
+            if not stripped or stripped.startswith("# 【节点功能】"):
+                continue
+            if not re.search(r"^\s*(?:async\s+)?(?:def|class)\s+\w+", code_block, re.MULTILINE):
+                continue
+
+            detected = ""
+            code_lines = code_block.splitlines()
+            for ln in code_lines[:25]:
+                if "import_module" in ln:
+                    continue
+                pm = _MOD_PATH_RE.search(ln)
+                if pm:
+                    detected = "modules/" + pm.group(1) + ".py"
+                    break
+
+            if not detected:
+                for ln in code_lines[:5]:
+                    cm = _COMMENT_PY_FILE_RE.match(ln)
+                    if cm:
+                        detected = cm.group(1)
+                        break
+
+            if not detected:
+                pre_lines = [ln.strip() for ln in raw_text[: match.start()].splitlines() if ln.strip()]
+                for ln in reversed(pre_lines[-2:]):
+                    pm = _MOD_PATH_RE.search(ln)
+                    if pm:
+                        detected = "modules/" + pm.group(1) + ".py"
+                        break
+
+            fname = _canonical_module_path(detected)
+            if fname and fname not in by_fname:
+                _record(fname, code_block.rstrip() + "\n", "")
+
+    return [by_fname[k] for k in order]
 
 
 def parse_agy_ndjson_line(line: str) -> Optional[Dict[str, Any]]:

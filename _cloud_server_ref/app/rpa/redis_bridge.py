@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 from app.config import REDIS_URL, get_rpa_fallback_llm_config
 from app.rpa.agy_parser import AgyStreamAccumulator, extract_json_from_response
+from app.rpa.service_log import log_service_event
 
 RPA_BRIDGE_ACTIVE_KEY = "rpa:bridge:active"
 RPA_BRIDGE_QUEUE_KEY = "rpa:bridge:queue"
@@ -22,6 +23,7 @@ RPA_BRIDGE_CONTROL_CHANNEL = "rpa:bridge:control"
 BRIDGE_STATE_TTL_SECONDS = 45
 TASK_META_TTL_SECONDS = 600
 TASK_CANCEL_TTL_SECONDS = 300
+PROJECT_TASK_TTL_SECONDS = 900
 
 
 def _task_meta_key(task_id: str) -> str:
@@ -34,6 +36,14 @@ def _task_cancelled_key(task_id: str) -> str:
 
 def _task_events_channel(task_id: str) -> str:
     return f"rpa:task:{task_id}:events"
+
+
+def _project_active_task_key(project_id: str) -> str:
+    return f"rpa:project:{project_id}:active_task"
+
+
+def _project_chat_events_channel(task_id: str) -> str:
+    return f"rpa:chat:{task_id}:events"
 
 
 _default_redis_client: Any = None
@@ -119,6 +129,107 @@ class RedisBridgeHub:
             json.dumps({"type": "refresh_meta"}),
         )
 
+    async def push_clipboard_queue(
+        self,
+        items: List[str],
+        timeout_seconds: int = 180,
+    ) -> bool:
+        """向在线的本机 agy_bridge 下发顺序剪贴板队列（第1次 Ctrl+V 贴名称，第2次 Ctrl+V 自动贴代码）。"""
+        clean_items = [str(x) for x in (items or []) if x is not None and str(x) != ""]
+        if not clean_items:
+            return False
+        status = await self.get_status()
+        if not status.get("online"):
+            return False
+        r = self._redis()
+        await r.publish(
+            RPA_BRIDGE_CONTROL_CHANNEL,
+            json.dumps(
+                {
+                    "type": "clipboard_queue",
+                    "items": clean_items,
+                    "timeout_seconds": int(timeout_seconds),
+                },
+                ensure_ascii=False,
+            ),
+        )
+        return True
+
+    async def set_project_task_state(
+        self,
+        project_id: str,
+        state: Dict[str, Any],
+        ttl: int = PROJECT_TASK_TTL_SECONDS,
+    ) -> None:
+        r = self._redis()
+        await r.set(
+            _project_active_task_key(project_id),
+            json.dumps(state, ensure_ascii=False),
+            ex=ttl,
+        )
+
+    async def get_project_task_state(self, project_id: str) -> Optional[Dict[str, Any]]:
+        r = self._redis()
+        raw = await r.get(_project_active_task_key(project_id))
+        if not raw:
+            return None
+        try:
+            obj = json.loads(raw)
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+
+    async def publish_chat_event(self, task_id: str, event: Dict[str, Any]) -> None:
+        r = self._redis()
+        await r.publish(
+            _project_chat_events_channel(task_id),
+            json.dumps(event, ensure_ascii=False),
+        )
+
+    async def subscribe_chat_events(
+        self,
+        task_id: str,
+        timeout_seconds: int = 330,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """订阅项目后台对话任务通道（用于刷新页面/断线重连后恢复流式输出，断开不会取消任务）。"""
+        r = self._redis()
+        channel = _project_chat_events_channel(task_id)
+        pubsub = r.pubsub()
+        await pubsub.subscribe(channel)
+        await asyncio.sleep(0)
+        try:
+            deadline = time.monotonic() + float(timeout_seconds)
+            last_emit = time.monotonic()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    yield {"type": "error", "task_id": task_id, "message": "恢复流式订阅超时"}
+                    break
+                since_last = time.monotonic() - last_emit
+                wait_slice = min(max(0.2, 15.0 - since_last), remaining)
+                msg = await pubsub.get_message(ignore_subscribe_messages=False, timeout=wait_slice)
+                if msg is None:
+                    if time.monotonic() - last_emit >= 15.0:
+                        last_emit = time.monotonic()
+                        yield {"type": "keepalive", "task_id": task_id}
+                    continue
+                if msg.get("type") != "message":
+                    continue
+                try:
+                    evt = json.loads(msg["data"])
+                except Exception:
+                    continue
+                last_emit = time.monotonic()
+                yield evt
+                if evt.get("type") in ("done", "error", "cancelled"):
+                    break
+        finally:
+            try:
+                await pubsub.unsubscribe(channel)
+                await pubsub.close()
+            except Exception:
+                pass
+
     async def _set_active_state(
         self,
         r: Any,
@@ -174,6 +285,16 @@ class RedisBridgeHub:
             json.dumps({"type": "kick_old_bridge", "new_bridge_id": bridge_id}),
         )
         await self._set_active_state(r, active_state)
+        log_service_event(
+            service="bridge_ws",
+            action="connect",
+            status="ok",
+            detail={
+                "bridge_id": bridge_id,
+                "hostname": active_state["hostname"],
+                "agy_version": active_state["agy_version"],
+            },
+        )
 
         pubsub = r.pubsub()
         await pubsub.subscribe(RPA_BRIDGE_CONTROL_CHANNEL)
@@ -278,6 +399,17 @@ class RedisBridgeHub:
                             await websocket.send_json({"type": "refresh_meta"})
                         except Exception:
                             pass
+                    elif ctype == "clipboard_queue":
+                        try:
+                            await websocket.send_json(
+                                {
+                                    "type": "clipboard_queue",
+                                    "items": cmd.get("items") or [],
+                                    "timeout_seconds": int(cmd.get("timeout_seconds") or 180),
+                                }
+                            )
+                        except Exception:
+                            pass
                     elif ctype == "cancel_task":
                         target_tid = str(cmd.get("task_id") or "")
                         if target_tid and target_tid == current_task["task_id"]:
@@ -315,6 +447,19 @@ class RedisBridgeHub:
                             pass
                     await self._set_active_state(r, active_state)
                     await websocket.send_json({"type": "pong", "ts": int(time.time())})
+                    continue
+
+                if mtype == "service_log":
+                    entry = msg.get("entry") if isinstance(msg.get("entry"), dict) else {}
+                    log_service_event(
+                        service=str(entry.get("service") or "agy_bridge"),
+                        action=str(entry.get("action") or "bridge_event"),
+                        status=str(entry.get("status") or "ok"),
+                        level=str(entry.get("level") or "info"),
+                        duration_ms=entry.get("duration_ms"),
+                        detail=entry.get("detail"),
+                        task_id=str(entry.get("task_id") or ""),
+                    )
                     continue
 
                 if mtype == "agy_line":
@@ -429,6 +574,13 @@ class RedisBridgeHub:
                 await self._clear_active_if_owner(r, bridge_id)
             except Exception:
                 pass
+            log_service_event(
+                service="bridge_ws",
+                action="disconnect",
+                status="warn" if dangling_tid else "ok",
+                detail={"bridge_id": bridge_id, "dangling_task_id": dangling_tid or ""},
+                task_id=str(dangling_tid or ""),
+            )
 
     async def cancel_task(
         self,
@@ -480,6 +632,7 @@ class RedisBridgeHub:
         timeout_seconds: int = 310,
         attachments: Optional[List[Dict[str, Any]]] = None,
         model: Optional[str] = None,
+        cancel_on_disconnect: bool = True,
     ) -> AsyncIterator[Dict[str, Any]]:
         """任意 Worker 发起推理：先订阅事件通道再入队，流式产出标准化 SSE 事件。"""
         r = self._redis()
@@ -565,7 +718,7 @@ class RedisBridgeHub:
                 await pubsub.close()
             except Exception:
                 pass
-            if not reached_terminal:
+            if not reached_terminal and cancel_on_disconnect:
                 try:
                     await self.cancel_task(task_id)
                 except Exception:

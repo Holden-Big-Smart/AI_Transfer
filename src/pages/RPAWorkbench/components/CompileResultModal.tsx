@@ -25,10 +25,23 @@ export default function CompileResultModal({
 }: CompileResultModalProps) {
   const [showRawJson, setShowRawJson] = useState(false);
   const [manualCopied, setManualCopied] = useState(false);
+  const [tabSelection, setTabSelection] = useState<{ res: CompileResult; key: string } | null>(null);
 
   if (!result) return null;
 
-  const jsonString = JSON.stringify(result.flow_copy, null, 4);
+  const subflowExports = result.subflow_exports || [];
+  const activeKey = tabSelection && tabSelection.res === result ? tabSelection.key : '__merged__';
+  const activeSubflowExp =
+    activeKey !== '__merged__'
+      ? subflowExports.find((sf) => sf.subflow_id === activeKey)
+      : undefined;
+
+  const currentFlowCopy = activeSubflowExp ? activeSubflowExp.flow_copy : result.flow_copy;
+  const currentChecklist = activeSubflowExp?.manual_checklist ?? result.manual_checklist;
+  const currentWarnings = activeSubflowExp?.hardcode_warnings ?? result.hardcode_warnings;
+  const currentStats = activeSubflowExp ? activeSubflowExp.stats : result.stats;
+
+  const jsonString = JSON.stringify(currentFlowCopy, null, 4);
 
   const handleCopyAgain = async () => {
     try {
@@ -58,7 +71,7 @@ export default function CompileResultModal({
             <CheckCircle2 size={17} className="text-emerald-400" />
             <span>已编译为艺赛旗 flow_copy 组件</span>
             <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-400">
-              {result.stats.compiled_nodes} 节点 / {result.stats.compiled_edges} 连线
+              {currentStats.compiled_nodes} 节点 / {currentStats.compiled_edges} 连线
             </span>
           </div>
           <button
@@ -71,18 +84,55 @@ export default function CompileResultModal({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {/* 多子流程合并导出切换（来自 Main 画布批量复制时展示） */}
+          {subflowExports.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTabSelection({ res: result, key: '__merged__' });
+                  setManualCopied(false);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                  activeKey === '__merged__'
+                    ? 'bg-blue-600 border-blue-500 text-white'
+                    : 'border-gray-600/40 text-gray-300 hover:border-blue-500/60'
+                }`}
+              >
+                聚合整包 ({result.stats.compiled_nodes} 节点)
+              </button>
+              {subflowExports.map((sf) => (
+                <button
+                  key={sf.subflow_id}
+                  type="button"
+                  onClick={() => {
+                    setTabSelection({ res: result, key: sf.subflow_id });
+                    setManualCopied(false);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                    activeKey === sf.subflow_id
+                      ? 'bg-blue-600 border-blue-500 text-white'
+                      : 'border-gray-600/40 text-gray-300 hover:border-blue-500/60'
+                  }`}
+                >
+                  {sf.name} ({sf.stats.compiled_nodes})
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* 剪贴板写入提示 */}
           <div
             className={`rounded-xl p-3 border flex items-center justify-between gap-3 ${
-              copied || manualCopied
+              (activeKey === '__merged__' && copied) || manualCopied
                 ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
                 : 'bg-amber-500/10 border-amber-500/35 text-amber-300'
             }`}
           >
             <span>
-              {copied || manualCopied
+              {(activeKey === '__merged__' && copied) || manualCopied
                 ? '组件 JSON 已写入系统剪贴板，请直接切换至艺赛旗 RPA 设计器画布按 Ctrl+V 粘贴！'
-                : '浏览器未自动授权写入剪贴板，请点击右侧按钮手动复制。'}
+                : '请点击右侧按钮复制当前视图对应的 flow_copy JSON。'}
             </span>
             <button
               type="button"
@@ -98,9 +148,9 @@ export default function CompileResultModal({
           <div>
             <div className="flex items-center gap-1.5 font-semibold mb-2 text-amber-400">
               <ListChecks size={15} />
-              <span>《人工补线与拾取清单》（{result.manual_checklist.length} 项）</span>
+              <span>《人工补线与拾取清单》（{currentChecklist.length} 项）</span>
             </div>
-            {result.manual_checklist.length === 0 ? (
+            {currentChecklist.length === 0 ? (
               <div
                 style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
                 className="rounded-xl border p-3"
@@ -109,7 +159,7 @@ export default function CompileResultModal({
               </div>
             ) : (
               <div className="space-y-1.5">
-                {result.manual_checklist.map((item, idx) => (
+                {currentChecklist.map((item, idx) => (
                   <div
                     key={`${item.node_id}_${idx}`}
                     style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
@@ -126,14 +176,14 @@ export default function CompileResultModal({
           </div>
 
           {/* 硬编码告警 */}
-          {result.hardcode_warnings.length > 0 && (
+          {currentWarnings.length > 0 && (
             <div>
               <div className="flex items-center gap-1.5 font-semibold mb-2 text-rose-400">
                 <AlertTriangle size={15} />
-                <span>编译期硬编码告警（{result.hardcode_warnings.length} 项）</span>
+                <span>编译期硬编码告警（{currentWarnings.length} 项）</span>
               </div>
               <div className="space-y-1.5">
-                {result.hardcode_warnings.map((w, idx) => (
+                {currentWarnings.map((w, idx) => (
                   <div
                     key={`${w.rule}_${idx}`}
                     className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 space-y-0.5"

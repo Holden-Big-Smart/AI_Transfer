@@ -179,6 +179,7 @@ def _extract_node_params(ir_type: str, subtype: str, node_ui: Dict[str, Any], no
     ep_input = node_prop.get("EP_INPUT") if isinstance(node_prop.get("EP_INPUT"), dict) else {}
     ep_win = node_prop.get("EP_WINDOW") if isinstance(node_prop.get("EP_WINDOW"), dict) else {}
     ep_flow = node_prop.get("EP_FLOW") if isinstance(node_prop.get("EP_FLOW"), dict) else {}
+    ep_ret = node_prop.get("EP_RET") if isinstance(node_prop.get("EP_RET"), dict) else {}
 
     note = unwrap_val(ep_gen.get("EP_Gen_NOTE"))
     params = {}
@@ -282,6 +283,20 @@ def _extract_node_params(ir_type: str, subtype: str, node_ui: Dict[str, Any], no
 
     elif ir_type == "set_val":
         params["value"] = unwrap_val(ep_ctrl.get("EP_CONTROL_VAL"))
+
+    elif ir_type == "unknown":
+        raw_inputs: Dict[str, str] = {}
+        for src_group in (ep_ctrl, ep_input):
+            for k, v in src_group.items():
+                decoded = unwrap_val(v)
+                if isinstance(decoded, str) and decoded.strip():
+                    raw_inputs[str(k)] = decoded.strip()
+        if raw_inputs:
+            params["raw_inputs"] = raw_inputs
+
+    ret_var = unwrap_val(ep_ret.get("EPin_Ret1"))
+    if ret_var and ret_var.strip():
+        params["output_var"] = ret_var.strip()
 
     if node_ui.get("NodePTag") and "node_ptag" not in params:
         params["node_ptag"] = str(node_ui.get("NodePTag"))
@@ -428,6 +443,53 @@ def decompile_flow_copy(flow_copy: Dict[str, Any]) -> Dict[str, Any]:
                 }
             )
 
+    raw_node_count = len(ir_nodes)
+    raw_edge_count = len(ir_edges)
+
+    # 若反编译片段不含虚拟 start 节点，则在最左侧补齐「开始」起点并连入首节点（不平移已有节点坐标以保持往返坐标一致）
+    if ir_nodes and not any(str(n.get("type") or "").strip().lower() == "start" for n in ir_nodes):
+        incoming_targets = {
+            str(e.get("target") or "")
+            for e in ir_edges
+            if str(e.get("kind") or "flow") == "flow" and e.get("target")
+        }
+        xs = [float((n.get("pos") or {}).get("x", 180)) for n in ir_nodes]
+        min_x = int(min(xs))
+        first_y = int(float((ir_nodes[0].get("pos") or {}).get("y", 140)))
+
+        entry_ids = [
+            str(n.get("id") or "")
+            for n in ir_nodes
+            if str(n.get("id") or "") not in incoming_targets
+            and str(n.get("type") or "") not in ("var_get", "var_set")
+        ]
+        if not entry_ids:
+            entry_ids = [str(ir_nodes[0].get("id") or "")]
+
+        ir_nodes.insert(
+            0,
+            {
+                "id": "start",
+                "type": "start",
+                "title": "开始",
+                "note": "流程起始节点",
+                "params": {},
+                "pos": {"x": min_x - 180, "y": first_y},
+            },
+        )
+        for tgt in entry_ids[:3]:
+            if tgt:
+                ir_edges.insert(
+                    0,
+                    {
+                        "source": "start",
+                        "source_pin": "EPin_Flow_Out",
+                        "target": tgt,
+                        "target_pin": "EPin_Flow_In",
+                        "kind": "flow",
+                    },
+                )
+
     subflow_ir = {
         "subflow_id": str(flow_copy.get("name") or "sf_imported"),
         "name": str(flow_copy.get("name") or "导入子流程"),
@@ -451,8 +513,8 @@ def decompile_flow_copy(flow_copy: Dict[str, Any]) -> Dict[str, Any]:
             "raw_chars": raw_chars,
             "ir_chars": ir_chars,
             "compression_ratio": compression_ratio,
-            "node_count": len(ir_nodes),
-            "edge_count": len(ir_edges),
+            "node_count": raw_node_count,
+            "edge_count": raw_edge_count,
             "external_edge_count": len(external_edges),
         },
     }

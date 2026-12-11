@@ -16,7 +16,14 @@ for p in (str(CLOUD_ROOT), str(TOOLS_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from app.rpa.agy_parser import AgyStreamAccumulator, export_flow_ir_json_schema, parse_agy_ndjson_line
+from app.rpa.agy_parser import (
+    AgyStreamAccumulator,
+    export_flow_ir_json_schema,
+    extract_json_from_response,
+    extract_python_modules_from_response,
+    format_assistant_display_text,
+    parse_agy_ndjson_line,
+)
 from app.rpa.redis_bridge import RPA_BRIDGE_ACTIVE_KEY, RedisBridgeHub
 import agy_bridge
 
@@ -250,6 +257,156 @@ class TestAgyParserSync(unittest.TestCase):
             else:
                 os.environ["AGY_BIN"] = old_env
 
+    def test_format_assistant_display_text_and_multi_fence_extraction(self) -> None:
+        flow_ir_obj = {
+            "schema_version": "1.0",
+            "assistant_reply": "已基于 Outlook 批量定时自动转发 SRS V1.0 完成 5 层主流程架构与上下游传参契约更新，请确认上述 5 项企业 RPA 预审对齐问题后进入子流程逐层开发。",
+            "main_architecture": {
+                "subflows": [{"layer_code": "00", "name": "sf_00_init", "description": "初始化"}],
+                "edges": [],
+            },
+        }
+        mixed_markdown = (
+            "### 1. 架构与上下游契约梳理\n\n"
+            "| 层级 | 子流程 | 职责 |\n"
+            "| --- | --- | --- |\n"
+            "| 00 | sf_00_init | 初始化与校验 |\n\n"
+            "示例配置碎片：\n\n"
+            "```ini\n"
+            "[outlook]\n"
+            "mail_subject = Test\n"
+            "```\n\n"
+            "普通参考片段：\n\n"
+            "```\n"
+            "{\"sample_only\": true}\n"
+            "```\n\n"
+            "### 2. 请确认以下 5 项企业 RPA 预审对齐问题\n"
+            "1. 发件箱与收件人默认策略是否允许回落当前登录账号？\n"
+            "2. 大附件拆分阈值如何配置？\n"
+            "3. 无人值守锁屏唤醒策略？\n"
+            "4. 幂等去重主键采用 EntryID 还是主题+时间？\n"
+            "5. 98 后置钩子默认是否开启？\n\n"
+            "```json\n"
+            + json.dumps(flow_ir_obj, ensure_ascii=False, indent=2)
+            + "\n```\n"
+        )
+
+        # 1. 混合 Markdown + 多围栏块 + Flow IR JSON：提取准确且保留全文与非 IR 示例块
+        extracted = extract_json_from_response(mixed_markdown)
+        self.assertIsNotNone(extracted)
+        assert extracted is not None
+        self.assertIn("main_architecture", extracted)
+
+        display_mixed = format_assistant_display_text(mixed_markdown, extracted)
+        self.assertIn("1. 发件箱与收件人默认策略是否允许回落当前登录账号？", display_mixed)
+        self.assertIn("5. 98 后置钩子默认是否开启？", display_mixed)
+        self.assertIn("```ini", display_mixed)
+        self.assertIn('"sample_only": true', display_mixed)
+        self.assertNotIn('"main_architecture"', display_mixed)
+        self.assertIn(flow_ir_obj["assistant_reply"], display_mixed)
+
+        # 2. 纯 JSON 响应（--json-schema 模式）：展示 assistant_reply
+        pure_json = json.dumps(flow_ir_obj, ensure_ascii=False)
+        self.assertEqual(format_assistant_display_text(pure_json, flow_ir_obj), flow_ir_obj["assistant_reply"])
+
+        # 3. 仅包含单个围栏 Flow IR JSON、无正文：回退返回 assistant_reply
+        only_fenced_ir = "```json\n" + pure_json + "\n```"
+        self.assertEqual(format_assistant_display_text(only_fenced_ir, flow_ir_obj), flow_ir_obj["assistant_reply"])
+
+        # 4. 正文 + 未加围栏的裸 Flow IR JSON 尾部：保留正文、剔除裸 JSON 尾部
+        prose_plus_bare = "需求梳理如下：\n- 问题 A 已标记\n\n" + pure_json
+        extracted_bare = extract_json_from_response(prose_plus_bare)
+        self.assertIsNotNone(extracted_bare)
+        display_bare = format_assistant_display_text(prose_plus_bare, flow_ir_obj)
+        self.assertIn("- 问题 A 已标记", display_bare)
+        self.assertNotIn('"main_architecture"', display_bare)
+        self.assertIn(flow_ir_obj["assistant_reply"], display_bare)
+
+        # 5. 无 flow_ir（None）的普通 Markdown：原样返回
+        plain_md = "## 普通回复\n\n1. 问题一\n2. 问题二"
+        self.assertEqual(format_assistant_display_text(plain_md, None), plain_md)
+
+    def test_extract_python_modules_variants_and_markdown_fallback(self) -> None:
+        # 1. 标准 python_modules 列表（filename/summary/code）
+        ir_standard = {
+            "python_modules": [
+                {
+                    "filename": "outlook_prepare.py",
+                    "summary": "Outlook 邮件准备",
+                    "code": "def start_task(params):\n    return {'status': True}\n",
+                }
+            ]
+        }
+        res1 = extract_python_modules_from_response("", ir_standard)
+        self.assertEqual(len(res1), 1)
+        self.assertEqual(res1[0]["filename"], "modules/outlook_prepare.py")
+        self.assertEqual(res1[0]["summary"], "Outlook 邮件准备")
+
+        # 2. 别名键列表（path/description/content）与 dict 映射
+        ir_alias_and_dict = {
+            "subflow": {
+                "python_modules": [
+                    {
+                        "path": "modules/sub_worker.py",
+                        "description": "子流程嵌套别名",
+                        "content": "def start_task(p):\n    return {'status': True}\n",
+                    }
+                ]
+            },
+            "modules": {
+                "modules/a.py": "def start_task(p):\n    return {'status': True}\n",
+                "b.py": {
+                    "desc": "字典对象源码",
+                    "source_code": "class TaskProcessor:\n    pass\n",
+                },
+            },
+        }
+        res2 = extract_python_modules_from_response("", ir_alias_and_dict)
+        by_name2 = {m["filename"]: m for m in res2}
+        self.assertIn("modules/sub_worker.py", by_name2)
+        self.assertIn("modules/a.py", by_name2)
+        self.assertIn("modules/b.py", by_name2)
+        self.assertEqual(by_name2["modules/sub_worker.py"]["summary"], "子流程嵌套别名")
+        self.assertEqual(by_name2["modules/b.py"]["summary"], "字典对象源码")
+
+        # 3 & 4 & 5. Flow IR 中 python_modules 为空或 None，从 Markdown 提取完整模块并忽略节点片段
+        md_reply = (
+            "### 子流程节点调用代码（不应被误存为模块）\n\n"
+            "```python\n"
+            "# 【节点功能】调用邮件准备\n"
+            "# 【输出变量】self.prepare_result\n"
+            "import importlib\n"
+            "def _node_helper():\n"
+            "    mod = importlib.import_module('modules.outlook_prepare')\n"
+            "    return mod\n"
+            "```\n\n"
+            "### modules/outlook_prepare.py\n\n"
+            "```python\n"
+            '"""\n'
+            "1. 模块概述与路径: modules/outlook_prepare.py - 读取目录与邮件准备\n"
+            '"""\n'
+            "class TaskProcessor:\n"
+            "    def execute(self, params):\n"
+            "        return {'status': True, 'msg': 'ok', 'data': {}}\n"
+            "\n"
+            "def start_task(params):\n"
+            "    return TaskProcessor().execute(params)\n"
+            "```\n\n"
+            "```py\n"
+            "# filename: post_cleanup.py\n"
+            "def start_task(params):\n"
+            "    return {'status': True, 'msg': 'cleaned', 'data': None}\n"
+            "```\n"
+        )
+        res_md = extract_python_modules_from_response(md_reply, {"python_modules": []})
+        by_name_md = {m["filename"]: m for m in res_md}
+        self.assertEqual(sorted(by_name_md.keys()), ["modules/outlook_prepare.py", "modules/post_cleanup.py"])
+        self.assertEqual(by_name_md["modules/outlook_prepare.py"]["summary"], "读取目录与邮件准备")
+        self.assertIn("class TaskProcessor", by_name_md["modules/outlook_prepare.py"]["code"])
+
+        res_no_ir = extract_python_modules_from_response(md_reply, None)
+        self.assertEqual(len(res_no_ir), 2)
+
 
 class TestAgyParserAndRedisBridge(unittest.IsolatedAsyncioTestCase):
 
@@ -432,6 +589,62 @@ class TestAgyParserAndRedisBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run_cmd["model"], "gemini-4-neon-high")
         await ws.to_server.put({"type": "task_done", "task_id": run_cmd["task_id"]})
         await asyncio.wait_for(sse_task, timeout=2.0)
+
+        await ws.close()
+        await asyncio.wait_for(ws_task, timeout=2.0)
+
+    def test_sequential_clipboard_manager_advances_after_ctrl_v(self) -> None:
+        written: List[str] = []
+        ctrl_v_states: List[bool] = [
+            False,
+            True,   # 按下 Ctrl+V 粘贴第 1 项（模块名）
+            False,  # 松开后应触发切换为第 2 项（代码）
+        ]
+
+        def fake_writer(val: str) -> bool:
+            written.append(val)
+            return True
+
+        def fake_key_checker() -> bool:
+            return ctrl_v_states.pop(0) if ctrl_v_states else False
+
+        mgr = agy_bridge.SequentialClipboardManager(
+            writer=fake_writer,
+            key_checker=fake_key_checker,
+            poll_interval=0.005,
+            advance_delay=0.005,
+            seed_history_delay=0.0,
+        )
+        ok = mgr.enqueue(["config_loader", "print('hello')"], timeout_sec=5.0)
+        self.assertTrue(ok)
+
+        import time as _time
+        _time.sleep(0.12)
+        mgr.cancel()
+
+        # 先写入代码(留 Win+V 历史)，立即覆写名称，在检测一次 Ctrl+V 后切换为代码
+        self.assertEqual(written, ["print('hello')", "config_loader", "print('hello')"])
+
+    async def test_redis_bridge_push_clipboard_queue(self) -> None:
+        shared_redis = _FakeRedis()
+        worker_a = RedisBridgeHub(redis_factory=lambda: shared_redis)
+        worker_b = RedisBridgeHub(redis_factory=lambda: shared_redis)
+
+        # 离线时返回 False
+        self.assertFalse(await worker_b.push_clipboard_queue(["mod_a", "code_a"]))
+
+        ws = _FakeWebSocket()
+        ws_task = asyncio.create_task(
+            worker_a.handle_bridge_websocket(ws, bridge_meta={"hostname": "laptop-c"})
+        )
+        await asyncio.sleep(0.05)
+
+        delivered = await worker_b.push_clipboard_queue(["mod_a", "code_a"], timeout_seconds=120)
+        self.assertTrue(delivered)
+        cmd = await asyncio.wait_for(ws.to_client.get(), timeout=2.0)
+        self.assertEqual(cmd["type"], "clipboard_queue")
+        self.assertEqual(cmd["items"], ["mod_a", "code_a"])
+        self.assertEqual(cmd["timeout_seconds"], 120)
 
         await ws.close()
         await asyncio.wait_for(ws_task, timeout=2.0)

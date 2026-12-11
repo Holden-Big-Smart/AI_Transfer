@@ -1786,3 +1786,200 @@ def build_minimal_docx_bytes(title: str, markdown_text: str) -> bytes:
         zf.writestr("word/styles.xml", styles_xml.encode("utf-8"))
         zf.writestr("word/document.xml", document_xml.encode("utf-8"))
     return buf.getvalue()
+
+
+def _safe_zip_stem(raw: str, fallback: str = "RPA_Project") -> str:
+    cleaned = "".join(ch if ch not in '<>:"/\\|?*\r\n\t' else "_" for ch in (raw or "").strip())
+    return cleaned.strip(". ") or fallback
+
+
+def build_delivery_zip_bytes(
+    project: Dict[str, Any],
+    subflows: List[Dict[str, Any]],
+    configs: List[Dict[str, Any]],
+    modules: List[Dict[str, Any]],
+    ui_elements: Optional[List[Dict[str, Any]]] = None,
+    kb_pitfalls: Optional[List[Dict[str, Any]]] = None,
+) -> bytes:
+    """将完整交付件打包为标准 UTF-8 .zip（config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + README）。"""
+    from app.rpa.flow_builder import compile_flow_ir
+    from app.rpa.skeleton import normalize_subflow_name
+
+    ui_list = list(ui_elements or [])
+    proj_name = str(project.get("name") or "RPA_Project")
+    safe_proj = _safe_zip_stem(proj_name, "RPA_Project")
+    pro_dir = str(project.get("pro_dir") or "D:/RPA/Project/default")
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # 1. 生成 4 类交付手册/SIT 报告内容
+    user_bundle = generate_project_manual(
+        project=project,
+        subflows=subflows,
+        configs=configs,
+        modules=modules,
+        ui_elements=ui_list,
+        kb_pitfalls=kb_pitfalls,
+        include_module_code_pages=True,
+        manual_type="user",
+    )
+    test_bundle = generate_project_manual(
+        project=project,
+        subflows=subflows,
+        configs=configs,
+        modules=modules,
+        ui_elements=ui_list,
+        kb_pitfalls=kb_pitfalls,
+        include_module_code_pages=True,
+        manual_type="test",
+    )
+    ops_bundle = generate_project_manual(
+        project=project,
+        subflows=subflows,
+        configs=configs,
+        modules=modules,
+        ui_elements=ui_list,
+        kb_pitfalls=kb_pitfalls,
+        include_module_code_pages=True,
+        manual_type="ops",
+    )
+    sit_bundle = generate_project_manual(
+        project=project,
+        subflows=subflows,
+        configs=configs,
+        modules=modules,
+        ui_elements=ui_list,
+        kb_pitfalls=kb_pitfalls,
+        include_module_code_pages=False,
+        manual_type="sit",
+    )
+
+    user_docx = build_minimal_docx_bytes(user_bundle["title"], user_bundle["manual_markdown"])
+    test_docx = build_minimal_docx_bytes(test_bundle["title"], test_bundle["manual_markdown"])
+    ops_docx = build_minimal_docx_bytes(ops_bundle["title"], ops_bundle["manual_markdown"])
+    sit_xlsx = build_sit_report_xlsx_bytes(sit_bundle.get("sit_data") or {})
+
+    # 2. 脱敏 configs 供工程 backup JSON 使用（cloud_var 置空）
+    safe_configs: List[Dict[str, Any]] = []
+    for c in configs:
+        c_copy = dict(c)
+        if c_copy.get("kind") == "cloud_var":
+            c_copy["default_value"] = ""
+        safe_configs.append(c_copy)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        # 2.1 config.ini
+        ini_text = str(user_bundle.get("config_ini_text") or "")
+        zf.writestr("config.ini", ini_text.encode("utf-8"))
+
+        # 2.2 modules/*.py
+        written_mod_paths: set = set()
+        for mod in modules:
+            raw_fname = str(mod.get("filename") or "").strip().replace("\\", "/")
+            if not raw_fname:
+                continue
+            clean = raw_fname[2:] if raw_fname.startswith("./") else raw_fname
+            clean = clean.lstrip("/")
+            if ".." in clean:
+                continue
+            if not clean.startswith("modules/"):
+                clean = f"modules/{clean}"
+            if not clean.endswith(".py"):
+                clean = f"{clean}.py"
+            if clean in written_mod_paths:
+                continue
+            written_mod_paths.add(clean)
+            zf.writestr(clean, str(mod.get("code") or "").encode("utf-8"))
+
+        # 2.3 flows/<ascii_subflow_name>.flow_copy.json（纯英文 ASCII 文件名，防止客户机解压乱码）
+        used_flow_names: set = set()
+        flow_manifest_lines: List[str] = []
+        for idx, sf in enumerate(subflows, start=1):
+            layer_code = str(sf.get("layer_code") or "02")
+            ascii_name = normalize_subflow_name(str(sf.get("name") or f"subflow_{idx}"), layer_code)
+            unique_name = ascii_name
+            suffix_idx = 2
+            while unique_name in used_flow_names:
+                unique_name = f"{ascii_name}_{suffix_idx}"
+                suffix_idx += 1
+            used_flow_names.add(unique_name)
+
+            ir = sf.get("flow_ir") if isinstance(sf.get("flow_ir"), dict) else {"nodes": [], "edges": []}
+            compiled = compile_flow_ir(
+                {"subflow": ir, "python_modules": modules},
+                pro_dir=pro_dir,
+                strict_hardcode=False,
+            )
+            flow_rel = f"flows/{unique_name}.flow_copy.json"
+            zf.writestr(
+                flow_rel,
+                json.dumps(compiled.get("flow_copy") or {}, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+            flow_manifest_lines.append(
+                f"  {idx}. {flow_rel}  (原名: {sf.get('name')} | 层级: {layer_code})"
+            )
+
+        # 附带脱敏完整工程备份 JSON，支持一键重新导入工作台
+        bundle_obj = {
+            "format": "dcm_rpa_project_bundle",
+            "version": "1.0",
+            "exported_at": now_str,
+            "project": {
+                "name": proj_name,
+                "description": str(project.get("description") or ""),
+                "pro_dir": pro_dir,
+                "stage": str(project.get("stage") or "delivery"),
+                "requirements_ledger": project.get("requirements_ledger") or {},
+            },
+            "main_flow": project.get("main_flow") or {},
+            "subflows": subflows,
+            "configs": safe_configs,
+            "modules": modules,
+            "ui_elements": ui_list,
+        }
+        zf.writestr(
+            "flows/project_bundle.rpa-project.json",
+            json.dumps(bundle_obj, ensure_ascii=False, indent=2).encode("utf-8"),
+        )
+
+        # 2.4 docs/* 多受众交付文档
+        zf.writestr(f"docs/{safe_proj}_用户使用手册.docx", user_docx)
+        zf.writestr(f"docs/{safe_proj}_测试手册.docx", test_docx)
+        zf.writestr(f"docs/{safe_proj}_运维手册.docx", ops_docx)
+        zf.writestr(f"docs/{safe_proj}_SIT测试报告.xlsx", sit_xlsx)
+
+        # 2.5 README_DELIVERY.txt
+        cloud_vars = [
+            f"  - {c.get('key_name')} ({c.get('description') or '云端凭据/变量'})"
+            for c in configs
+            if c.get("kind") == "cloud_var"
+        ]
+        readme_lines = [
+            f"================================================================",
+            f"  DCM RPA 自动化工程一站式交付包 — {proj_name}",
+            f"================================================================",
+            f"导出时间: {now_str}",
+            f"目标 ProDir: {pro_dir}",
+            "",
+            "一、目录结构说明",
+            "  - config.ini                        本地环境配置文件（请按目标运行机调整路径）",
+            "  - modules/*.py                      标准化 Python 业务模块源码（含 6 要素文档头）",
+            "  - flows/*.flow_copy.json            各子流程艺赛旗组件剪贴板 JSON（纯 ASCII 英文名防乱码）",
+            "  - flows/project_bundle.rpa-project.json  完整工作台工程备份文件（可用于再导入）",
+            f"  - docs/{safe_proj}_用户使用手册.docx",
+            f"  - docs/{safe_proj}_测试手册.docx",
+            f"  - docs/{safe_proj}_运维手册.docx",
+            f"  - docs/{safe_proj}_SIT测试报告.xlsx",
+            "",
+            "二、子流程导入顺序建议（请在艺赛旗设计器中按序新建英文子流程并粘贴对应 JSON）：",
+            *(flow_manifest_lines or ["  (暂无子流程)"]),
+            "",
+            "三、安全与部署提醒",
+            "  1. 本交付包已对所有云端资产变量 (cloud_var) 做脱敏留空处理；",
+            "  2. 正式运行前请在艺赛旗控制台补齐以下云端变量：",
+            *(cloud_vars or ["  (当前项目未登记云端变量)"]),
+            "",
+        ]
+        zf.writestr("README_DELIVERY.txt", "\n".join(readme_lines).encode("utf-8"))
+
+    return buf.getvalue()

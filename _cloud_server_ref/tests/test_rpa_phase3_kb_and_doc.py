@@ -23,9 +23,11 @@ from app.rpa.doc_generator import (
     generate_project_manual,
 )
 from app.rpa.kb_engine import (
+    STAGE_KB_LAYERS,
     bump_kb_version,
     diff_kb_versions,
     evaluate_kb_quality_gate,
+    extract_component_spec_from_flow_copy,
     extract_legacy_project_candidates,
     format_kb_rag_context,
     parse_python_module_header,
@@ -375,8 +377,15 @@ class TestRPAPhase3KbAndDoc(unittest.TestCase):
             for sf in skel["subflows"]
         ]
         main_flow = build_default_main_flow(sf_rows)
-        self.assertEqual(len(main_flow["nodes"]), 5)
-        self.assertGreaterEqual(len(main_flow["edges"]), 4)
+        # start + logic_try_main + logic_if_init + logic_if_prepare + 5 个子流程卡片 = 9 个节点
+        self.assertEqual(len(main_flow["nodes"]), 9)
+        node_ids = {n.get("id") for n in main_flow["nodes"]}
+        self.assertTrue({"start", "logic_try_main", "logic_if_init", "logic_if_prepare"}.issubset(node_ids))
+        self.assertEqual(main_flow["nodes"][0]["node_kind"], "start")
+        self.assertEqual(main_flow["nodes"][0]["title"], "开始")
+        self.assertGreaterEqual(len(main_flow["edges"]), 10)
+        src_pins = {e.get("source_pin") for e in main_flow["edges"]}
+        self.assertTrue({"EPin_Flow_Out1", "EPin_Flow_Out2", "EPin_Sub_Out|1", "EPin_Sub_Out|2"}.issubset(src_pins))
         self.assertTrue(any(e.get("kind") == "exception" for e in main_flow["edges"]))
         self.assertTrue(any(e.get("data_contract") for e in main_flow["edges"]))
 
@@ -407,6 +416,126 @@ class TestRPAPhase3KbAndDoc(unittest.TestCase):
         )
         self.assertIn("单子流程分段开发（严禁越界修改其他子流程）", sub_prompt)
         self.assertIn(sf_rows[2]["name"], sub_prompt)
+
+    def test_l5_component_spec_parse_gate_rag_and_prompt_discipline(self) -> None:
+        sample_lock_fc = {
+            "data": {
+                "LineList": [
+                    {
+                        "LineStart": {"Pidx": "2026121113213930119/EPin_Sub_Out|1", "Px": "2620", "Py": "2511"},
+                        "LineEnd": {"Pidx": "2026121113213930121/EPin_Flow_In", "Px": "2730", "Py": "2459"},
+                        "LineTag": "2026121113213930136",
+                        "LineType": 0,
+                    }
+                ],
+                "NodeList": [
+                    {
+                        "NodePanelData": {
+                            "RetPins": [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": "tvar_1"}],
+                        },
+                        "NodeProperty": {
+                            "EP_Gen": {"EP_Gen_NOTE": '{"val": "5qOA5p+l5b2T5YmN5qGM6Z2i5piv5ZCm5aSE5LqO6ZSB5bGP54q25oCB"}'},
+                            "EP_RET": {"EPin_Ret1": '{"val": "aXNfc2NyZWVuX2xvY2tlZA=="}'},
+                        },
+                        "NodeUI": {
+                            "NodeSubType": "EnumWidget_Program_GetScreenLock",
+                            "NodeTag": "2026121113213930121",
+                            "NodeTitle": "是否锁屏",
+                            "NodePx": "2733",
+                            "NodePy": "2419",
+                        },
+                    }
+                ],
+                "ProDir": "D:/Program Files (x86)/ISRPA-Projects/自定义邮箱",
+            },
+            "type": "flow_copy",
+        }
+
+        parsed = extract_component_spec_from_flow_copy(sample_lock_fc)
+        self.assertEqual(parsed["node_count"], 1)
+        primary = parsed["primary"]
+        self.assertIsNotNone(primary)
+        assert primary is not None
+        self.assertEqual(primary["node_subtype"], "EnumWidget_Program_GetScreenLock")
+        self.assertEqual(primary["ir_type"], "get_screen_lock")
+        self.assertEqual(primary["output_var_example"], "is_screen_locked")
+        self.assertIn("EPin_Ret1", primary["ret_pins"])
+
+        l5_content = {
+            "component_name": primary["title"],
+            "ir_type": primary["ir_type"],
+            "node_subtype": primary["node_subtype"],
+            "return_spec": "int，1=锁屏，0=非锁屏（不是 True/False）",
+            "binding_guide": primary["suggested_binding_guide"],
+            "usage_scenarios": "无人值守前检查电脑是否锁屏",
+            "caveats": "严禁写 is True，必须判断 == 1",
+            "sample_flow_ir": primary["sample_flow_ir"],
+        }
+        sanitized_l5, _ = sanitize_kb_content("L5", l5_content)
+        self.assertNotIn("original_tag", sanitized_l5["sample_flow_ir"]["nodes"][0])
+        gate_l5 = evaluate_kb_quality_gate("L5", sanitized_l5, user_confirmed=True)
+        self.assertTrue(gate_l5["passed"])
+        self.assertEqual(gate_l5["target_status"], "verified")
+
+        # development 阶段应同时包含 L4 避坑与 L5 组件规格卡
+        self.assertIn("L4", STAGE_KB_LAYERS["development"])
+        self.assertIn("L5", STAGE_KB_LAYERS["development"])
+
+        kb_assets = [
+            {
+                "id": "kb_l5_lock",
+                "layer": "L5",
+                "name": primary["suggested_name"],
+                "summary": "返回 1/0 整数而非 True/False",
+                "tags": primary["suggested_tags"],
+                "content": sanitized_l5,
+                "status": "verified",
+                "use_count": 3,
+                "current_version": "1.0",
+            },
+            {
+                "id": "kb_l4_lock",
+                "layer": "L4",
+                "name": "get_screen_lock 返回值误判 True/False",
+                "summary": "锁屏判断走错分支",
+                "tags": ["是否锁屏", "get_screen_lock"],
+                "content": {
+                    "error_pattern": "get_screen_lock|是否锁屏",
+                    "root_cause": "误以为返回 True/False",
+                    "fix_solution": "绑定 output_var 并判断 == 1",
+                },
+                "status": "verified",
+                "use_count": 2,
+                "current_version": "1.0",
+            },
+        ]
+        hits = search_kb_assets(
+            kb_assets,
+            query="开发 sf_00 初始化 get_screen_lock 是否锁屏检测",
+            layers=STAGE_KB_LAYERS["development"],
+            status_filter="verified",
+            top_k=6,
+        )
+        hit_layers = {h["layer"] for h in hits}
+        self.assertEqual(hit_layers, {"L4", "L5"})
+
+        rag_txt = format_kb_rag_context("development", hits)
+        self.assertIn("1=锁屏，0=非锁屏", rag_txt)
+        self.assertIn("params.output_var='is_screen_locked'", rag_txt)
+
+        # Prompt 纪律检查
+        prompt = build_rpa_chat_prompt(
+            stage="development",
+            user_message="检查当前电脑是否锁屏",
+            project={"name": "测试项目", "pro_dir": "D:/RPA/Test"},
+            active_subflow={"id": "sf_00", "layer_code": "00", "name": "sf_00_init", "flow_ir": {"nodes": [], "edges": []}},
+            configs=[],
+            modules=[],
+            kb_context=rag_txt,
+        )
+        self.assertIn("EnumWidget_Program_GetScreenLock", prompt)
+        self.assertIn("严禁猜测", prompt)
+        self.assertIn("modules/*.py", prompt)
 
 
 if __name__ == "__main__":

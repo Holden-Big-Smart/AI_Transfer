@@ -1,30 +1,33 @@
 // src/store/useRpaStore.ts
 import { create } from 'zustand';
 import { rpaApi } from '../utils/rpaApi';
-import type {
-  CompileResult,
-  DecompileResult,
-  HardcodeWarning,
-  RpaBridgeStatus,
-  RpaChatAttachmentInput,
-  RpaChatMessage,
-  RpaConfigItem,
-  RpaConfigKind,
-  RpaEngineMode,
-  RpaKbAsset,
-  RpaKbLayer,
-  RpaKbStatus,
-  RpaMainFlow,
-  RpaModuleItem,
-  RpaProjectDetail,
-  RpaProjectSummary,
-  RpaRequirementsLedger,
-  RpaStage,
-  RpaSubflowIr,
-  RpaSubflowItem,
-  RpaSubflowParamContract,
-  RpaUiElementItem,
-  SensitiveFinding,
+import {
+  normalizeSubflowName,
+  type CompileResult,
+  type DecompileResult,
+  type HardcodeWarning,
+  type RpaBridgeStatus,
+  type RpaChatAttachmentInput,
+  type RpaChatMessage,
+  type RpaConfigItem,
+  type RpaConfigKind,
+  type RpaCustomModelProvider,
+  type RpaEngineMode,
+  type RpaExecutionMode,
+  type RpaKbAsset,
+  type RpaKbLayer,
+  type RpaKbStatus,
+  type RpaMainFlow,
+  type RpaModuleItem,
+  type RpaProjectDetail,
+  type RpaProjectSummary,
+  type RpaRequirementsLedger,
+  type RpaStage,
+  type RpaSubflowIr,
+  type RpaSubflowItem,
+  type RpaSubflowParamContract,
+  type RpaUiElementItem,
+  type SensitiveFinding,
 } from '../types/rpa';
 
 export interface PendingSensitiveConfirm {
@@ -33,6 +36,14 @@ export interface PendingSensitiveConfirm {
   findings: SensitiveFinding[];
   promptHint: string;
   useFlowIrSchema: boolean;
+  selectedNodeIds?: string[];
+}
+
+export interface AutoDevProgressState {
+  currentIndex: number;
+  total: number;
+  currentSubflowId: string;
+  currentName: string;
 }
 
 interface RpaStoreState {
@@ -48,12 +59,27 @@ interface RpaStoreState {
   activeCanvasMode: 'main' | 'subflow';
   activeSubflowId: string;
   selectedNodeIds: string[];
+  aiSelectionScopeEnabled: boolean;
+  chatFocusToken: number;
   decompileWarnings: HardcodeWarning[];
   lastDecompileStats: DecompileResult['stats'] | null;
+
+  autoDevMode: boolean;
+  autoDevRunning: boolean;
+  autoDevProgress: AutoDevProgressState | null;
 
   bridgeStatus: RpaBridgeStatus | null;
   engineMode: RpaEngineMode;
   selectedModel: string;
+  executionMode: RpaExecutionMode;
+  plannerModel: string;
+  workerModel: string;
+  orchestratorRequireConfirm: boolean;
+  modelProviders: RpaCustomModelProvider[];
+  isLoadingProviders: boolean;
+
+  kbLearnModalToken: number;
+  openKbLearnModal: () => void;
 
   isStreaming: boolean;
   activeTaskId: string | null;
@@ -74,7 +100,8 @@ interface RpaStoreState {
 
   fetchBridgeStatus: (refresh?: boolean) => Promise<void>;
   fetchProjects: (autoSelectFirst?: boolean) => Promise<void>;
-  selectProject: (projectId: string) => Promise<void>;
+  selectProject: (projectId: string, options?: { silent?: boolean }) => Promise<void>;
+  attachActiveTaskIfRunning: (projectId: string) => Promise<void>;
   createProject: (name: string, description: string, proDir: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
   updateProjectMeta: (patch: {
@@ -91,10 +118,20 @@ interface RpaStoreState {
   enterSubflowCanvas: (subflowId: string) => void;
   setActiveSubflowId: (id: string) => void;
   setSelectedNodeIds: (ids: string[]) => void;
+  setAiSelectionScopeEnabled: (enabled: boolean) => void;
+  triggerAiModifySelection: () => void;
   setEngineMode: (mode: RpaEngineMode) => void;
   setSelectedModel: (model: string) => void;
+  setExecutionMode: (mode: RpaExecutionMode) => void;
+  setPlannerModel: (model: string) => void;
+  setWorkerModel: (model: string) => void;
+  setOrchestratorRequireConfirm: (enabled: boolean) => void;
+  fetchModelProviders: () => Promise<void>;
+  setAutoDevMode: (enabled: boolean) => void;
+  stopAutoDev: () => void;
+  startAutoDevQueue: (options?: { afterSubflowId?: string; onlyDraft?: boolean }) => Promise<void>;
 
-  saveMainFlow: (mainFlow: RpaMainFlow, silent?: boolean) => Promise<void>;
+  saveMainFlow: (mainFlow: RpaMainFlow, silent?: boolean, syncSubflows?: boolean) => Promise<void>;
   saveSubflowIr: (subflowId: string, flowIr: RpaSubflowIr, silent?: boolean) => Promise<void>;
   updateSubflowContract: (
     subflowId: string,
@@ -112,6 +149,7 @@ interface RpaStoreState {
     name: string,
     extra?: { description?: string; inputs?: RpaSubflowParamContract[]; outputs?: RpaSubflowParamContract[] }
   ) => Promise<void>;
+  deleteSubflow: (subflowId: string) => Promise<void>;
 
   upsertConfig: (payload: {
     kind: RpaConfigKind;
@@ -141,6 +179,13 @@ interface RpaStoreState {
   ) => Promise<void>;
 
   compileSelectionToClipboard: (strictHardcode?: boolean) => Promise<void>;
+  copySubflowNameAndFlowCopy: (subflowId: string) => Promise<boolean>;
+  exportCurrentProjectBundle: () => Promise<void>;
+  exportCurrentProjectDeliveryZip: () => Promise<void>;
+  importProjectBundleFile: (
+    bundle: Record<string, unknown>,
+    nameOverride?: string
+  ) => Promise<void>;
   closeCompileModal: () => void;
   decompileAndApplyFlowCopy: (flowCopy: Record<string, unknown>) => Promise<DecompileResult | null>;
 
@@ -150,7 +195,20 @@ interface RpaStoreState {
     confirmed?: boolean;
     useFlowIrSchema?: boolean;
     resetConversation?: boolean;
+    mode?: 'normal' | 'regenerate' | 'continue';
+    targetMessageId?: string;
+    selectedNodeIds?: string[];
+    autoTriggered?: boolean;
+    overrideProjectId?: string;
+    overrideCanvasScope?: 'main' | 'subflow';
+    overrideSubflowId?: string;
+    overrideStage?: RpaStage;
+    approvedPlanBrief?: string;
+    orchestratorRequireConfirm?: boolean;
   }) => Promise<boolean>;
+  approveOrchestratorPlan: (brief: string, useFlowIrSchema?: boolean) => Promise<boolean>;
+  regenerateAssistantMessage: (assistantMsgId: string, useFlowIrSchema?: boolean) => Promise<boolean>;
+  continueInterruptedMessage: (assistantMsgId?: string, useFlowIrSchema?: boolean) => Promise<boolean>;
   dismissPendingConfirm: () => void;
   cancelStreamingChat: () => Promise<void>;
   clearChatHistory: () => Promise<void>;
@@ -164,6 +222,105 @@ interface RpaStoreState {
 
 const LAST_PROJ_KEY = 'rpa_last_active_project_id';
 const SELECTED_MODEL_KEY = 'rpa_selected_model';
+const EXECUTION_MODE_KEY = 'rpa_execution_mode';
+const PLANNER_MODEL_KEY = 'rpa_planner_model';
+const WORKER_MODEL_KEY = 'rpa_worker_model';
+const ORCHESTRATOR_CONFIRM_KEY = 'rpa_orchestrator_require_confirm';
+const VIEW_STATE_KEY_PREFIX = 'rpa_view_state_';
+const AUTO_DEV_MODE_KEY = 'rpa_auto_dev_mode';
+
+function readInitialExecutionMode(): RpaExecutionMode {
+  try {
+    return localStorage.getItem(EXECUTION_MODE_KEY) === 'orchestrator' ? 'orchestrator' : 'direct';
+  } catch {
+    return 'direct';
+  }
+}
+
+function readInitialOrchestratorConfirm(): boolean {
+  try {
+    return localStorage.getItem(ORCHESTRATOR_CONFIRM_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readInitialAutoDevMode(): boolean {
+  try {
+    return localStorage.getItem(AUTO_DEV_MODE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function getOrderedSubflowsForAutoDev(detail: RpaProjectDetail): RpaSubflowItem[] {
+  const sfs = detail.subflows || [];
+  if (sfs.length <= 1) return sfs;
+  const sfById = new Map(sfs.map((s) => [s.id, s]));
+  const mf = detail.project.main_flow;
+  const edges = Array.isArray(mf?.edges) ? mf.edges : [];
+  const adj = new Map<string, string[]>();
+  for (const e of edges) {
+    const src = String(e.source || e.source_subflow_id || '');
+    const tgt = String(e.target || e.target_subflow_id || '');
+    if (!src || !tgt) continue;
+    const arr = adj.get(src) || [];
+    arr.push(tgt);
+    adj.set(src, arr);
+  }
+  const visitedNodes = new Set<string>(['start']);
+  const queue: string[] = ['start'];
+  const orderedSfs: RpaSubflowItem[] = [];
+  const seenSf = new Set<string>();
+  while (queue.length > 0) {
+    const curr = queue.shift() || '';
+    const nextList = adj.get(curr) || [];
+    for (const nxt of nextList) {
+      if (sfById.has(nxt) && !seenSf.has(nxt)) {
+        seenSf.add(nxt);
+        const sfItem = sfById.get(nxt);
+        if (sfItem) orderedSfs.push(sfItem);
+      }
+      if (!visitedNodes.has(nxt)) {
+        visitedNodes.add(nxt);
+        queue.push(nxt);
+      }
+    }
+  }
+  for (const sf of sfs) {
+    if (!seenSf.has(sf.id)) {
+      orderedSfs.push(sf);
+    }
+  }
+  return orderedSfs;
+}
+
+function readSavedViewState(projectId: string): { canvasMode?: 'main' | 'subflow'; subflowId?: string } {
+  if (!projectId) return {};
+  try {
+    const raw = localStorage.getItem(`${VIEW_STATE_KEY_PREFIX}${projectId}`);
+    if (!raw) return {};
+    const obj = JSON.parse(raw) as { canvasMode?: string; subflowId?: string };
+    return {
+      canvasMode: obj.canvasMode === 'subflow' ? 'subflow' : 'main',
+      subflowId: typeof obj.subflowId === 'string' ? obj.subflowId : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function writeSavedViewState(projectId: string, canvasMode: 'main' | 'subflow', subflowId: string): void {
+  if (!projectId) return;
+  try {
+    localStorage.setItem(
+      `${VIEW_STATE_KEY_PREFIX}${projectId}`,
+      JSON.stringify({ canvasMode, subflowId })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const useRpaStore = create<RpaStoreState>((set, get) => ({
   projects: [],
@@ -178,12 +335,26 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   activeCanvasMode: 'main',
   activeSubflowId: '',
   selectedNodeIds: [],
+  aiSelectionScopeEnabled: true,
+  chatFocusToken: 0,
   decompileWarnings: [],
   lastDecompileStats: null,
+
+  autoDevMode: readInitialAutoDevMode(),
+  autoDevRunning: false,
+  autoDevProgress: null,
 
   bridgeStatus: null,
   engineMode: 'auto',
   selectedModel: localStorage.getItem(SELECTED_MODEL_KEY) || '',
+  executionMode: readInitialExecutionMode(),
+  plannerModel: localStorage.getItem(PLANNER_MODEL_KEY) || '',
+  workerModel: localStorage.getItem(WORKER_MODEL_KEY) || '',
+  orchestratorRequireConfirm: readInitialOrchestratorConfirm(),
+  modelProviders: [],
+  isLoadingProviders: false,
+  kbLearnModalToken: 0,
+  openKbLearnModal: () => set((s) => ({ kbLearnModalToken: s.kbLearnModalToken + 1 })),
 
   isStreaming: false,
   activeTaskId: null,
@@ -246,31 +417,164 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
   },
 
-  selectProject: async (projectId: string) => {
+  selectProject: async (projectId: string, options?: { silent?: boolean }) => {
     if (!projectId) return;
+    const silent = Boolean(options?.silent);
     localStorage.setItem(LAST_PROJ_KEY, projectId);
-    set({
-      activeProjectId: projectId,
-      isLoadingDetail: true,
-      detailError: null,
-      selectedNodeIds: [],
-      decompileWarnings: [],
-      lastDecompileStats: null,
-    });
+    if (!silent) {
+      set({
+        activeProjectId: projectId,
+        isLoadingDetail: true,
+        detailError: null,
+        selectedNodeIds: [],
+        decompileWarnings: [],
+        lastDecompileStats: null,
+      });
+    }
     try {
       const detail = await rpaApi.getProjectDetail(projectId);
-      const prevSf = get().activeSubflowId;
-      const validSf = detail.subflows.find((s) => s.id === prevSf) || detail.subflows[0];
+      const prevDetail = silent ? get().detail : null;
+      let mergedDetail = detail;
+      if (silent && prevDetail && prevDetail.project.id === detail.project.id) {
+        const prevSfMap = new Map(prevDetail.subflows.map((s) => [s.id, s]));
+        const nextSubflows = detail.subflows.map((nextSf) => {
+          const prevSf = prevSfMap.get(nextSf.id);
+          if (prevSf && JSON.stringify(prevSf.flow_ir) === JSON.stringify(nextSf.flow_ir)) {
+            return { ...nextSf, flow_ir: prevSf.flow_ir };
+          }
+          return nextSf;
+        });
+        const nextProject =
+          JSON.stringify(prevDetail.project.main_flow) === JSON.stringify(detail.project.main_flow)
+            ? { ...detail.project, main_flow: prevDetail.project.main_flow }
+            : detail.project;
+        mergedDetail = {
+          ...detail,
+          project: nextProject,
+          subflows: nextSubflows,
+        };
+      }
+
+      if (silent && get().activeProjectId !== projectId) {
+        return;
+      }
+
+      const savedView = !silent ? readSavedViewState(projectId) : {};
+      const prevSf = savedView.subflowId || get().activeSubflowId;
+      const validSf = mergedDetail.subflows.find((s) => s.id === prevSf) || mergedDetail.subflows[0];
+      const nextMode =
+        !silent && savedView.canvasMode
+          ? savedView.canvasMode === 'subflow' && validSf
+            ? 'subflow'
+            : 'main'
+          : get().activeCanvasMode;
       set({
-        detail,
+        detail: mergedDetail,
+        activeCanvasMode: nextMode,
         activeSubflowId: validSf ? validSf.id : '',
         isLoadingDetail: false,
       });
+      if (!silent) {
+        void get().attachActiveTaskIfRunning(projectId);
+      }
     } catch (err) {
       set({
         isLoadingDetail: false,
-        detailError: err instanceof Error ? err.message : '加载项目详情失败',
+        detailError: silent
+          ? get().detailError
+          : err instanceof Error
+            ? err.message
+            : '加载项目详情失败',
       });
+    }
+  },
+
+  attachActiveTaskIfRunning: async (projectId: string) => {
+    if (!projectId || get().isStreaming) return;
+    try {
+      const { active_task: task } = await rpaApi.getActiveProjectTask(projectId);
+      if (!task) return;
+      if (task.status !== 'queued' && task.status !== 'running') {
+        return;
+      }
+
+      const controller = new AbortController();
+      set({
+        isStreaming: true,
+        activeTaskId: task.task_id || null,
+        streamingStatusText: task.status_text || '正在自动恢复刷新前未完成的对话任务...',
+        streamingAssistantText: task.partial_text || '',
+        streamingUserMsg: null,
+        chatAbortController: controller,
+      });
+
+      try {
+        await rpaApi.attachProjectTaskStream(
+          projectId,
+          task.job_id,
+          (evt) => {
+            if (evt.task_id) {
+              set({ activeTaskId: evt.task_id });
+            }
+            if (evt.type === 'resume_snapshot') {
+              set({
+                streamingStatusText: evt.status_text || '已恢复任务连接，等待继续输出...',
+                streamingAssistantText: evt.partial_text ?? get().streamingAssistantText,
+              });
+            } else if (evt.type === 'queued') {
+              set({ streamingStatusText: `排队中（第 ${evt.position || 1} 位）...` });
+            } else if (evt.type === 'started') {
+              set({ streamingStatusText: 'agy 已接单，正在建立上下文...' });
+            } else if (evt.type === 'init') {
+              set({ streamingStatusText: '模型推理中...' });
+            } else if (evt.type === 'step_done') {
+              set({
+                streamingStatusText: `完成第 ${(evt.step_index ?? 0) + 1} 步 (${evt.step_type || 'step'})`,
+              });
+            } else if (evt.type === 'orchestrator_phase') {
+            set({
+              streamingStatusText:
+                evt.phase === 'planning'
+                  ? `🎯 指挥官规划中 (${evt.planner_label || '高级模型'})...`
+                  : `⚙️ 执行者落地中 (${evt.worker_label || '执行模型'})...`,
+            });
+          } else if (evt.type === 'delta') {
+              set((s) => ({
+                streamingStatusText: '正在流式生成...',
+                streamingAssistantText: s.streamingAssistantText + (evt.content || ''),
+              }));
+            } else if (evt.type === 'done') {
+              if (evt.applied) {
+                const modCount = evt.applied_summary?.modules?.length || 0;
+                get().showToast(
+                  'ok',
+                  `已自动恢复并同步画布 Flow IR${modCount > 0 ? ` 及 ${modCount} 个模块` : ''}`
+                );
+              } else {
+                get().showToast('ok', '刷新前的对话任务已完成并同步');
+              }
+            } else if (evt.type === 'error') {
+              get().showToast('err', evt.message || '恢复的任务推理异常');
+            } else if (evt.type === 'cancelled') {
+              get().showToast('ok', evt.message || '已中止推理');
+            }
+          },
+          controller.signal
+        );
+      } finally {
+        set({
+          isStreaming: false,
+          activeTaskId: null,
+          streamingStatusText: '',
+          streamingAssistantText: '',
+          streamingUserMsg: null,
+          chatAbortController: null,
+        });
+        await get().selectProject(projectId, { silent: true });
+        void get().fetchBridgeStatus(false);
+      }
+    } catch {
+      // ignore attach hiccup
     }
   },
 
@@ -317,12 +621,32 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }));
   },
 
-  enterMainCanvas: () => set({ activeCanvasMode: 'main', selectedNodeIds: [] }),
-  enterSubflowCanvas: (subflowId) =>
-    set({ activeCanvasMode: 'subflow', activeSubflowId: subflowId, selectedNodeIds: [], decompileWarnings: [] }),
-  setActiveSubflowId: (id) =>
-    set({ activeCanvasMode: 'subflow', activeSubflowId: id, selectedNodeIds: [], decompileWarnings: [] }),
-  setSelectedNodeIds: (ids) => set({ selectedNodeIds: ids }),
+  enterMainCanvas: () => {
+    const { activeProjectId, activeSubflowId } = get();
+    writeSavedViewState(activeProjectId, 'main', activeSubflowId);
+    set({ activeCanvasMode: 'main', selectedNodeIds: [] });
+  },
+  enterSubflowCanvas: (subflowId) => {
+    const { activeProjectId } = get();
+    writeSavedViewState(activeProjectId, 'subflow', subflowId);
+    set({ activeCanvasMode: 'subflow', activeSubflowId: subflowId, selectedNodeIds: [], decompileWarnings: [] });
+  },
+  setActiveSubflowId: (id) => {
+    const { activeProjectId } = get();
+    writeSavedViewState(activeProjectId, 'subflow', id);
+    set({ activeCanvasMode: 'subflow', activeSubflowId: id, selectedNodeIds: [], decompileWarnings: [] });
+  },
+  setSelectedNodeIds: (ids) =>
+    set((s) => ({
+      selectedNodeIds: ids,
+      aiSelectionScopeEnabled: ids.some((id) => id !== 'start') ? true : s.aiSelectionScopeEnabled,
+    })),
+  setAiSelectionScopeEnabled: (enabled) => set({ aiSelectionScopeEnabled: enabled }),
+  triggerAiModifySelection: () =>
+    set((s) => ({
+      aiSelectionScopeEnabled: true,
+      chatFocusToken: s.chatFocusToken + 1,
+    })),
   setEngineMode: (mode) => set({ engineMode: mode }),
   setSelectedModel: (model) => {
     if (model) {
@@ -332,17 +656,198 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
     set({ selectedModel: model });
   },
+  setExecutionMode: (mode) => {
+    try {
+      localStorage.setItem(EXECUTION_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+    set({ executionMode: mode });
+  },
+  setPlannerModel: (model) => {
+    try {
+      if (model) localStorage.setItem(PLANNER_MODEL_KEY, model);
+      else localStorage.removeItem(PLANNER_MODEL_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    set({ plannerModel: model });
+  },
+  setWorkerModel: (model) => {
+    try {
+      if (model) localStorage.setItem(WORKER_MODEL_KEY, model);
+      else localStorage.removeItem(WORKER_MODEL_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    set({ workerModel: model });
+  },
+  setOrchestratorRequireConfirm: (enabled) => {
+    try {
+      localStorage.setItem(ORCHESTRATOR_CONFIRM_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+    set({ orchestratorRequireConfirm: enabled });
+  },
+  fetchModelProviders: async () => {
+    set({ isLoadingProviders: true });
+    try {
+      const res = await rpaApi.listModelProviders();
+      set({ modelProviders: res.providers || [], isLoadingProviders: false });
+    } catch {
+      set({ isLoadingProviders: false });
+    }
+  },
+  setAutoDevMode: (enabled) => {
+    try {
+      localStorage.setItem(AUTO_DEV_MODE_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+    set((s) => ({
+      autoDevMode: enabled,
+      autoDevRunning: enabled ? s.autoDevRunning : false,
+      autoDevProgress: enabled ? s.autoDevProgress : null,
+    }));
+  },
+  stopAutoDev: () => set({ autoDevRunning: false, autoDevProgress: null }),
 
-  saveMainFlow: async (mainFlow, silent = false) => {
+  startAutoDevQueue: async (options) => {
+    const { detail, autoDevRunning, isStreaming, showToast } = get();
+    if (!detail || autoDevRunning || isStreaming) return;
+
+    const hasCommunication = (detail.messages || []).some((m) => m.role === 'assistant');
+    if (!hasCommunication || detail.project.stage === 'requirements') {
+      showToast(
+        'err',
+        '请先在「需求对齐」完成需求沟通并切至「开发规划 / 子流程开发」阶段，再启动后台自动开发'
+      );
+      return;
+    }
+
+    const projId = detail.project.id;
+    let queue = getOrderedSubflowsForAutoDev(detail);
+    if (options?.afterSubflowId) {
+      const idx = queue.findIndex((s) => s.id === options.afterSubflowId);
+      if (idx >= 0) {
+        queue = queue.slice(idx + 1);
+      }
+    }
+    if (options?.onlyDraft !== false) {
+      queue = queue.filter((s) => s.acceptance_status !== 'verified');
+    }
+    if (queue.length === 0) {
+      showToast('ok', '没有待开发的后续子流程（其余子流程均已验收通过）');
+      return;
+    }
+
+    try {
+      localStorage.setItem(AUTO_DEV_MODE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    set({
+      autoDevMode: true,
+      autoDevRunning: true,
+      autoDevProgress: {
+        currentIndex: 0,
+        total: queue.length,
+        currentSubflowId: queue[0].id,
+        currentName: queue[0].name,
+      },
+    });
+
+    if (detail.project.stage !== 'development') {
+      try {
+        await get().updateProjectMeta({ stage: 'development' });
+      } catch {
+        // ignore meta update failure
+      }
+    }
+
+    showToast('ok', `已启动后台自动连续开发（共 ${queue.length} 个子流程，可自由切换画布或页面）`);
+    for (let i = 0; i < queue.length; i += 1) {
+      const stateNow = get();
+      if (!stateNow.autoDevRunning || !stateNow.autoDevMode || stateNow.activeProjectId !== projId) {
+        return;
+      }
+      const targetSf = queue[i];
+      set({
+        autoDevProgress: {
+          currentIndex: i + 1,
+          total: queue.length,
+          currentSubflowId: targetSf.id,
+          currentName: targetSf.name,
+        },
+      });
+
+      const insTxt =
+        (targetSf.inputs || [])
+          .map((p) => `${p.name}${p.desc ? `(${p.desc})` : ''}`)
+          .join('、') || '无';
+      const outsTxt =
+        (targetSf.outputs || [])
+          .map((p) => `${p.name}${p.desc ? `(${p.desc})` : ''}`)
+          .join('、') || '无';
+      const autoPrompt = [
+        `【后台自动开发 第 ${i + 1}/${queue.length} 个子流程】请完成子流程「${targetSf.name}」（layer_code=${targetSf.layer_code}）的内部逻辑与模块实现。`,
+        `职责备注：${targetSf.description || '请按子流程定位与整体工程需求实现完整流程'}`,
+        `输入契约：${insTxt} | 输出契约：${outsTxt}`,
+        '请保持起点「开始」(start) 节点并连接首节点，遵循「轻画布重 Python 模块」与 6 要素文档字符串规范（严禁硬编码），并在回复中输出完整可解析的 ```json Flow IR 1.0``` 代码块以自动更新画布与 modules/*.py。',
+      ].join('\n');
+
+      const ok = await get().sendChat({
+        message: autoPrompt,
+        confirmed: true,
+        useFlowIrSchema: false,
+        autoTriggered: true,
+        selectedNodeIds: [],
+        overrideProjectId: projId,
+        overrideCanvasScope: 'subflow',
+        overrideSubflowId: targetSf.id,
+        overrideStage: 'development',
+      });
+      if (!ok || !get().autoDevRunning || !get().autoDevMode) {
+        get().stopAutoDev();
+        showToast('err', `后台自动开发已在「${targetSf.name}」暂停`);
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+    }
+
+    if (get().autoDevRunning) {
+      set({ autoDevRunning: false, autoDevProgress: null });
+      showToast('ok', `后台自动连续开发已完成全部 ${queue.length} 个子流程`);
+    }
+  },
+
+  saveMainFlow: async (mainFlow, silent = false, syncSubflows = true) => {
     const detail = get().detail;
     if (!detail) return;
-    const { project } = await rpaApi.updateProject(detail.project.id, { main_flow: mainFlow });
-    set((s) => ({
-      detail: s.detail ? { ...s.detail, project } : null,
-      projects: s.projects.map((p) => (p.id === project.id ? { ...p, ...project } : p)),
-    }));
-    if (!silent) {
-      get().showToast('ok', '已保存 Main 主流程架构与传参连线');
+    try {
+      const { project, subflows } = await rpaApi.updateProject(detail.project.id, {
+        main_flow: mainFlow,
+        sync_subflows: syncSubflows,
+      });
+      set((s) => {
+        const nextSubflows = Array.isArray(subflows) ? subflows : s.detail?.subflows || [];
+        const stillValid = nextSubflows.some((sf) => sf.id === s.activeSubflowId);
+        const nextActiveSf = stillValid ? s.activeSubflowId : nextSubflows[0]?.id || '';
+        return {
+          detail: s.detail ? { ...s.detail, project, subflows: nextSubflows } : null,
+          projects: s.projects.map((p) =>
+            p.id === project.id ? { ...p, ...project, subflow_count: nextSubflows.length } : p
+          ),
+          activeSubflowId: nextActiveSf,
+        };
+      });
+      if (!silent) {
+        get().showToast('ok', '已保存 Main 主流程架构与子流程关联');
+      }
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '保存主画布失败');
+      throw err;
     }
   },
 
@@ -418,6 +923,35 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       activeSubflowId: subflow.id,
     }));
     get().showToast('ok', `已新建子流程「${subflow.name}」并接入 Main 主画布`);
+  },
+
+  deleteSubflow: async (subflowId) => {
+    const detail = get().detail;
+    if (!detail) return;
+    try {
+      const res = await rpaApi.deleteSubflow(detail.project.id, subflowId);
+      set((s) => {
+        const nextSfs =
+          res.subflows || (s.detail?.subflows || []).filter((sf) => sf.id !== subflowId);
+        const nextActive =
+          s.activeSubflowId === subflowId ? nextSfs[0]?.id || '' : s.activeSubflowId;
+        return {
+          detail: s.detail
+            ? {
+                ...s.detail,
+                subflows: nextSfs,
+                project: res.main_flow
+                  ? { ...s.detail.project, main_flow: res.main_flow }
+                  : s.detail.project,
+              }
+            : null,
+          activeSubflowId: nextActive,
+        };
+      });
+      get().showToast('ok', '子流程已从项目与主画布中删除');
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '删除子流程失败');
+    }
   },
 
   upsertConfig: async (payload) => {
@@ -590,6 +1124,148 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
   },
 
+  copySubflowNameAndFlowCopy: async (subflowId: string) => {
+    const { detail, bridgeStatus, showToast } = get();
+    if (!detail) return false;
+    const targetSf = detail.subflows.find((s) => s.id === subflowId);
+    if (!targetSf) {
+      showToast('err', '未找到要复制的子流程');
+      return false;
+    }
+
+    const safeName = normalizeSubflowName(targetSf.name, targetSf.layer_code);
+    try {
+      const res = await rpaApi.compileFlow({
+        flow_ir: {
+          subflow: targetSf.flow_ir,
+          python_modules: detail.modules,
+        },
+        pro_dir: detail.project.pro_dir,
+        strict_hardcode: false,
+      });
+
+      const jsonText = JSON.stringify(res.flow_copy, null, 4);
+      let viaBridge = false;
+      if (bridgeStatus?.online) {
+        try {
+          const queueRes = await rpaApi.pushBridgeClipboardQueue([safeName, jsonText]);
+          viaBridge = Boolean(queueRes?.via_bridge);
+        } catch {
+          viaBridge = false;
+        }
+      }
+
+      if (!viaBridge) {
+        try {
+          await navigator.clipboard.writeText(jsonText);
+        } catch {
+          // ignore
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 260));
+        try {
+          await navigator.clipboard.writeText(safeName);
+        } catch {
+          showToast('err', '写入系统剪贴板失败，请检查浏览器权限');
+          return false;
+        }
+      }
+
+      if (viaBridge) {
+        showToast(
+          'ok',
+          `子流程「${safeName}」已写入顺序剪贴板（${res.stats.compiled_nodes} 组件）：第1次 Ctrl+V 贴名，第2次 Ctrl+V 贴内容`
+        );
+      } else {
+        showToast(
+          'ok',
+          `已复制子流程「${safeName}」与组件（未连桥接：第1次 Ctrl+V 贴名，第2次按 Win+V 选组件 JSON）`
+        );
+      }
+      return true;
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '编译并复制子流程失败');
+      return false;
+    }
+  },
+
+  exportCurrentProjectBundle: async () => {
+    const { detail, showToast } = get();
+    if (!detail) return;
+    try {
+      const bundle = await rpaApi.exportProjectBundle(detail.project.id);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const safeName = (detail.project.name || 'RPA_Project').replace(/[<>:"/\\|?*]/g, '_');
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.rel = 'noopener';
+      a.href = url;
+      a.download = `${safeName}.rpa-project.json`;
+      document.body.appendChild(a);
+      a.click();
+      window.setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 10000);
+      showToast('ok', `已导出完整工程包：${a.download}`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '导出工程失败');
+    }
+  },
+
+  exportCurrentProjectDeliveryZip: async () => {
+    const { detail, showToast } = get();
+    if (!detail) return;
+    try {
+      const { blob, filename } = await rpaApi.exportProjectDeliveryZip(detail.project.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.rel = 'noopener';
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 10000);
+      showToast('ok', `已打包下载完整交付包：${filename}`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '导出交付包失败');
+    }
+  },
+
+  importProjectBundleFile: async (bundle, nameOverride) => {
+    const { showToast } = get();
+    try {
+      const created = await rpaApi.importProjectBundle(bundle, nameOverride);
+      localStorage.setItem(LAST_PROJ_KEY, created.project.id);
+      set((s) => ({
+        projects: [
+          {
+            ...created.project,
+            subflow_count: created.subflows.length,
+            module_count: created.modules.length,
+          },
+          ...s.projects,
+        ],
+        activeProjectId: created.project.id,
+        detail: created,
+        activeCanvasMode: 'main',
+        activeSubflowId: created.subflows[0]?.id || '',
+        selectedNodeIds: [],
+        decompileWarnings: [],
+        lastDecompileStats: null,
+      }));
+      showToast('ok', `已导入完整工程「${created.project.name}」（共 ${created.subflows.length} 个子流程）`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '导入工程失败');
+    }
+  },
+
   closeCompileModal: () => set({ compileResult: null, compileCopied: false }),
 
   decompileAndApplyFlowCopy: async (flowCopy) => {
@@ -625,11 +1301,75 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     confirmed = false,
     useFlowIrSchema = false,
     resetConversation = false,
+    mode = 'normal',
+    targetMessageId,
+    selectedNodeIds: explicitSelectedNodeIds,
+    autoTriggered = false,
+    overrideProjectId,
+    overrideCanvasScope,
+    overrideSubflowId,
+    overrideStage,
+    approvedPlanBrief,
+    orchestratorRequireConfirm: overrideRequireConfirm,
   }) => {
-    const { detail, activeCanvasMode, activeSubflowId, engineMode, selectedModel, isStreaming, showToast } = get();
+    const {
+      detail,
+      activeCanvasMode,
+      activeSubflowId,
+      selectedNodeIds,
+      aiSelectionScopeEnabled,
+      engineMode,
+      selectedModel,
+      executionMode,
+      plannerModel,
+      workerModel,
+      orchestratorRequireConfirm: storeRequireConfirm,
+      isStreaming,
+      showToast,
+    } = get();
     if (!detail || isStreaming) return false;
     const trimmed = message.trim();
-    if (!trimmed && attachments.length === 0) return false;
+    const cleanApprovedBrief = (approvedPlanBrief || '').trim();
+    if (mode === 'normal' && !trimmed && attachments.length === 0 && !cleanApprovedBrief) return false;
+
+    const targetProjectId = overrideProjectId || detail.project.id;
+    const targetScope = overrideCanvasScope || activeCanvasMode;
+    const targetSubflowId =
+      targetScope === 'subflow' ? (overrideSubflowId || activeSubflowId || undefined) : undefined;
+    const targetStage = overrideStage || detail.project.stage;
+
+    const effectiveSelectedIds =
+      mode === 'normal'
+        ? (explicitSelectedNodeIds !== undefined
+            ? explicitSelectedNodeIds
+            : aiSelectionScopeEnabled
+              ? selectedNodeIds
+              : []
+          ).filter((id) => id && id !== 'start')
+        : [];
+
+    const effectiveSelectedLabels: string[] = [];
+    if (effectiveSelectedIds.length > 0) {
+      const selSet = new Set(effectiveSelectedIds);
+      if (targetScope === 'main') {
+        const mfNodes = detail.project.main_flow?.nodes || [];
+        const sfById = new Map(detail.subflows.map((s) => [s.id, s]));
+        for (const mn of mfNodes) {
+          const sid = mn.subflow_id || '';
+          if (selSet.has(mn.id) || (sid && selSet.has(sid))) {
+            const lbl = (sid && sfById.get(sid)?.name) || mn.title || mn.id;
+            if (lbl) effectiveSelectedLabels.push(lbl);
+          }
+        }
+      } else {
+        const targetSf = detail.subflows.find((s) => s.id === targetSubflowId);
+        for (const inNode of targetSf?.flow_ir?.nodes || []) {
+          if (selSet.has(inNode.id)) {
+            effectiveSelectedLabels.push(inNode.title || inNode.id);
+          }
+        }
+      }
+    }
 
     const controller = new AbortController();
     const attMeta = attachments.map((a) => ({
@@ -639,31 +1379,55 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       is_image: a.is_image,
     }));
     const displayUserText =
-      trimmed || `[上传附件: ${attachments.map((a) => a.name).join(', ')}]`;
-    const tempUserMsg: RpaChatMessage = {
-      id: `tmp_u_${Date.now()}`,
-      project_id: detail.project.id,
-      user_id: '',
-      stage: detail.project.stage,
-      role: 'user',
-      content: displayUserText,
-      meta: attMeta.length > 0 ? { attachments: attMeta } : undefined,
-      seq_no: (detail.messages[detail.messages.length - 1]?.seq_no || 0) + 1,
-    };
+      mode === 'regenerate'
+        ? '正在重新生成回答...'
+        : mode === 'continue'
+          ? '正在继续完成并恢复当前工程...'
+          : trimmed || `[上传附件: ${attachments.map((a) => a.name).join(', ')}]`;
+    const tempUserMsg: RpaChatMessage | null =
+      mode === 'normal'
+        ? {
+            id: `tmp_u_${Date.now()}`,
+            project_id: targetProjectId,
+            user_id: '',
+            stage: targetStage,
+            role: 'user',
+            content: displayUserText,
+            meta:
+              attMeta.length > 0 || effectiveSelectedIds.length > 0
+                ? {
+                    ...(attMeta.length > 0 ? { attachments: attMeta } : {}),
+                    ...(effectiveSelectedIds.length > 0
+                      ? {
+                          selected_node_ids: effectiveSelectedIds,
+                          selected_node_labels: effectiveSelectedLabels,
+                        }
+                      : {}),
+                  }
+                : undefined,
+            seq_no: (detail.messages[detail.messages.length - 1]?.seq_no || 0) + 1,
+          }
+        : null;
 
     set({
       isStreaming: true,
       activeTaskId: null,
-      streamingStatusText: '正在校验并派发任务...',
+      streamingStatusText:
+        mode === 'regenerate'
+          ? '正在重新派发推理任务...'
+          : mode === 'continue'
+            ? '正在续接并恢复工程任务...'
+            : '正在校验并派发任务...',
       streamingAssistantText: '',
       streamingUserMsg: tempUserMsg,
       pendingConfirm: null,
       chatAbortController: controller,
     });
 
+    let hadStreamFailure = false;
     try {
       const result = await rpaApi.streamProjectChat(
-        detail.project.id,
+        targetProjectId,
         {
           message: trimmed,
           attachments: attachments.map((a) => ({
@@ -671,15 +1435,29 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
             mime_type: a.mime_type,
             content_base64: a.content_base64,
           })),
-          stage: detail.project.stage,
-          subflow_id: activeCanvasMode === 'subflow' ? activeSubflowId || undefined : undefined,
-          canvas_scope: activeCanvasMode,
+          stage: targetStage,
+          subflow_id: targetSubflowId,
+          canvas_scope: targetScope,
           confirmed,
           engine: engineMode,
           model: selectedModel || undefined,
+          execution_mode: executionMode,
+          planner_model:
+            executionMode === 'orchestrator' ? plannerModel || selectedModel || undefined : undefined,
+          worker_model: executionMode === 'orchestrator' ? workerModel || undefined : undefined,
+          orchestrator_require_confirm:
+            executionMode === 'orchestrator'
+              ? Boolean(
+                  overrideRequireConfirm !== undefined ? overrideRequireConfirm : storeRequireConfirm
+                )
+              : false,
+          approved_plan_brief: cleanApprovedBrief || undefined,
           use_flow_ir_schema: useFlowIrSchema,
           auto_apply_ir: true,
           reset_conversation: resetConversation,
+          mode,
+          target_message_id: targetMessageId,
+          selected_node_ids: effectiveSelectedIds.length > 0 ? effectiveSelectedIds : undefined,
         },
         (evt) => {
           if (evt.task_id) {
@@ -695,6 +1473,13 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
             set({
               streamingStatusText: `完成第 ${(evt.step_index ?? 0) + 1} 步 (${evt.step_type || 'step'})`,
             });
+          } else if (evt.type === 'orchestrator_phase') {
+            set({
+              streamingStatusText:
+                evt.phase === 'planning'
+                  ? `🎯 指挥官规划中 (${evt.planner_label || '高级模型'})...`
+                  : `⚙️ 执行者落地中 (${evt.worker_label || '执行模型'})...`,
+            });
           } else if (evt.type === 'delta') {
             set((s) => ({
               streamingStatusText: '正在流式生成...',
@@ -706,8 +1491,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
               showToast('ok', `已自动更新画布 Flow IR${modCount > 0 ? ` 及 ${modCount} 个模块` : ''}`);
             }
           } else if (evt.type === 'error') {
+            hadStreamFailure = true;
             showToast('err', evt.message || '推理异常');
           } else if (evt.type === 'cancelled') {
+            hadStreamFailure = true;
             showToast('ok', evt.message || '已中止本次推理');
           }
         },
@@ -728,26 +1515,39 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
             findings: result.findings,
             promptHint: result.message,
             useFlowIrSchema,
+            selectedNodeIds: effectiveSelectedIds,
           },
         });
         return false;
       }
 
-      // 刷新完整项目状态（同步最新消息、conversation_id、画布 IR、模块与参数账本）
-      await get().selectProject(detail.project.id);
+      // 静默刷新项目状态，不卸载或覆盖当前查看的画布
+      await get().selectProject(targetProjectId, { silent: true });
       void get().fetchBridgeStatus(false);
       window.setTimeout(() => {
         void get().fetchBridgeStatus(false);
       }, 2200);
-      return true;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        await get().selectProject(detail.project.id);
-      } else {
-        showToast('err', err instanceof Error ? err.message : '发送消息失败');
+
+      if (
+        !hadStreamFailure &&
+        !autoTriggered &&
+        mode === 'normal' &&
+        get().autoDevMode &&
+        !get().autoDevRunning &&
+        targetScope === 'subflow' &&
+        targetStage === 'development'
+      ) {
+        window.setTimeout(() => {
+          void get().startAutoDevQueue({
+            afterSubflowId: targetSubflowId,
+            onlyDraft: true,
+          });
+        }, 500);
       }
-      return false;
-    } finally {
+
+      return !hadStreamFailure;
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
       set({
         isStreaming: false,
         activeTaskId: null,
@@ -756,13 +1556,66 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
         streamingUserMsg: null,
         chatAbortController: null,
       });
+      if (isAbort) {
+        await get().selectProject(targetProjectId, { silent: true });
+      } else {
+        // 若流因网络波动中断，尝试无缝重连后台仍在运行的任务
+        await get().attachActiveTaskIfRunning(targetProjectId);
+        await get().selectProject(targetProjectId, { silent: true });
+        showToast('err', err instanceof Error ? err.message : '连接中断，已尝试同步/恢复当前任务');
+      }
+      return false;
+    } finally {
+      if (get().isStreaming) {
+        set({
+          isStreaming: false,
+          activeTaskId: null,
+          streamingStatusText: '',
+          streamingAssistantText: '',
+          streamingUserMsg: null,
+          chatAbortController: null,
+        });
+      }
     }
+  },
+
+  approveOrchestratorPlan: async (brief, useFlowIrSchema = false) => {
+    const clean = brief.trim();
+    if (!clean) return false;
+    return get().sendChat({
+      message: '已确认执行工单，派发执行模型落地完整 Flow IR 与 Python 模块代码',
+      confirmed: true,
+      approvedPlanBrief: clean,
+      orchestratorRequireConfirm: false,
+      useFlowIrSchema,
+    });
+  },
+
+  regenerateAssistantMessage: async (assistantMsgId, useFlowIrSchema = false) => {
+    return get().sendChat({
+      message: '',
+      mode: 'regenerate',
+      targetMessageId: assistantMsgId,
+      confirmed: true,
+      useFlowIrSchema,
+    });
+  },
+
+  continueInterruptedMessage: async (assistantMsgId, useFlowIrSchema = false) => {
+    return get().sendChat({
+      message: '',
+      mode: 'continue',
+      targetMessageId: assistantMsgId,
+      confirmed: true,
+      useFlowIrSchema,
+    });
   },
 
   dismissPendingConfirm: () => set({ pendingConfirm: null }),
 
   cancelStreamingChat: async () => {
     const { activeTaskId, chatAbortController } = get();
+    get().stopAutoDev();
     if (activeTaskId) {
       try {
         await rpaApi.cancelTask(activeTaskId);

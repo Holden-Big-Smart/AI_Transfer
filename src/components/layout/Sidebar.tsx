@@ -21,11 +21,13 @@ import {
   type LogoIcon,
 } from '../../store/useAuthStore';
 import { useNoteStore } from '../../store/useNoteStore';
+import { useRpaStore } from '../../store/useRpaStore';
 import AvatarModal from '../AvatarModal';
 
 export default function Sidebar() {
   const { currentUser, theme, themes, fetchThemes, noteAutoSave, setTheme, logout } = useAuthStore();
   const { hasUnsavedChanges, requestProtectedAction } = useNoteStore();
+  const autoDevRunning = useRpaStore((s) => s.autoDevRunning);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -145,16 +147,26 @@ export default function Sidebar() {
               to="/rpa-workbench"
               onClick={(e) => handleGuardedNav(e, '/rpa-workbench')}
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center py-3 rounded-xl transition-all ${
+                `flex flex-col items-center justify-center py-3 rounded-xl transition-all relative ${
                   isActive
                     ? 'bg-blue-600/15 text-blue-400 font-medium'
                     : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-200'
                 }`
               }
-              title="RPA 自动化工作台"
+              title={
+                autoDevRunning
+                  ? 'RPA 自动化工作台（后台自动连续开发运行中）'
+                  : 'RPA 自动化工作台'
+              }
             >
               <Workflow size={20} className="mb-1" />
               <span className="text-[10px]">RPA</span>
+              {autoDevRunning && (
+                <span
+                  className="w-2 h-2 rounded-full bg-emerald-400 absolute top-2 right-2.5 animate-pulse"
+                  title="RPA 后台自动开发运行中"
+                />
+              )}
             </NavLink>
           )}
 

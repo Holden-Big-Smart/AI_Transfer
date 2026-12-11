@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """单元测试：Phase 2 SQLite 建表、5 层骨架、敏感扫描、分阶段 Prompt 及附件文档解析。"""
 
+import ast
 import base64
+import builtins
 import io
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -27,7 +30,7 @@ from app.rpa.db import init_rpa_tables
 from app.rpa.flow_builder import compile_flow_ir
 from app.rpa.prompts import build_rpa_chat_prompt
 from app.rpa.sensitive_scanner import scan_sensitive_prompt
-from app.rpa.skeleton import build_default_skeleton
+from app.rpa.skeleton import build_default_main_flow, build_default_skeleton, normalize_subflow_name
 import agy_bridge
 
 
@@ -108,6 +111,31 @@ class TestRPAPhase2Backend(unittest.TestCase):
         self.assertEqual([s["layer_code"] for s in sk["subflows"]], ["00", "01", "02", "98", "99"])
         self.assertGreaterEqual(len(sk["configs"]), 5)
         self.assertEqual(len(sk["modules"]), 2)
+        for sf in sk["subflows"]:
+            self.assertFalse(sf["name"][0].isdigit(), f"子流程不能数字开头: {sf['name']}")
+            self.assertTrue(sf["name"].startswith("sf_"))
+            self.assertRegex(sf["name"], r"^[a-z][a-z0-9_]*$", f"子流程必须为纯英文小写蛇形命名: {sf['name']}")
+
+        self.assertEqual(normalize_subflow_name("02_登录系统"), "sf_02_login")
+        self.assertEqual(normalize_subflow_name("sf_02_登录系统"), "sf_02_login")
+        self.assertEqual(normalize_subflow_name("00_初始化与环境校验"), "sf_00_init_env")
+        self.assertEqual(normalize_subflow_name("", "01"), "sf_01_subflow")
+        self.assertEqual(normalize_subflow_name("sf_03_batch_forward"), "sf_03_batch_forward")
+        self.assertEqual(normalize_subflow_name("02_login_export"), "sf_02_login_export")
+        self.assertEqual(normalize_subflow_name("outlook_prepare"), "outlook_prepare")
+
+        # 验证历史数字开头子流程在 init_rpa_tables 时自动迁移加 sf_ 前缀
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        init_rpa_tables(conn)
+        conn.execute(
+            "INSERT INTO rpa_subflows (id, project_id, layer_code, name) VALUES ('sf_legacy_1', 'p1', '02', '02_历史旧子流程')"
+        )
+        conn.commit()
+        init_rpa_tables(conn)
+        migrated_name = conn.execute("SELECT name FROM rpa_subflows WHERE id = 'sf_legacy_1'").fetchone()["name"]
+        self.assertEqual(migrated_name, "sf_02_历史旧子流程")
+        conn.close()
 
         for sf in sk["subflows"]:
             res = compile_flow_ir({"subflow": sf["flow_ir"]}, pro_dir="D:/RPA/Project/Test", strict_hardcode=True)
@@ -150,6 +178,47 @@ class TestRPAPhase2Backend(unittest.TestCase):
         self.assertIn("需求手册.docx", prompt)
         self.assertIn("6 要素中文文档字符串", prompt)
         self.assertIn("Flow IR 1.0", prompt)
+
+    def test_selection_scoped_prompt_builder(self) -> None:
+        sk = build_default_skeleton("框选定向测试")
+        sf0 = {
+            "id": "rpa_sf_00",
+            "layer_code": "00",
+            "name": sk["subflows"][0]["name"],
+            "description": sk["subflows"][0]["description"],
+            "inputs": sk["subflows"][0]["inputs"],
+            "outputs": sk["subflows"][0]["outputs"],
+            "flow_ir": sk["subflows"][0]["flow_ir"],
+        }
+        sub_prompt = build_rpa_chat_prompt(
+            stage="development",
+            user_message="给这个加载配置节点加个重试逻辑",
+            project={"name": "框选定向测试", "pro_dir": "D:/RPA/Project/Sel"},
+            active_subflow=sf0,
+            configs=sk["configs"],
+            modules=sk["modules"],
+            canvas_scope="subflow",
+            selected_node_ids=["start", "n1"],
+        )
+        self.assertIn("用户框选定向修改目标", sub_prompt)
+        self.assertIn("加载配置并校验环境", sub_prompt)
+        self.assertIn("modules/config_loader.py", sub_prompt)
+
+        main_flow = build_default_main_flow([sf0])
+        main_prompt = build_rpa_chat_prompt(
+            stage="development",
+            user_message="调整这个子流程的输出字段",
+            project={"name": "框选定向测试", "pro_dir": "D:/RPA/Project/Sel"},
+            active_subflow=sf0,
+            configs=sk["configs"],
+            modules=sk["modules"],
+            canvas_scope="main",
+            all_subflows=[sf0],
+            main_flow=main_flow,
+            selected_node_ids=["rpa_sf_00"],
+        )
+        self.assertIn("Main 画布框选定向修改目标", main_prompt)
+        self.assertIn(sf0["name"], main_prompt)
 
     def test_docx_xlsx_and_image_attachment_processing(self) -> None:
         docx_bytes = _make_sample_docx_bytes()
@@ -216,6 +285,99 @@ class TestRPAPhase2Backend(unittest.TestCase):
 
             agy_bridge.cleanup_task_attachments(attach_dir)
             self.assertFalse(Path(attach_dir).exists())
+
+    def test_export_bundle_route_has_no_undefined_symbols(self) -> None:
+        rpa_router_path = CLOUD_ROOT / "app" / "rpa" / "routers" / "projects.py"
+        src = rpa_router_path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(rpa_router_path))
+
+        module_defs = set(dir(builtins))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                module_defs.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        module_defs.add(t.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                module_defs.add(node.target.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    module_defs.add(alias.asname or alias.name.split(".")[0])
+
+        target_fn = None
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "export_rpa_project_bundle":
+                target_fn = node
+                break
+        self.assertIsNotNone(target_fn)
+        assert target_fn is not None
+
+        local_defs = {arg.arg for arg in target_fn.args.args}
+        for sub in ast.walk(target_fn):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                local_defs.add(sub.id)
+            elif isinstance(sub, ast.comprehension):
+                for tgt in ast.walk(sub.target):
+                    if isinstance(tgt, ast.Name):
+                        local_defs.add(tgt.id)
+
+        known = module_defs | local_defs
+        loaded_names = {
+            sub.id for sub in ast.walk(target_fn) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+        }
+        missing = sorted(loaded_names - known)
+        self.assertEqual(missing, [], f"export_rpa_project_bundle 存在未定义变量: {missing}")
+        self.assertNotIn("req", loaded_names)
+        self.assertNotIn("project_dict", loaded_names)
+        self.assertNotIn("active_subflow", loaded_names)
+
+    def test_split_rpa_routers_have_no_undefined_symbols(self) -> None:
+        router_files = sorted((CLOUD_ROOT / "app" / "rpa" / "routers").glob("*.py"))
+        self.assertGreaterEqual(len(router_files), 6)
+        for rf in router_files:
+            src = rf.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(rf))
+            module_defs = set(dir(builtins))
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    module_defs.add(node.name)
+                elif isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            module_defs.add(t.id)
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    module_defs.add(node.target.id)
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for alias in node.names:
+                        module_defs.add(alias.asname or alias.name.split(".")[0])
+
+            for fn in tree.body:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                local_defs = set()
+                for sub in ast.walk(fn):
+                    if isinstance(sub, ast.arg):
+                        local_defs.add(sub.arg)
+                    elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        local_defs.add(sub.name)
+                    elif isinstance(sub, ast.ExceptHandler) and sub.name:
+                        local_defs.add(sub.name)
+                    elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        for alias in sub.names:
+                            local_defs.add(alias.asname or alias.name.split(".")[0])
+                    elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                        local_defs.add(sub.id)
+                    elif isinstance(sub, ast.comprehension):
+                        for tgt in ast.walk(sub.target):
+                            if isinstance(tgt, ast.Name):
+                                local_defs.add(tgt.id)
+                known = module_defs | local_defs
+                loaded_names = {
+                    sub.id for sub in ast.walk(fn) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+                }
+                missing = sorted(loaded_names - known)
+                self.assertEqual(missing, [], f"{rf.name}:{fn.name} 存在未定义变量: {missing}")
 
 
 if __name__ == "__main__":

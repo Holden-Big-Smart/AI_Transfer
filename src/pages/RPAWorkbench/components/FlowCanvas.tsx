@@ -1,5 +1,5 @@
 // src/pages/RPAWorkbench/components/FlowCanvas.tsx
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ReactFlow,
   Background,
@@ -7,6 +7,7 @@ import {
   MiniMap,
   Panel,
   addEdge,
+  SelectionMode,
   useNodesState,
   useEdgesState,
   type Edge,
@@ -28,6 +29,10 @@ import {
   AlertTriangle,
   Send,
   ArrowLeft,
+  CheckSquare,
+  Download,
+  Sparkles,
+  Undo2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import { rpaApi } from '../../../utils/rpaApi';
@@ -59,7 +64,8 @@ function autoLayoutWithDagre(
   g.setGraph({ rankdir: 'LR', nodesep: 60, ranksep: 95 });
 
   for (const n of nodes) {
-    g.setNode(n.id, { width: 235, height: 96 });
+    const isStart = n.data.irNode.type === 'start';
+    g.setNode(n.id, { width: isStart ? 104 : 235, height: isStart ? 44 : 96 });
   }
   for (const e of edges) {
     g.setEdge(e.source, e.target);
@@ -68,14 +74,41 @@ function autoLayoutWithDagre(
 
   return nodes.map((n) => {
     const pos = g.node(n.id);
+    const isStart = n.data.irNode.type === 'start';
     return {
       ...n,
       position: {
-        x: Math.round((pos?.x || 0) - 117),
-        y: Math.round((pos?.y || 0) - 48),
+        x: Math.round((pos?.x || 0) - (isStart ? 52 : 117)),
+        y: Math.round((pos?.y || 0) - (isStart ? 22 : 48)),
       },
     };
   });
+}
+
+interface SubflowUndoSnapshot {
+  nodes: RpaCanvasNode[];
+  edges: Edge[];
+}
+
+function cloneSubflowSnapshot(curNodes: RpaCanvasNode[], curEdges: Edge[]): SubflowUndoSnapshot {
+  return {
+    nodes: curNodes.map((n) => ({
+      ...n,
+      position: { x: n.position.x, y: n.position.y },
+      data: {
+        ...n.data,
+        irNode: {
+          ...n.data.irNode,
+          params: { ...(n.data.irNode.params || {}) },
+          pos: { ...n.data.irNode.pos },
+        },
+      },
+    })),
+    edges: curEdges.map((e) => ({
+      ...e,
+      style: e.style ? { ...e.style } : undefined,
+    })),
+  };
 }
 
 function irToCanvasNodes(
@@ -87,6 +120,7 @@ function irToCanvasNodes(
   return list.map((n, idx) => ({
     id: n.id,
     type: 'rpaNode',
+    deletable: n.type !== 'start',
     position: {
       x: Number(n.pos?.x ?? 120 + idx * 240),
       y: Number(n.pos?.y ?? 140),
@@ -138,6 +172,8 @@ export default function FlowCanvas() {
     saveSubflowIr,
     compileSelectionToClipboard,
     decompileAndApplyFlowCopy,
+    exportCurrentProjectBundle,
+    triggerAiModifySelection,
     updateProjectMeta,
     sendChat,
     fetchKbAssets,
@@ -161,6 +197,7 @@ export default function FlowCanvas() {
 
   const [nodes, setNodes, onNodesChange] = useNodesState<RpaCanvasNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [dirtyForIr, setDirtyForIr] = useState<RpaSubflowIr | undefined>(undefined);
   const dirty = Boolean(activeSubflow?.flow_ir && dirtyForIr === activeSubflow.flow_ir);
 
@@ -201,6 +238,85 @@ export default function FlowCanvas() {
     setSlicePreview(null);
     setL4RecordOpen(false);
     setContextMenu(null);
+  }, []);
+
+  const undoScopeKey = `${detail?.project.id || ''}:${activeSubflowId}`;
+  const historyRef = useRef<SubflowUndoSnapshot[]>([]);
+  const historyScopeRef = useRef<string>('');
+  const [undoState, setUndoState] = useState<{ scopeKey: string; count: number }>({
+    scopeKey: '',
+    count: 0,
+  });
+  const undoCount = undoState.scopeKey === undoScopeKey ? undoState.count : 0;
+
+  const pushUndoSnapshot = useCallback(
+    (curNodes: RpaCanvasNode[], curEdges: Edge[]) => {
+      if (historyScopeRef.current !== undoScopeKey) {
+        historyRef.current = [];
+        historyScopeRef.current = undoScopeKey;
+      }
+      const stack = historyRef.current;
+      stack.push(cloneSubflowSnapshot(curNodes, curEdges));
+      if (stack.length > 50) {
+        stack.shift();
+      }
+      setUndoState({ scopeKey: undoScopeKey, count: stack.length });
+    },
+    [undoScopeKey]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (historyScopeRef.current !== undoScopeKey || historyRef.current.length === 0) {
+      return;
+    }
+    const snap = historyRef.current.pop();
+    if (!snap) return;
+    setUndoState({ scopeKey: undoScopeKey, count: historyRef.current.length });
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setEditingTarget(null);
+    setContextMenu(null);
+    setDirtyForIr(activeSubflow?.flow_ir);
+    showToast(
+      'ok',
+      historyRef.current.length > 0
+        ? `已撤销上一步操作（还可撤销 ${historyRef.current.length} 步）`
+        : '已撤销上一步操作'
+    );
+  }, [undoScopeKey, setNodes, setEdges, activeSubflow?.flow_ir, showToast]);
+
+  const undoRef = useRef(handleUndo);
+  useEffect(() => {
+    undoRef.current = handleUndo;
+  }, [handleUndo]);
+
+  const modalOpenRef = useRef(false);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(pasteModalOpen || debugTargetNodeId);
+  }, [pasteModalOpen, debugTargetNodeId]);
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') {
+        return;
+      }
+      if (modalOpenRef.current) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() || '';
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable ||
+        Boolean(target?.closest('.cm-editor'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      undoRef.current();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, []);
 
   // 子流程切换或服务端 IR 更新时同步到画布
@@ -247,12 +363,14 @@ export default function FlowCanvas() {
   };
 
   const handleAutoLayout = () => {
+    pushUndoSnapshot(nodes, edges);
     setNodes((prev) => autoLayoutWithDagre(prev, edges));
     setDirtyForIr(activeSubflow?.flow_ir);
   };
 
   const handleConnect = useCallback(
     (connection: Connection) => {
+      pushUndoSnapshot(nodes, edges);
       setEdges((eds) =>
         addEdge(
           {
@@ -264,15 +382,53 @@ export default function FlowCanvas() {
       );
       setDirtyForIr(activeSubflow?.flow_ir);
     },
-    [setEdges, activeSubflow?.flow_ir]
+    [nodes, edges, pushUndoSnapshot, setEdges, activeSubflow?.flow_ir]
   );
 
   const handleSelectionChange = useCallback(
-    ({ nodes: selNodes }: OnSelectionChangeParams) => {
+    ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
       setSelectedNodeIds(selNodes.map((n) => n.id));
+      setSelectedEdgeIds(selEdges.map((e) => e.id));
     },
     [setSelectedNodeIds]
   );
+
+  const handleDeleteSelected = useCallback(() => {
+    const delNodeIds = selectedNodeIds.filter((id) => id !== 'start');
+    const delEdgeIds = [...selectedEdgeIds];
+    if (delNodeIds.length === 0 && delEdgeIds.length === 0) {
+      if (selectedNodeIds.includes('start')) {
+        showToast('err', '「开始」节点为流程起点，不可删除');
+      }
+      return;
+    }
+    const delNodeSet = new Set(delNodeIds);
+    const delEdgeSet = new Set(delEdgeIds);
+    pushUndoSnapshot(nodes, edges);
+    setNodes((prev) => prev.filter((n) => !delNodeSet.has(n.id)));
+    setEdges((prev) =>
+      prev.filter(
+        (e) => !delEdgeSet.has(e.id) && !delNodeSet.has(e.source) && !delNodeSet.has(e.target)
+      )
+    );
+    if (editingNodeId && delNodeSet.has(editingNodeId)) setEditingTarget(null);
+    setContextMenu(null);
+    setSelectedNodeIds([]);
+    setSelectedEdgeIds([]);
+    setDirtyForIr(activeSubflow?.flow_ir);
+  }, [
+    selectedNodeIds,
+    selectedEdgeIds,
+    nodes,
+    edges,
+    pushUndoSnapshot,
+    setNodes,
+    setEdges,
+    editingNodeId,
+    setSelectedNodeIds,
+    activeSubflow?.flow_ir,
+    showToast,
+  ]);
 
   const handleAddQuickNode = (tpl: { type: string; title: string; params: Record<string, unknown> }) => {
     const nextNum = nodes.length + 1;
@@ -306,11 +462,21 @@ export default function FlowCanvas() {
         onRequestDebug: openDebugModal,
       },
     };
+    pushUndoSnapshot(nodes, edges);
     setNodes((prev) => [...prev, newNode]);
     setDirtyForIr(activeSubflow?.flow_ir);
   };
 
+  const handleSelectAll = useCallback(() => {
+    setNodes((prev) => prev.map((n) => ({ ...n, selected: true })));
+    setSelectedNodeIds(nodes.map((n) => n.id));
+  }, [nodes, setNodes, setSelectedNodeIds]);
+
   const handleOpenNodeEdit = (node: RpaCanvasNode) => {
+    if (node.data.irNode.type === 'start') {
+      setEditingTarget(null);
+      return;
+    }
     setEditingTarget({ subflowId: activeSubflowId, nodeId: node.id });
     setEditTitle(node.data.irNode.title || '');
     setEditNote(node.data.irNode.note || '');
@@ -328,6 +494,7 @@ export default function FlowCanvas() {
       return;
     }
 
+    pushUndoSnapshot(nodes, edges);
     setNodes((prev) =>
       prev.map((n) => {
         if (n.id !== editingNodeId) return n;
@@ -351,6 +518,13 @@ export default function FlowCanvas() {
   };
 
   const handleDeleteNode = (nodeId: string) => {
+    const targetNode = nodes.find((n) => n.id === nodeId);
+    if (nodeId === 'start' || targetNode?.data.irNode.type === 'start') {
+      showToast('err', '「开始」节点为流程起点，不可删除');
+      setContextMenu(null);
+      return;
+    }
+    pushUndoSnapshot(nodes, edges);
     setNodes((prev) => prev.filter((n) => n.id !== nodeId));
     setEdges((prev) => prev.filter((e) => e.source !== nodeId && e.target !== nodeId));
     setDirtyForIr(activeSubflow?.flow_ir);
@@ -440,6 +614,16 @@ export default function FlowCanvas() {
       tabIndex={0}
       onPaste={(e) => void handleCanvasPaste(e)}
       onClick={() => setContextMenu(null)}
+      onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+            e.preventDefault();
+            handleSelectAll();
+          }
+        }
+      }}
       style={{ backgroundColor: 'var(--bg-base)' }}
       className="flex-1 h-full relative focus:outline-none overflow-hidden"
     >
@@ -448,17 +632,35 @@ export default function FlowCanvas() {
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        panOnDrag={[2]}
+        selectionOnDrag
+        selectionMode={SelectionMode.Partial}
+        onPaneContextMenu={(e) => e.preventDefault()}
+        onNodeDragStart={() => pushUndoSnapshot(nodes, edges)}
         onNodesChange={(changes) => {
+          const removeChanges = changes.getByType('remove');
+          if (removeChanges.length > 0) {
+            const hasStart = removeChanges.some((c) => {
+              const found = nodes.find((n) => n.id === c.id);
+              return c.id === 'start' || found?.data.irNode.type === 'start';
+            });
+            if (hasStart) {
+              showToast('err', '「开始」节点为流程起点，不可删除');
+              return;
+            }
+            pushUndoSnapshot(nodes, edges);
+          }
           onNodesChange(changes);
-          if (changes.getByType('position').length > 0 || changes.getByType('remove').length > 0) {
+          if (changes.getByType('position').length > 0 || removeChanges.length > 0) {
             setDirtyForIr(activeSubflow?.flow_ir);
           }
         }}
         onEdgesChange={(changes) => {
-          onEdgesChange(changes);
           if (changes.getByType('remove').length > 0) {
+            pushUndoSnapshot(nodes, edges);
             setDirtyForIr(activeSubflow?.flow_ir);
           }
+          onEdgesChange(changes);
         }}
         onConnect={handleConnect}
         onSelectionChange={handleSelectionChange}
@@ -512,6 +714,20 @@ export default function FlowCanvas() {
             </span>
           </button>
 
+          {selectedNodeIds.some((id) => id !== 'start') && (
+            <button
+              type="button"
+              onClick={triggerAiModifySelection}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shadow-md"
+              title="将框选的画布节点及关联 Python 模块设为定向修改目标交由 AI 改造"
+            >
+              <Sparkles size={13} />
+              <span>
+                AI 修改选中({selectedNodeIds.filter((id) => id !== 'start').length})
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setPasteModalOpen(true)}
@@ -529,6 +745,37 @@ export default function FlowCanvas() {
 
           <button
             type="button"
+            onClick={handleSelectAll}
+            disabled={nodes.length === 0}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
+            title="全选当前画布所有组件 (Ctrl+A)，左键框选、右键拖动画布"
+          >
+            <CheckSquare size={13} />
+            <span>全选</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void exportCurrentProjectBundle()}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 shadow-sm"
+            title="导出完整工程（含 Main、全部子流程与模块源码）"
+          >
+            <Download size={13} />
+            <span>导出工程</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleAutoLayout}
             disabled={nodes.length === 0}
             style={{
@@ -540,6 +787,41 @@ export default function FlowCanvas() {
           >
             <LayoutGrid size={13} />
             <span>自动排版</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoCount === 0}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
+            title="撤销上一步画布操作（含自动排版、移动、连线与删除，快捷键 Ctrl+Z）"
+          >
+            <Undo2 size={13} />
+            <span>撤销{undoCount > 0 ? `(${undoCount})` : ''}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDeleteSelected}
+            disabled={
+              selectedNodeIds.filter((id) => id !== 'start').length === 0 &&
+              selectedEdgeIds.length === 0
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-300 text-xs font-medium shadow-sm transition-colors"
+            title="删除画布中框选/点选的组件或连线（「开始」节点不可删除）"
+          >
+            <Trash2 size={13} />
+            <span>
+              删除选中
+              {selectedNodeIds.filter((id) => id !== 'start').length + selectedEdgeIds.length > 0
+                ? `(${selectedNodeIds.filter((id) => id !== 'start').length + selectedEdgeIds.length})`
+                : ''}
+            </span>
           </button>
 
           <button
@@ -741,22 +1023,30 @@ export default function FlowCanvas() {
           className="fixed z-50 w-44 rounded-xl border shadow-2xl p-1.5 text-xs"
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            type="button"
-            onClick={() => openDebugModal(contextMenu.nodeId)}
-            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-rose-500/15 text-rose-400 text-left"
-          >
-            <Bug size={13} />
-            <span>发起故障切片排错</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleDeleteNode(contextMenu.nodeId)}
-            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-gray-700/40 text-left"
-          >
-            <Trash2 size={13} />
-            <span>删除此节点</span>
-          </button>
+          {nodes.find((n) => n.id === contextMenu.nodeId)?.data.irNode.type === 'start' ? (
+            <div style={{ color: 'var(--text-muted)' }} className="px-2.5 py-1.5 text-[11px]">
+              「开始」为固定起点，不可删除
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => openDebugModal(contextMenu.nodeId)}
+                className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-rose-500/15 text-rose-400 text-left"
+              >
+                <Bug size={13} />
+                <span>发起故障切片排错</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteNode(contextMenu.nodeId)}
+                className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-gray-700/40 text-left"
+              >
+                <Trash2 size={13} />
+                <span>删除此节点</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 

@@ -39,14 +39,8 @@ if sys.platform != "win32":
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
-# 声明 DPI 感知，防止 125%/150%/200% 缩放导致鼠标坐标偏移
-try:
-    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
-except Exception:
-    try:
-        user32.SetProcessDPIAware()
-    except Exception:
-        pass
+# 声明 Per-Monitor DPI 感知，防止 125%/150%/200% 缩放导致鼠标坐标偏移
+uia_capturer.enable_windows_dpi_awareness()
 
 ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
@@ -590,6 +584,8 @@ class LocalControlServer:
                 self.on_log(
                     f"已拾取控件: {element.get('name')} ({element.get('process_name') or '未知进程'})"
                 )
+                if element.get("elevation_warning"):
+                    self.on_log(f"[权限提示] {element.get('elevation_warning')}")
                 if self.on_capture_result:
                     self.on_capture_result(element, None)
             except Exception as exc:

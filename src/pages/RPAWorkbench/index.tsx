@@ -1,5 +1,5 @@
 // src/pages/RPAWorkbench/index.tsx
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import {
   Workflow,
   Plus,
@@ -15,6 +15,11 @@ import {
   Sparkles,
   ShieldCheck,
   Layers,
+  Activity,
+  Download,
+  Upload,
+  KeyRound,
+  Package,
 } from 'lucide-react';
 import { useRpaStore } from '../../store/useRpaStore';
 import { rpaApi } from '../../utils/rpaApi';
@@ -25,9 +30,74 @@ import MainFlowCanvas from './components/MainFlowCanvas';
 import RightDrawer from './components/RightDrawer';
 import CompileResultModal from './components/CompileResultModal';
 import ExportManualModal from './components/ExportManualModal';
-import type { RpaEngineMode, RpaLegacyCandidate, RpaSubflowItem } from '../../types/rpa';
+import ServiceLogModal from './components/ServiceLogModal';
+import ModelProviderModal from './components/ModelProviderModal';
+import { normalizeSubflowName, type RpaEngineMode, type RpaLegacyCandidate, type RpaSubflowItem } from '../../types/rpa';
 
-export default function RPAWorkbench() {
+class RpaErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error): { error: Error } {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[RPAWorkbench] 渲染异常:', error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          style={{ backgroundColor: 'var(--bg-base)', color: 'var(--text-primary)' }}
+          className="flex-1 h-full flex items-center justify-center p-6"
+        >
+          <div
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+            className="max-w-lg w-full rounded-2xl border p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
+              <AlertTriangle size={18} />
+              <span>RPA 工作台视图出现异常</span>
+            </div>
+            <p
+              style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-input)' }}
+              className="text-xs font-mono p-3 rounded-xl break-all border border-rose-500/25"
+            >
+              {this.state.error.message || '未知渲染错误'}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ error: null })}
+                className="px-3 py-1.5 rounded-lg border border-gray-600 text-xs hover:border-blue-500"
+              >
+                尝试恢复
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+              >
+                <RefreshCw size={12} />
+                <span>重新加载页面</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RPAWorkbenchInner() {
   const {
     projects,
     isLoadingProjects,
@@ -40,6 +110,8 @@ export default function RPAWorkbench() {
     activeSubflowId,
     bridgeStatus,
     engineMode,
+    autoDevRunning,
+    autoDevProgress,
     compileResult,
     compileCopied,
     toast,
@@ -52,8 +124,13 @@ export default function RPAWorkbench() {
     enterMainCanvas,
     enterSubflowCanvas,
     setEngineMode,
+    modelProviders,
+    fetchModelProviders,
     toggleSubflowAcceptance,
     createSubflow,
+    exportCurrentProjectBundle,
+    exportCurrentProjectDeliveryZip,
+    importProjectBundleFile,
     closeCompileModal,
     fetchKbAssets,
     showToast,
@@ -72,8 +149,11 @@ export default function RPAWorkbench() {
   const [newSfInputsText, setNewSfInputsText] = useState('');
   const [newSfOutputsText, setNewSfOutputsText] = useState('');
 
-  // Phase 3: Flow-to-Doc 手册弹窗 & 验收沉淀至知识库确认弹窗
+  // Phase 3: Flow-to-Doc 手册弹窗 & 验收沉淀至知识库确认弹窗 & 服务日志弹窗 & 外部模型 API 弹窗
   const [exportManualOpen, setExportManualOpen] = useState(false);
+  const [serviceLogOpen, setServiceLogOpen] = useState(false);
+  const [modelProviderOpen, setModelProviderOpen] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
   const [promotePromptState, setPromotePromptState] = useState<{
     subflow: RpaSubflowItem;
     candidates: RpaLegacyCandidate[];
@@ -89,11 +169,12 @@ export default function RPAWorkbench() {
   useEffect(() => {
     void fetchProjects(true);
     void fetchBridgeStatus();
+    void fetchModelProviders();
     const timer = window.setInterval(() => {
       void fetchBridgeStatus();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [fetchProjects, fetchBridgeStatus]);
+  }, [fetchProjects, fetchBridgeStatus, fetchModelProviders]);
 
   const handleCreateProject = async () => {
     const clean = newProjName.trim();
@@ -110,8 +191,8 @@ export default function RPAWorkbench() {
   };
 
   const handleCreateSubflow = async () => {
-    const clean = newSfName.trim();
-    if (!clean) return;
+    const clean = normalizeSubflowName(newSfName.trim(), newSfLayer);
+    if (!newSfName.trim()) return;
     const parseNames = (raw: string) =>
       raw
         .split(/[,，\n]/)
@@ -231,8 +312,66 @@ export default function RPAWorkbench() {
             <span>新建项目</span>
           </button>
 
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".json,.rpa-project.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (!file) return;
+              void file.text().then(async (txt) => {
+                try {
+                  const parsed = JSON.parse(txt) as Record<string, unknown>;
+                  await importProjectBundleFile(parsed);
+                } catch {
+                  showToast('err', '导入工程失败：文件不是有效的 .rpa-project.json');
+                }
+              });
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => importFileRef.current?.click()}
+            style={{
+              backgroundColor: 'var(--bg-panel)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:border-blue-500/60"
+            title="从导出的 .rpa-project.json 文件完整导入 RPA 工程"
+          >
+            <Upload size={13} />
+            <span>导入工程</span>
+          </button>
+
           {detail && (
             <>
+              <button
+                type="button"
+                onClick={() => void exportCurrentProjectBundle()}
+                style={{
+                  backgroundColor: 'var(--bg-panel)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-primary)',
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:border-blue-500/60"
+                title="一键导出完整工程（含 Main、全量子流程、模块源码与参数账本）"
+              >
+                <Download size={13} />
+                <span>导出工程</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void exportCurrentProjectDeliveryZip()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/18 border border-blue-500/40 text-blue-300 hover:bg-blue-600/28 text-xs font-medium"
+                title="一键打包标准交付压缩包（config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + README）"
+              >
+                <Package size={13} />
+                <span>交付包 (.zip)</span>
+              </button>
               <div className="flex items-center gap-1 text-xs">
                 <span style={{ color: 'var(--text-muted)' }}>ProDir:</span>
                 <input
@@ -263,6 +402,36 @@ export default function RPAWorkbench() {
               >
                 <BookOpen size={13} />
                 <span>生成手册</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setServiceLogOpen(true)}
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-secondary)',
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border hover:border-blue-500/50 hover:text-blue-400 text-xs font-medium"
+                title="查看服务调用日志（默认保留 1 天自动删除）"
+              >
+                <Activity size={13} />
+                <span>服务日志</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModelProviderOpen(true)}
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: modelProviders.length > 0 ? 'rgba(139, 92, 246, 0.45)' : 'var(--border-main)',
+                  color: modelProviders.length > 0 ? '#c4b5fd' : 'var(--text-secondary)',
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border hover:border-violet-500/60 hover:text-violet-300 text-xs font-medium"
+                title="配置并保存外部模型 API（DeepSeek / Qwen / Kimi / OpenRouter / Claude 等）"
+              >
+                <KeyRound size={13} />
+                <span>模型 API{modelProviders.length > 0 ? ` (${modelProviders.length})` : ''}</span>
               </button>
 
               <button
@@ -374,9 +543,15 @@ export default function RPAWorkbench() {
                 <button
                   type="button"
                   onClick={() => enterSubflowCanvas(sf.id)}
-                  className="text-left"
+                  className="text-left inline-flex items-center gap-1.5"
                 >
-                  {sf.name}
+                  {autoDevRunning && autoDevProgress?.currentSubflowId === sf.id && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0"
+                      title="自动连续开发正在执行此子流程"
+                    />
+                  )}
+                  <span>{sf.name}</span>
                 </button>
                 <button
                   type="button"
@@ -446,7 +621,7 @@ export default function RPAWorkbench() {
         </div>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          <StageChatPanel />
+          <StageChatPanel onOpenModelProviders={() => setModelProviderOpen(true)} />
           {activeCanvasMode === 'main' ? <MainFlowCanvas /> : <FlowCanvas />}
           <RightDrawer />
         </div>
@@ -559,13 +734,18 @@ export default function RPAWorkbench() {
                 <option value="98">98 层 - 后置扩展钩子</option>
                 <option value="99">99 层 - 全局异常与清理</option>
               </select>
-              <input
-                value={newSfName}
-                onChange={(e) => setNewSfName(e.target.value)}
-                placeholder="例如：02_登录并导出报表"
-                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
-                className="w-full rounded-xl border px-3 py-2"
-              />
+              <div>
+                <input
+                  value={newSfName}
+                  onChange={(e) => setNewSfName(e.target.value)}
+                  placeholder="例如：sf_02_登录并导出报表（禁止数字开头）"
+                  style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
+                  className="w-full rounded-xl border px-3 py-2"
+                />
+                <p style={{ color: 'var(--text-muted)' }} className="text-[10px] mt-1 px-0.5">
+                  命名不可数字开头；若以数字开头，保存时将自动添加 <code className="text-blue-400">sf_</code> 前缀。
+                </p>
+              </div>
               <textarea
                 value={newSfDesc}
                 onChange={(e) => setNewSfDesc(e.target.value)}
@@ -694,6 +874,26 @@ export default function RPAWorkbench() {
           </div>
         </div>
       )}
+
+      {/* 服务调用日志排查弹窗 */}
+      <ServiceLogModal
+        open={serviceLogOpen}
+        onClose={() => setServiceLogOpen(false)}
+      />
+
+      {/* 自定义外部模型 API 管理弹窗 */}
+      <ModelProviderModal
+        open={modelProviderOpen}
+        onClose={() => setModelProviderOpen(false)}
+      />
     </div>
+  );
+}
+
+export default function RPAWorkbench() {
+  return (
+    <RpaErrorBoundary>
+      <RPAWorkbenchInner />
+    </RpaErrorBoundary>
   );
 }

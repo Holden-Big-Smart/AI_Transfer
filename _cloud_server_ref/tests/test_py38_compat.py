@@ -9,29 +9,22 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLOUD_ROOT = REPO_ROOT / "_cloud_server_ref"
 
-TARGET_PY_FILES = [
+STATIC_PY_FILES = [
     CLOUD_ROOT / "app" / "config.py",
     CLOUD_ROOT / "app" / "database.py",
     CLOUD_ROOT / "app" / "main.py",
     CLOUD_ROOT / "app" / "utils" / "security.py",
     CLOUD_ROOT / "app" / "routers" / "rpa.py",
-    CLOUD_ROOT / "app" / "rpa" / "__init__.py",
-    CLOUD_ROOT / "app" / "rpa" / "component_registry.py",
-    CLOUD_ROOT / "app" / "rpa" / "flow_decompiler.py",
-    CLOUD_ROOT / "app" / "rpa" / "flow_builder.py",
-    CLOUD_ROOT / "app" / "rpa" / "debug_slicer.py",
-    CLOUD_ROOT / "app" / "rpa" / "agy_parser.py",
-    CLOUD_ROOT / "app" / "rpa" / "attachment_parser.py",
-    CLOUD_ROOT / "app" / "rpa" / "schemas.py",
-    CLOUD_ROOT / "app" / "rpa" / "redis_bridge.py",
-    CLOUD_ROOT / "app" / "rpa" / "db.py",
-    CLOUD_ROOT / "app" / "rpa" / "skeleton.py",
-    CLOUD_ROOT / "app" / "rpa" / "sensitive_scanner.py",
-    CLOUD_ROOT / "app" / "rpa" / "prompts.py",
-    CLOUD_ROOT / "app" / "rpa" / "kb_engine.py",
-    CLOUD_ROOT / "app" / "rpa" / "doc_generator.py",
     REPO_ROOT / "tools" / "agy_bridge.py",
+    REPO_ROOT / "tools" / "service_logger.py",
+    REPO_ROOT / "tools" / "uia_capturer.py",
+    REPO_ROOT / "tools" / "remote_control_agent.py",
 ]
+
+
+def _discover_target_py_files():
+    rpa_files = sorted((CLOUD_ROOT / "app" / "rpa").rglob("*.py"))
+    return STATIC_PY_FILES + rpa_files
 
 FORBIDDEN_39_PLUS_MARKERS = (
     "asyncio.to_thread",
@@ -42,7 +35,9 @@ FORBIDDEN_39_PLUS_MARKERS = (
 
 class TestPython38Compatibility(unittest.TestCase):
     def test_ast_parse_py38_and_no_39_plus_syntax(self) -> None:
-        for path in TARGET_PY_FILES:
+        target_files = _discover_target_py_files()
+        self.assertGreater(len(target_files), 20)
+        for path in target_files:
             with self.subTest(file=str(path)):
                 self.assertTrue(path.exists(), f"文件不存在: {path}")
                 src = path.read_text(encoding="utf-8")
@@ -77,6 +72,8 @@ class TestPython38Compatibility(unittest.TestCase):
             "debug_slicer.py",
             "kb_engine.py",
             "doc_generator.py",
+            "quality_checker.py",
+            "secret_crypto.py",
         ):
             src = (CLOUD_ROOT / "app" / "rpa" / name).read_text(encoding="utf-8")
             tree = ast.parse(src, feature_version=(3, 8))
