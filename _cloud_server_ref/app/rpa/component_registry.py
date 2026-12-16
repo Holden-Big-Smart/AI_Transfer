@@ -4,6 +4,7 @@
 严格兼容 Python 3.8（仅使用 typing 泛型，无 PEP 604/3.9+ 语法，纯标准库）。
 """
 
+import ast
 import base64
 import json
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -205,6 +206,20 @@ def ensure_python_string_literal(value: str) -> str:
     if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
         return s
     return repr(s)
+
+
+def ensure_python_expr_or_literal(value: str) -> str:
+    """校验表达式是否可被 Python 解析；若为裸文本则自动加引号，保留合法变量/f-string/函数调用。"""
+    s = (value or "").strip()
+    if not s:
+        return "''"
+    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
+        return s
+    try:
+        ast.parse(s, mode="eval")
+        return s
+    except SyntaxError:
+        return repr(s)
 
 
 def format_coord(val: Union[int, float]) -> str:
@@ -498,6 +513,8 @@ def get_pin_offset(
             return (127, 44)
         if pin_name == "EPin_Flow_Out2":
             return (127, 68)
+        if pin_name == "EPin_Flow_Out3":
+            return (127, 92)
 
     if ir_type in ("raise", "break", "continue"):
         if pin_name == "EPin_Flow_In":
@@ -625,20 +642,26 @@ def _normalize_log_outputs(params: Dict[str, Any]) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for entry in raw:
             if isinstance(entry, dict):
+                mode = int(entry.get("mode", 2))
+                raw_val = str(entry.get("value") if entry.get("value") is not None else '""')
+                final_val = ensure_python_expr_or_literal(raw_val) if mode == 2 else raw_val
                 items.append(
                     {
-                        "value": str(entry.get("value") if entry.get("value") is not None else '""'),
-                        "mode": int(entry.get("mode", 2)),
+                        "value": final_val,
+                        "mode": mode,
                         "name": str(entry.get("name") or "Output"),
                     }
                 )
             else:
-                items.append({"value": str(entry), "mode": 2, "name": "Output"})
+                items.append({"value": ensure_python_expr_or_literal(str(entry)), "mode": 2, "name": "Output"})
         return items
     msg = params.get("message")
     if msg is None:
         msg = params.get("text", '""')
-    return [{"value": str(msg), "mode": int(params.get("mode", 2)), "name": "Output"}]
+    mode = int(params.get("mode", 2))
+    raw_msg = str(msg)
+    final_msg = ensure_python_expr_or_literal(raw_msg) if mode == 2 else raw_msg
+    return [{"value": final_msg, "mode": mode, "name": "Output"}]
 
 
 def build_isearch_node(
@@ -754,6 +777,7 @@ def build_isearch_node(
     elif ir_type == "for":
         array_item = str(params.get("array_item") or "range(1,6,1)")
         item_name = str(params.get("item") or "item")
+        panel_data["RetPins"] = [{"Pin_EnumID": "EP_CONTROL_ITEM", "Pin_TVarName": tvar_seed}]
         node_prop = {
             "EP_CONTROL": {
                 "EP_CONTROL_ARRAYITEM": wrap_val(array_item),
@@ -806,7 +830,10 @@ def build_isearch_node(
         }
 
     elif ir_type == "wait":
-        wait_time = str(params.get("wait_time") if params.get("wait_time") is not None else "3")
+        raw_wait = params.get("wait_time")
+        if raw_wait is None:
+            raw_wait = params.get("seconds")
+        wait_time = str(raw_wait if raw_wait is not None else "3")
         panel_data["RetPins"] = [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": tvar_seed}]
         node_prop = {
             "EP_CONTROL": {

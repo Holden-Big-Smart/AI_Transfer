@@ -164,6 +164,21 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # 9. 对话级项目快照表（支持一键撤销/还原主画布、全部子流程、模块与参数账本）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_project_snapshots (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            message_id TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'before_ai_apply',
+            label TEXT NOT NULL DEFAULT '',
+            snapshot_json TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
     # 常用查询索引
     for idx_sql in (
         "CREATE INDEX IF NOT EXISTS idx_rpa_projects_owner ON rpa_projects(owner_user_id, updated_at DESC)",
@@ -175,12 +190,15 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_rpa_kb_versions_asset ON rpa_kb_versions(asset_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_kb_assets_layer_status ON rpa_kb_assets(layer, status, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_model_providers_owner ON rpa_model_providers(owner_user_id, enabled, updated_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_snapshots_proj ON rpa_project_snapshots(project_id, created_at DESC)",
     ):
         cursor.execute(idx_sql)
 
-    # 幂等增量列迁移：支持 Main 主编排画布与子流程入出参契约
+    # 幂等增量列迁移：支持 Main 主编排画布、子流程入出参契约与 M2 目标客户机环境探测报告
     for alter_sql in (
         "ALTER TABLE rpa_projects ADD COLUMN main_flow_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE rpa_projects ADD COLUMN env_probe_report_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE rpa_projects ADD COLUMN target_agent_id TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_subflows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_subflows ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE rpa_subflows ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '[]'",

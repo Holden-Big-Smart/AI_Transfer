@@ -19,6 +19,7 @@ STATIC_PY_FILES = [
     REPO_ROOT / "tools" / "service_logger.py",
     REPO_ROOT / "tools" / "uia_capturer.py",
     REPO_ROOT / "tools" / "remote_control_agent.py",
+    REPO_ROOT / "tools" / "dcm_client_agent.py",
 ]
 
 

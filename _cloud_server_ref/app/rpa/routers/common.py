@@ -4,13 +4,20 @@
 import json
 import sqlite3
 import uuid
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
 from app.database import get_db
 from app.rpa.agy_parser import extract_python_modules_from_response
 from app.rpa.component_registry import COMPONENT_SPECS
+from app.rpa.flow_patcher import (
+    apply_main_flow_patch,
+    apply_subflow_patch,
+    match_existing_subflow_id,
+    merge_main_architecture_safely,
+    merge_subflow_ir_safely,
+)
 from app.rpa.kb_engine import (
     VALID_KB_LAYERS,
     VALID_KB_STATUSES,
@@ -34,15 +41,21 @@ _VALID_ACCEPTANCE: Set[str] = {"draft", "verified"}
 
 
 def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     try:
         ledger = json.loads(row["requirements_ledger_json"] or "{}")
     except Exception:
         ledger = {}
     try:
-        raw_mf = row["main_flow_json"] if "main_flow_json" in row.keys() else "{}"
+        raw_mf = row["main_flow_json"] if "main_flow_json" in keys else "{}"
         main_flow = json.loads(raw_mf or "{}")
     except Exception:
         main_flow = {}
+    try:
+        raw_probe = row["env_probe_report_json"] if "env_probe_report_json" in keys else "{}"
+        env_probe_report = json.loads(raw_probe or "{}")
+    except Exception:
+        env_probe_report = {}
     return {
         "id": row["id"],
         "owner_user_id": row["owner_user_id"],
@@ -54,6 +67,8 @@ def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         "agy_conversation_id": row["agy_conversation_id"],
         "requirements_ledger": ledger,
         "main_flow": main_flow if isinstance(main_flow, dict) else {},
+        "env_probe_report": env_probe_report if isinstance(env_probe_report, dict) else {},
+        "target_agent_id": str(row["target_agent_id"] or "") if "target_agent_id" in keys else "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -217,6 +232,8 @@ def _ensure_main_flow(
                 alias_map[f"m_{sf_id}"] = sf_id
 
     edges: List[Dict[str, Any]] = []
+    seen_edge_keys: Set[Tuple[str, str, str, str]] = set()
+    used_eids: Set[str] = set()
     for idx, e in enumerate(raw_main_flow.get("edges") or []):
         if not isinstance(e, dict):
             continue
@@ -225,15 +242,28 @@ def _ensure_main_flow(
         src = alias_map.get(raw_src, raw_src)
         tgt = alias_map.get(raw_tgt, raw_tgt)
         if src in valid_node_ids and tgt in valid_node_ids and src != tgt:
+            spin = str(e.get("source_pin") or "EPin_Flow_Out")
+            tpin = str(e.get("target_pin") or "EPin_Flow_In")
+            ekey = (src, tgt, spin, tpin)
+            if ekey in seen_edge_keys:
+                continue
+            seen_edge_keys.add(ekey)
+            base_eid = str(e.get("id") or f"me_{idx + 1}")
+            cand_eid = base_eid
+            dup_seq = 2
+            while cand_eid in used_eids:
+                cand_eid = f"{base_eid}_{dup_seq}"
+                dup_seq += 1
+            used_eids.add(cand_eid)
             edges.append(
                 {
-                    "id": str(e.get("id") or f"me_{idx + 1}"),
+                    "id": cand_eid,
                     "source": src,
                     "target": tgt,
                     "source_subflow_id": src,
                     "target_subflow_id": tgt,
-                    "source_pin": str(e.get("source_pin") or "EPin_Flow_Out"),
-                    "target_pin": str(e.get("target_pin") or "EPin_Flow_In"),
+                    "source_pin": spin,
+                    "target_pin": tpin,
                     "kind": str(e.get("kind") or "flow"),
                     "data_contract": str(e.get("data_contract") or ""),
                 }
@@ -507,36 +537,95 @@ def _apply_flow_ir_updates(
     """将 AI 输出的 Flow IR 自动应用到子流程画布、Python 模块与双层参数账本。"""
     cur = conn.cursor()
     updated_subflow_id: Optional[str] = None
+    updated_subflow_ids: List[str] = []
     updated_main_arch: bool = False
     upserted_modules: List[str] = []
     upserted_configs: List[str] = []
 
+    subflow_patch = flow_ir_payload.get("subflow_patch")
     subflow_data = flow_ir_payload.get("subflow")
-    if isinstance(subflow_data, dict) and isinstance(subflow_data.get("nodes"), list):
-        sf_row = None
-        explicit_sf_id = str(subflow_data.get("subflow_id") or "").strip()
-        if explicit_sf_id:
-            sf_row = cur.execute(
-                "SELECT id FROM rpa_subflows WHERE id = ? AND project_id = ?",
-                (explicit_sf_id, project_id),
-            ).fetchone()
-        if not sf_row and target_subflow_id:
-            sf_row = cur.execute(
-                "SELECT id FROM rpa_subflows WHERE id = ? AND project_id = ?",
-                (target_subflow_id, project_id),
-            ).fetchone()
+    subflows_patch_list = flow_ir_payload.get("subflows_patch")
+    subflows_list = flow_ir_payload.get("subflows")
+
+    def _resolve_target_subflow_row(candidate_obj: Optional[Dict[str, Any]]) -> Any:
+        explicit_sf_id = str((candidate_obj or {}).get("subflow_id") or "").strip()
+        explicit_sf_name = str((candidate_obj or {}).get("name") or "").strip()
+        all_rows = cur.execute(
+            "SELECT * FROM rpa_subflows WHERE project_id = ? ORDER BY sort_order ASC",
+            (project_id,),
+        ).fetchall()
+        all_list = [_row_to_subflow(r) for r in all_rows]
+        matched_id = match_existing_subflow_id(
+            explicit_sf_name,
+            "",
+            all_list,
+            explicit_id=explicit_sf_id or (target_subflow_id or ""),
+        )
+        if matched_id:
+            for r in all_rows:
+                if str(r["id"]) == matched_id:
+                    return r
+        return all_rows[0] if all_rows else None
+
+    def _apply_one_subflow_patch(patch_obj: Dict[str, Any]) -> None:
+        nonlocal updated_subflow_id
+        sf_row = _resolve_target_subflow_row(patch_obj)
         if not sf_row:
-            sf_row = cur.execute(
-                "SELECT id FROM rpa_subflows WHERE project_id = ? ORDER BY sort_order ASC LIMIT 1",
-                (project_id,),
-            ).fetchone()
-        if sf_row:
-            normalized_sf = ensure_subflow_start_node(subflow_data)
-            cur.execute(
-                "UPDATE rpa_subflows SET flow_ir_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (json.dumps(normalized_sf, ensure_ascii=False), sf_row["id"]),
-            )
-            updated_subflow_id = sf_row["id"]
+            return
+        try:
+            existing_ir = json.loads(sf_row["flow_ir_json"] or "{}")
+        except Exception:
+            existing_ir = {}
+        patched_sf = apply_subflow_patch(
+            existing_ir=existing_ir,
+            patch=patch_obj,
+            fallback_name=str(sf_row["name"] or "subflow"),
+        )
+        cur.execute(
+            "UPDATE rpa_subflows SET flow_ir_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(patched_sf, ensure_ascii=False), sf_row["id"]),
+        )
+        sid_str = str(sf_row["id"])
+        updated_subflow_id = updated_subflow_id or sid_str
+        if sid_str not in updated_subflow_ids:
+            updated_subflow_ids.append(sid_str)
+
+    def _apply_one_subflow_full(sf_obj: Dict[str, Any]) -> None:
+        nonlocal updated_subflow_id
+        sf_row = _resolve_target_subflow_row(sf_obj)
+        if not sf_row:
+            return
+        try:
+            existing_ir = json.loads(sf_row["flow_ir_json"] or "{}")
+        except Exception:
+            existing_ir = {}
+        normalized_sf = merge_subflow_ir_safely(
+            existing_ir=existing_ir,
+            incoming_ir=sf_obj,
+            fallback_name=str(sf_row["name"] or "subflow"),
+        )
+        cur.execute(
+            "UPDATE rpa_subflows SET flow_ir_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(normalized_sf, ensure_ascii=False), sf_row["id"]),
+        )
+        sid_str = str(sf_row["id"])
+        updated_subflow_id = updated_subflow_id or sid_str
+        if sid_str not in updated_subflow_ids:
+            updated_subflow_ids.append(sid_str)
+
+    if isinstance(subflow_patch, dict):
+        _apply_one_subflow_patch(subflow_patch)
+    elif isinstance(subflow_data, dict) and isinstance(subflow_data.get("nodes"), list):
+        _apply_one_subflow_full(subflow_data)
+
+    if isinstance(subflows_patch_list, list):
+        for sp in subflows_patch_list:
+            if isinstance(sp, dict):
+                _apply_one_subflow_patch(sp)
+    if isinstance(subflows_list, list):
+        for sfull in subflows_list:
+            if isinstance(sfull, dict) and isinstance(sfull.get("nodes"), list):
+                _apply_one_subflow_full(sfull)
 
     py_modules = extract_python_modules_from_response(raw_response, flow_ir_payload)
     for mod in py_modules:
@@ -605,12 +694,191 @@ def _apply_flow_ir_updates(
             )
             upserted_configs.append(kname)
 
+        for sv in proj_updates.get("self_vars") or []:
+            if not isinstance(sv, dict) or not sv.get("name"):
+                continue
+            kname = str(sv.get("name")).strip()
+            vtype = str(sv.get("var_type") or "object").strip()
+            dval = str(sv.get("default") or sv.get("default_value") or "dict").strip()
+            desc = str(sv.get("desc") or "").strip()
+            cid = f"rpa_cfg_{uuid.uuid4().hex[:12]}"
+            cur.execute(
+                """
+                INSERT INTO rpa_configs (id, project_id, kind, section, key_name, default_value, var_type, description, updated_at)
+                VALUES (?, ?, 'self_var', 'runtime', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(project_id, kind, section, key_name) DO UPDATE SET
+                    var_type = excluded.var_type,
+                    description = CASE WHEN excluded.description != '' THEN excluded.description ELSE rpa_configs.description END,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (cid, project_id, kname, dval, vtype, desc),
+            )
+            upserted_configs.append(kname)
+
+    def _load_existing_main_and_sfs() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        proj_r = cur.execute(
+            "SELECT main_flow_json FROM rpa_projects WHERE id = ?",
+            (project_id,),
+        ).fetchone()
+        try:
+            ex_mf = json.loads((proj_r["main_flow_json"] if proj_r else "") or "{}")
+        except Exception:
+            ex_mf = {}
+        if not isinstance(ex_mf, dict):
+            ex_mf = {}
+        sf_list = [
+            _row_to_subflow(r)
+            for r in cur.execute(
+                "SELECT * FROM rpa_subflows WHERE project_id = ? ORDER BY sort_order ASC, updated_at ASC",
+                (project_id,),
+            ).fetchall()
+        ]
+        return _ensure_main_flow(ex_mf, sf_list, auto_append_missing_subflows=False), sf_list
+
+    main_patch = flow_ir_payload.get("main_flow_patch")
+    if isinstance(main_patch, dict):
+        ex_mf_before, existing_sfs = _load_existing_main_and_sfs()
+        explicit_remove_ids: Set[str] = {
+            str(x).strip()
+            for x in (main_patch.get("remove_node_ids") or [])
+            if str(x).strip()
+        }
+        wired_ids: Set[str] = set()
+        for e in ex_mf_before.get("edges") or []:
+            if isinstance(e, dict):
+                for fk in ("source", "target", "source_subflow_id", "target_subflow_id"):
+                    val = str(e.get(fk) or "").strip()
+                    if val and val != "start":
+                        wired_ids.add(val)
+
+        def _sf_priority(sf_item: Dict[str, Any]) -> Tuple[int, int]:
+            sid = str(sf_item["id"])
+            not_removed = 0 if sid in explicit_remove_ids else 1
+            is_wired = 1 if sid in wired_ids else 0
+            is_ver = 1 if str(sf_item.get("acceptance_status") or "") == "verified" else 0
+            ir_nodes = (sf_item.get("flow_ir") or {}).get("nodes") or []
+            non_start = sum(1 for n in ir_nodes if isinstance(n, dict) and str(n.get("type") or "").lower() != "start")
+            return (
+                not_removed * 100000 + is_wired * 10000 + is_ver * 1000 + non_start,
+                -int(sf_item.get("sort_order") or 0),
+            )
+
+        name_to_id: Dict[str, str] = {}
+        for es in sorted(existing_sfs, key=_sf_priority, reverse=True):
+            sid = str(es["id"])
+            sname = str(es["name"])
+            name_to_id.setdefault(sname, sid)
+            norm_s = normalize_subflow_name(sname, str(es.get("layer_code") or "02"))
+            name_to_id.setdefault(norm_s, sid)
+            if sname.lower().startswith("sf_"):
+                name_to_id.setdefault(sname[3:], sid)
+
+        for idx, ins in enumerate(main_patch.get("insert_subflows") or []):
+            if not isinstance(ins, dict) or not (ins.get("name") or ins.get("subflow_id")):
+                continue
+            raw_name = str(ins.get("name") or "").strip()
+            layer_code = str(ins.get("layer_code") or "02").strip()[:8]
+            matched_id = match_existing_subflow_id(
+                raw_name,
+                layer_code,
+                [s for s in existing_sfs if str(s["id"]) not in explicit_remove_ids] or existing_sfs,
+                explicit_id=str(ins.get("subflow_id") or ""),
+            )
+            if matched_id:
+                if ins.get("description") or ins.get("inputs") or ins.get("outputs"):
+                    cur.execute(
+                        """
+                        UPDATE rpa_subflows
+                        SET description = CASE WHEN ? != '' THEN ? ELSE description END,
+                            inputs_json = CASE WHEN ? != '[]' THEN ? ELSE inputs_json END,
+                            outputs_json = CASE WHEN ? != '[]' THEN ? ELSE outputs_json END,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (
+                            str(ins.get("description") or "").strip()[:500],
+                            str(ins.get("description") or "").strip()[:500],
+                            json.dumps(ins.get("inputs") or [], ensure_ascii=False),
+                            json.dumps(ins.get("inputs") or [], ensure_ascii=False),
+                            json.dumps(ins.get("outputs") or [], ensure_ascii=False),
+                            json.dumps(ins.get("outputs") or [], ensure_ascii=False),
+                            matched_id,
+                        ),
+                    )
+                if raw_name:
+                    name_to_id.setdefault(raw_name, matched_id)
+            else:
+                sf_name = normalize_subflow_name(raw_name, layer_code)
+                new_sf_id = f"rpa_sf_{uuid.uuid4().hex[:12]}"
+                desc = str(ins.get("description") or "").strip()[:500]
+                ins_list = ins.get("inputs") if isinstance(ins.get("inputs"), list) else []
+                outs_list = ins.get("outputs") if isinstance(ins.get("outputs"), list) else []
+                init_ir = ensure_subflow_start_node(
+                    {"subflow_id": new_sf_id, "name": sf_name, "nodes": [], "edges": []},
+                    fallback_name=sf_name,
+                )
+                cur.execute(
+                    """
+                    INSERT INTO rpa_subflows (
+                        id, project_id, layer_code, name, description, inputs_json, outputs_json,
+                        sort_order, flow_ir_json, acceptance_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')
+                    """,
+                    (
+                        new_sf_id,
+                        project_id,
+                        layer_code,
+                        sf_name,
+                        desc,
+                        json.dumps(ins_list, ensure_ascii=False),
+                        json.dumps(outs_list, ensure_ascii=False),
+                        len(existing_sfs) + idx,
+                        json.dumps(init_ir, ensure_ascii=False),
+                    ),
+                )
+                name_to_id[sf_name] = new_sf_id
+                name_to_id[raw_name] = new_sf_id
+                existing_sfs.append(
+                    {
+                        "id": new_sf_id,
+                        "layer_code": layer_code,
+                        "name": sf_name,
+                        "description": desc,
+                        "inputs": ins_list,
+                        "outputs": outs_list,
+                        "flow_ir": init_ir,
+                    }
+                )
+
+        sf_by_id = {str(s["id"]): s for s in existing_sfs}
+        patched_mf = apply_main_flow_patch(
+            existing_main_flow=ex_mf_before,
+            patch=main_patch,
+            sf_by_id=sf_by_id,
+            name_to_id=name_to_id,
+        )
+        # 若 remove_node_ids 中包含子流程节点，同步清理 rpa_subflows 避免后续 _ensure_main_flow 自动复活
+        kept_node_ids = {str(n.get("subflow_id") or n.get("id") or "") for n in (patched_mf.get("nodes") or []) if isinstance(n, dict)}
+        removed_sf_targets = [sid for sid in explicit_remove_ids if sid in sf_by_id and sid not in kept_node_ids]
+        if removed_sf_targets and len(existing_sfs) - len(removed_sf_targets) >= 1:
+            for rsf_id in removed_sf_targets:
+                cur.execute(
+                    "DELETE FROM rpa_subflows WHERE id = ? AND project_id = ?",
+                    (rsf_id, project_id),
+                )
+
+        cur.execute(
+            "UPDATE rpa_projects SET main_flow_json = ? WHERE id = ?",
+            (json.dumps(patched_mf, ensure_ascii=False), project_id),
+        )
+        updated_main_arch = True
+
     main_arch = flow_ir_payload.get("main_architecture")
     if isinstance(main_arch, dict) and isinstance(main_arch.get("subflows"), list):
-        name_to_id: Dict[str, str] = {}
-        existing_rows = cur.execute("SELECT id, name FROM rpa_subflows WHERE project_id = ?", (project_id,)).fetchall()
-        for r in existing_rows:
-            name_to_id[str(r["name"])] = str(r["id"])
+        ex_mf_before, existing_sfs = _load_existing_main_and_sfs()
+        name_to_id = {str(s["name"]): str(s["id"]) for s in existing_sfs}
+        newly_added_sf_ids: List[str] = []
 
         for idx, sf_spec in enumerate(main_arch.get("subflows") or []):
             if not isinstance(sf_spec, dict) or not sf_spec.get("name"):
@@ -621,23 +889,36 @@ def _apply_flow_ir_updates(
             desc = str(sf_spec.get("description") or "").strip()[:500]
             ins = sf_spec.get("inputs") if isinstance(sf_spec.get("inputs"), list) else []
             outs = sf_spec.get("outputs") if isinstance(sf_spec.get("outputs"), list) else []
-            matched_sf_id = name_to_id.get(sf_name) or name_to_id.get(raw_sf_name)
+
+            matched_sf_id = match_existing_subflow_id(
+                raw_sf_name,
+                layer_code,
+                existing_sfs,
+                explicit_id=str(sf_spec.get("subflow_id") or sf_spec.get("id") or ""),
+            )
             if matched_sf_id:
                 cur.execute(
                     """
                     UPDATE rpa_subflows
-                    SET name = ?, layer_code = ?, description = ?, inputs_json = ?, outputs_json = ?, updated_at = CURRENT_TIMESTAMP
+                    SET description = CASE WHEN ? != '' THEN ? ELSE description END,
+                        inputs_json = CASE WHEN ? != '[]' THEN ? ELSE inputs_json END,
+                        outputs_json = CASE WHEN ? != '[]' THEN ? ELSE outputs_json END,
+                        updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
                     (
-                        sf_name,
-                        layer_code,
+                        desc,
                         desc,
                         json.dumps(ins, ensure_ascii=False),
+                        json.dumps(ins, ensure_ascii=False),
+                        json.dumps(outs, ensure_ascii=False),
                         json.dumps(outs, ensure_ascii=False),
                         matched_sf_id,
                     ),
                 )
+                matched_row = next((s for s in existing_sfs if str(s["id"]) == matched_sf_id), None)
+                if matched_row:
+                    name_to_id[str(matched_row["name"])] = matched_sf_id
                 name_to_id[sf_name] = matched_sf_id
                 name_to_id[raw_sf_name] = matched_sf_id
             else:
@@ -662,57 +943,37 @@ def _apply_flow_ir_updates(
                         desc,
                         json.dumps(ins, ensure_ascii=False),
                         json.dumps(outs, ensure_ascii=False),
-                        10 + idx,
+                        10 + len(existing_sfs) + idx,
                         json.dumps(init_ir, ensure_ascii=False),
                     ),
                 )
                 name_to_id[sf_name] = new_sf_id
                 name_to_id[raw_sf_name] = new_sf_id
+                newly_added_sf_ids.append(new_sf_id)
+                existing_sfs.append(
+                    {
+                        "id": new_sf_id,
+                        "layer_code": layer_code,
+                        "name": sf_name,
+                        "description": desc,
+                        "inputs": ins,
+                        "outputs": outs,
+                        "flow_ir": init_ir,
+                    }
+                )
 
         all_sf_rows = cur.execute(
             "SELECT * FROM rpa_subflows WHERE project_id = ? ORDER BY sort_order ASC, updated_at ASC",
             (project_id,),
         ).fetchall()
         all_sfs = [_row_to_subflow(r) for r in all_sf_rows]
-        mf_obj = build_default_main_flow(all_sfs)
-        arch_edges = main_arch.get("edges")
-        if isinstance(arch_edges, list) and arch_edges:
-            custom_edges: List[Dict[str, Any]] = [
-                e
-                for e in (mf_obj.get("edges") or [])
-                if str(e.get("source") or e.get("source_subflow_id") or "")
-                in ("start", "logic_try_main")
-            ]
-            for e_idx, ae in enumerate(arch_edges, start=1):
-                if not isinstance(ae, dict):
-                    continue
-                s_id = name_to_id.get(str(ae.get("source_name") or "").strip())
-                t_id = name_to_id.get(str(ae.get("target_name") or "").strip())
-                if s_id and t_id and s_id != t_id:
-                    custom_edges.append(
-                        {
-                            "id": f"me_ai_{e_idx}",
-                            "source": s_id,
-                            "target": t_id,
-                            "source_subflow_id": s_id,
-                            "target_subflow_id": t_id,
-                            "source_pin": "EPin_Flow_Out",
-                            "target_pin": "EPin_Flow_In",
-                            "kind": str(ae.get("kind") or "flow"),
-                            "data_contract": str(ae.get("data_contract") or ""),
-                        }
-                    )
-            if custom_edges:
-                mf_obj["edges"] = custom_edges
-                used_edge_nodes = {
-                    str(e.get("source") or "") for e in custom_edges
-                } | {str(e.get("target") or "") for e in custom_edges}
-                mf_obj["nodes"] = [
-                    mn
-                    for mn in (mf_obj.get("nodes") or [])
-                    if str(mn.get("id") or "") not in ("logic_if_init", "logic_if_prepare")
-                    or str(mn.get("id") or "") in used_edge_nodes
-                ]
+        mf_obj = merge_main_architecture_safely(
+            existing_main_flow=ex_mf_before,
+            main_arch=main_arch,
+            all_subflows=all_sfs,
+            name_to_id=name_to_id,
+            newly_added_sf_ids=newly_added_sf_ids,
+        )
         cur.execute(
             "UPDATE rpa_projects SET main_flow_json = ? WHERE id = ?",
             (json.dumps(mf_obj, ensure_ascii=False), project_id),
@@ -726,6 +987,7 @@ def _apply_flow_ir_updates(
     conn.commit()
     return {
         "subflow_id": updated_subflow_id,
+        "updated_subflow_ids": updated_subflow_ids,
         "modules": upserted_modules,
         "configs": upserted_configs,
         "main_architecture": updated_main_arch,

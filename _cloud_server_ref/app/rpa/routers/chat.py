@@ -49,6 +49,11 @@ from app.rpa.routers.common import (
 from app.rpa.schemas import ProjectChatRequest
 from app.rpa.sensitive_scanner import scan_sensitive_prompt
 from app.rpa.service_log import log_service_event
+from app.rpa.sync_manifest import (
+    capture_project_snapshot,
+    compute_sync_manifest,
+    save_project_snapshot,
+)
 from app.utils.security import require_member
 
 chat_router = APIRouter()
@@ -675,6 +680,8 @@ async def rpa_project_chat(
         ) -> None:
             applied_summary: Optional[Dict[str, Any]] = None
             quality_check: Optional[Dict[str, Any]] = None
+            sync_manifest: Optional[Dict[str, Any]] = None
+            before_snapshot_id: Optional[str] = None
             fallback_modules = (
                 extract_python_modules_from_response(raw_for_ir, None)
                 if (req.auto_apply_ir and not parsed_ir and raw_for_ir)
@@ -683,6 +690,7 @@ async def rpa_project_chat(
             if req.auto_apply_ir and (parsed_ir or fallback_modules):
                 db_conn = get_db()
                 try:
+                    before_snap = capture_project_snapshot(db_conn, project_id)
                     summary_res = _apply_flow_ir_updates(
                         db_conn,
                         project_id=project_id,
@@ -697,15 +705,45 @@ async def rpa_project_chat(
                         or summary_res.get("main_architecture")
                     ):
                         applied_summary = summary_res
+                        after_snap = capture_project_snapshot(db_conn, project_id)
+                        sync_manifest = compute_sync_manifest(before_snap, after_snap)
+                        if sync_manifest.get("has_changes"):
+                            snap_label = (effective_user_msg or "AI 自动调整工程").replace("\n", " ").strip()[:60]
+                            before_snapshot_id = save_project_snapshot(
+                                db_conn,
+                                project_id=project_id,
+                                snapshot=before_snap,
+                                message_id=user_msg_id or "",
+                                kind="before_ai_apply",
+                                label=f"修改前：{snap_label}",
+                            )
+
                         check_sf_id = summary_res.get("subflow_id") or target_sf_id
                         fresh_sf_ir: Optional[Dict[str, Any]] = None
-                        if check_sf_id:
+                        if check_sf_id and (summary_res.get("subflow_id") or not summary_res.get("main_architecture")):
                             sf_r = db_conn.execute(
                                 "SELECT * FROM rpa_subflows WHERE id = ? AND project_id = ?",
                                 (check_sf_id, project_id),
                             ).fetchone()
                             if sf_r:
                                 fresh_sf_ir = _row_to_subflow(sf_r).get("flow_ir")
+
+                        fresh_sfs = [
+                            _row_to_subflow(r)
+                            for r in db_conn.execute(
+                                "SELECT * FROM rpa_subflows WHERE project_id = ? ORDER BY sort_order ASC, updated_at ASC",
+                                (project_id,),
+                            ).fetchall()
+                        ]
+                        fresh_proj_r = db_conn.execute(
+                            "SELECT * FROM rpa_projects WHERE id = ?",
+                            (project_id,),
+                        ).fetchone()
+                        fresh_mf = (
+                            _ensure_main_flow(_row_to_project(fresh_proj_r).get("main_flow"), fresh_sfs, auto_append_missing_subflows=False)
+                            if fresh_proj_r
+                            else None
+                        )
                         fresh_mods = [
                             _row_to_module(r)
                             for r in db_conn.execute(
@@ -717,6 +755,9 @@ async def rpa_project_chat(
                             subflow_ir=fresh_sf_ir,
                             modules=fresh_mods,
                             updated_module_names=summary_res.get("modules") or None,
+                            main_flow=fresh_mf,
+                            subflows=fresh_sfs,
+                            check_topology=True,
                         )
                 except Exception as apply_exc:
                     applied_summary = None
@@ -740,6 +781,8 @@ async def rpa_project_chat(
             meta_payload: Dict[str, Any] = {
                 "has_flow_ir": bool(parsed_ir),
                 "applied_summary": applied_summary,
+                "sync_manifest": sync_manifest,
+                "before_snapshot_id": before_snapshot_id,
                 "quality_check": quality_check,
                 "usage": final_usage,
                 "model": used_model or "",
@@ -761,6 +804,8 @@ async def rpa_project_chat(
             task_state["partial_text"] = combined_text
             task_state["assistant_message_id"] = saved_asst_id
             task_state["applied_summary"] = applied_summary
+            task_state["sync_manifest"] = sync_manifest
+            task_state["before_snapshot_id"] = before_snapshot_id
             task_state["updated_at"] = int(time.time())
             await bridge_hub.set_project_task_state(project_id, task_state, ttl=300)
 
@@ -788,6 +833,8 @@ async def rpa_project_chat(
                 "display_content": asst_display_text or raw_for_ir,
                 "applied": bool(applied_summary),
                 "applied_summary": applied_summary,
+                "sync_manifest": sync_manifest,
+                "before_snapshot_id": before_snapshot_id,
                 "quality_check": quality_check,
                 "awaiting_plan_approval": bool((extra_meta or {}).get("awaiting_plan_approval")),
                 "kb_matches": kb_match_summaries,
@@ -1119,7 +1166,7 @@ async def attach_project_task_stream(
 
         cur_status = str(state.get("status") or "")
         if cur_status == "done":
-            yield f"data: {json.dumps({'type': 'done', 'job_id': job_id, 'task_id': state.get('task_id') or '', 'applied': bool(state.get('applied_summary')), 'applied_summary': state.get('applied_summary'), 'assistant_message_id': state.get('assistant_message_id') or ''}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'job_id': job_id, 'task_id': state.get('task_id') or '', 'applied': bool(state.get('applied_summary')), 'applied_summary': state.get('applied_summary'), 'sync_manifest': state.get('sync_manifest'), 'before_snapshot_id': state.get('before_snapshot_id'), 'assistant_message_id': state.get('assistant_message_id') or ''}, ensure_ascii=False)}\n\n"
             return
         if cur_status == "error":
             yield f"data: {json.dumps({'type': 'error', 'job_id': job_id, 'task_id': state.get('task_id') or '', 'message': state.get('error_message') or '任务异常结束'}, ensure_ascii=False)}\n\n"

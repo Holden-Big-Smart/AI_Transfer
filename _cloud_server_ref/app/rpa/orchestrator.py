@@ -30,10 +30,10 @@ def build_orchestrator_planner_prompt(
         "2. 若本轮需要生成或修改主画布/子流程节点或 `modules/*.py` 源码：\n"
         "   - **严禁输出完整 Python 源码或大段 Flow IR JSON**（把高消耗长代码生成留给下级执行模型）。\n"
         "   - 请输出一份紧凑、无歧义的 **《执行工单》**（建议 300~750 字），必须涵盖：\n"
-        "     a) 目标作用域与修改清单（明确目标子流程/主画布与保持不变的边界）；\n"
-        "     b) 节点编排与连线指令（列出节点 `type`、`title`、`output_var`、IF/Try 分支条件与数据线）；\n"
+        "     a) 目标作用域与原地修改方式（修改既有画布时必须要求 Worker 输出 `main_flow_patch` 或 `subflow_patch`，严禁重写丢弃原节点/原连线如 `logic_try_main`、`start`，严禁重复创建已有同名子流程）；\n"
+        "     b) 节点编排与连线指令（列出新增/调整节点的 `type`、`title`、`output_var`、插桩位置 `insert_before`/`insert_after`、IF/Try 分支条件与数据线）；\n"
         "     c) Python 模块实现要点（精确文件名 `modules/<name>.py`、入出参字典字段、核心算法与异常兜底）；\n"
-        "     d) 必须遵守的硬约束（如 `get_screen_lock` 返回 `1/0`、严禁硬编码、`sf_<layer>_<english_snake_case>` 纯英文子流程命名）。\n\n"
+        "     d) 必须遵守的硬约束与完整性自检（`get_screen_lock` 返回 `1/0`、严禁硬编码、`sf_<layer>_<english_snake_case>` 纯英文命名、无孤立节点/悬空边）。\n\n"
         "以下是本轮精简工程上下文与用户请求：\n"
         "========================================\n"
         f"{context_body}"
@@ -70,7 +70,8 @@ def build_orchestrator_worker_prompt(
         if force_flow_ir
         else (
             "请先用简洁中文汇总落地结果与需确认点，再附带完整可解析的 ```json Flow IR 1.0``` 代码块"
-            "（确保 `python_modules` 包含全部新建/修改的 `modules/*.py` 完整可运行源码，含 6 要素 docstring、`TaskProcessor` 与 `start_task`）。"
+            "（修改现有画布优先输出 `main_flow_patch` / `subflow_patch` 原地增量补丁，保留已有节点与全部上下游连线且不重复建子流程；"
+            "并确保 `python_modules` 包含全部新建/修改的 `modules/*.py` 完整可运行源码，含 6 要素 docstring、`TaskProcessor` 与 `start_task`）。"
         )
     )
     return (

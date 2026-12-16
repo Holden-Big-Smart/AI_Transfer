@@ -1,0 +1,428 @@
+{
+    "NodeList": [
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_RaiseContent": "{\n    \"val\": \"J+WIneWni+WMluW8guW4uCc=\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 338,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Syntax_raise",
+            "NodeTag": "20261127112331614114",
+            "NodeTitle": "Raise抛出异常"
+        },
+        {
+            "NodePh": 64,
+            "NodePro": {
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 262,
+            "NodeSubType": "EnumWidget_Begin",
+            "NodeTag": "202611191609291671922",
+            "NodeTitle": "开始"
+        },
+        {
+            "NodePh": 160,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_ARRAYITEM": "{\n    \"val\": \"cmFuZ2UoMSwzLDEp\"\n}\n",
+                    "EP_CONTROL_ITEM": "{\n    \"val\": \"aXRlbQ==\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 338,
+            "NodePy": 262,
+            "NodeSubType": "EnumWidget_Syntax_for",
+            "NodeTag": "202611191609465291923",
+            "NodeTitle": "For列表循环"
+        },
+        {
+            "NodePh": 136,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 574,
+            "NodePy": 262,
+            "NodeSubType": "EnumWidget_Syntax_try",
+            "NodeTag": "202611191609465291925",
+            "NodeTitle": "Try异常"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_RaiseContent": "{\n    \"val\": \"J+WIneWni+WMluW8guW4uCc=\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 338,
+            "NodePy": 746,
+            "NodeSubType": "EnumWidget_Syntax_raise",
+            "NodeTag": "202611191609465291926",
+            "NodeTitle": "Raise抛出异常"
+        },
+        {
+            "NodePh": 136,
+            "NodePins": [
+                {
+                    "Pin_EnumID": "EPin_Par|1",
+                    "Pin_EnumPID": "EP_IFNELSE_V2",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "条件1",
+                    "Pin_Side": "L",
+                    "Pin_Type": "EPin_Par"
+                },
+                {
+                    "Pin_EnumID": "EPin_Sub_Out|1",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "为真时",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Sub_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Sub_Out|2",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "为假时",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Sub_Out"
+                }
+            ],
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_IFNELSE_V2": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoyLCJuYW1lIjoi5p2h5Lu2MSIsInZhbHVlIjoiVHJ1ZSJ9\\\",\\n    \\\"val\\\": \\\"VHJ1ZQ==\\\"\\n}\\n\"\n    }\n]\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 878,
+            "NodePy": 698,
+            "NodeSubType": "EnumWidget_Syntax_elif_V2",
+            "NodeTag": "202611191609465291927",
+            "NodeTitle": "IF分支"
+        },
+        {
+            "NodePh": 184,
+            "NodePins": [
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|1",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|2",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|3",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|4",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|5",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "判断流程是否完整运行",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                }
+            ],
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 890,
+            "NodePy": 238,
+            "NodeSubType": "EnumWidget_Program_Sequence",
+            "NodeTag": "202611191609465291928",
+            "NodeTitle": "序列"
+        },
+        {
+            "NodePh": 64,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1120,
+            "NodePy": 709,
+            "NodeSubType": "EnumWidget_Syntax_break",
+            "NodeTag": "202611191609465291929",
+            "NodeTitle": "Break中断"
+        },
+        {
+            "NodePh": 184,
+            "NodePins": [
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|1",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|2",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|3",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|4",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                },
+                {
+                    "Pin_EnumID": "EPin_Flow_Out|5",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "",
+                    "Pin_Side": "R",
+                    "Pin_Type": "EPin_Flow_Out"
+                }
+            ],
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1120,
+            "NodePy": 793,
+            "NodeSubType": "EnumWidget_Program_Sequence",
+            "NodeTag": "202611191609465291930",
+            "NodeTitle": "序列"
+        },
+        {
+            "NodePh": 112,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EPC_wait_time": "{\n    \"val\": \"NQ==\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1356,
+            "NodePy": 793,
+            "NodeSubType": "Custom_time1",
+            "NodeTag": "202611191609465291931",
+            "NodeTitle": "等待时间"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"aW1wb3J0IHRyYWNlYmFjaw0KDQojIOaNleiOt+W9k+WJjeS4iuS4i+aWh+WujOaVtOeahOaKpemUmeWghuagiOS/oeaBr++8iOWMheWQq+aKpemUmeihjOWPt+S4juivpue7huWOn+WboO+8iQ0KZXJyX2RldGFpbCA9IHRyYWNlYmFjay5mb3JtYXRfZXhjKCkNCg0KIyDovpPlh7rliLDorr7orqHlmajmjqfliLblj7Av5pel5b+XDQpwcmludCgiPSIgKiAyMCArICIg5o2V6I635Yiw5byC5bi4ICIgKyAiPSIgKiAyMCkNCnByaW50KGVycl9kZXRhaWwpDQoNCiMg5aaC5p6c5ZCO57ut6YKu5Lu26IqC54K56ZyA6KaB5byV55So6K+l6ZSZ6K+v5paH5pys77yM5Y+v5bCGIGVycl9kZXRhaWwg6LWL5YC857uZ5rWB56iL5LiK5LiL5paH5Y+Y6YeP\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5omT5Y2w5byC5bi45L+h5oGv\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 338,
+            "NodePy": 474,
+            "NodeSubType": "EnumWidget_Code_Custom",
+            "NodeTag": "202611191609465291933",
+            "NodeTitle": "插入代码块#1"
+        },
+        {
+            "NodePh": 136,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n    {\n        \"EPin_Ret|1\": \"{\\n    \\\"val\\\": \\\"\\\"\\n}\\n\"\n    }\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n    {\n        \"20261113100324151103\": \"{\\n    \\\"val\\\": \\\"IiIiCjxwPlJQQea1geeoi+OAkOaXpee1kOS4iuaJi+WgseW5s+WAieOAkei/kOihjOmUmeivrzwvcD4KPHA+5byC5bi45a6a5L2N77ya5Yid5aeL5YyW5qih5Z2XPC9wPgo8cD7or7fmo4Dmn6XjgII8L3A+Cjxicj4KPHA+UlBBIFJvYm90PC9wPgoiIiI=\\\"\\n}\\n\"\n    }\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5Y+R6YCB6L+Q6KGM6ZSZ6K+v5oql5ZGK\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 338,
+            "NodePy": 582,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "202611191609465291934",
+            "NodeTitle": "子流程"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5LiL6L295Y+K6K+75Y+W6YWN572u5paH5Lu2\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1197,
+            "NodePy": 262,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "20261113103227234168",
+            "NodeTitle": "子流程"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5riF6Zmk5q6L55WZ5paH5Lu2\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1197,
+            "NodePy": 484,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "20261113132458358271",
+            "NodeTitle": "子流程"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5qOA5rWL5Y+K5ZCv5Yqob3V0bG9vaw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1433,
+            "NodePy": 156,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "20261117141123254192",
+            "NodeTitle": "子流程"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5qOA5rWL5bGP5bmV5piv5ZCm6ZSB5bGP77yM5aaC5p6c6ZSB5bGP5bCx6Kej6ZSB\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1197,
+            "NodePy": 156,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "20261117154458764493",
+            "NodeTitle": "子流程"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5qOA5rWL5LuK5pel5piv5ZCm5bey6L+Q6KGM\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1197,
+            "NodePy": 380,
+            "NodeSubType": "EnumWidget_Program_subflow",
+            "NodeTag": "202611191534241521590",
+            "NodeTitle": "子流程"
+        }
+    ],
+    "SeqTag": "initialization"
+}

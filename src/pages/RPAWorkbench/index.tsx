@@ -19,7 +19,9 @@ import {
   Download,
   Upload,
   KeyRound,
+  Monitor,
   Package,
+  FolderArchive,
 } from 'lucide-react';
 import { useRpaStore } from '../../store/useRpaStore';
 import { rpaApi } from '../../utils/rpaApi';
@@ -32,6 +34,7 @@ import CompileResultModal from './components/CompileResultModal';
 import ExportManualModal from './components/ExportManualModal';
 import ServiceLogModal from './components/ServiceLogModal';
 import ModelProviderModal from './components/ModelProviderModal';
+import ClientAgentModal from './components/ClientAgentModal';
 import { normalizeSubflowName, type RpaEngineMode, type RpaLegacyCandidate, type RpaSubflowItem } from '../../types/rpa';
 
 class RpaErrorBoundary extends Component<
@@ -109,6 +112,7 @@ function RPAWorkbenchInner() {
     activeCanvasMode,
     activeSubflowId,
     bridgeStatus,
+    clientAgents,
     engineMode,
     autoDevRunning,
     autoDevProgress,
@@ -116,6 +120,7 @@ function RPAWorkbenchInner() {
     compileCopied,
     toast,
     fetchBridgeStatus,
+    fetchClientAgents,
     fetchProjects,
     selectProject,
     createProject,
@@ -130,6 +135,7 @@ function RPAWorkbenchInner() {
     createSubflow,
     exportCurrentProjectBundle,
     exportCurrentProjectDeliveryZip,
+    exportCurrentProjectIsearchZip,
     importProjectBundleFile,
     closeCompileModal,
     fetchKbAssets,
@@ -153,6 +159,7 @@ function RPAWorkbenchInner() {
   const [exportManualOpen, setExportManualOpen] = useState(false);
   const [serviceLogOpen, setServiceLogOpen] = useState(false);
   const [modelProviderOpen, setModelProviderOpen] = useState(false);
+  const [clientAgentOpen, setClientAgentOpen] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
   const [promotePromptState, setPromotePromptState] = useState<{
     subflow: RpaSubflowItem;
@@ -169,12 +176,14 @@ function RPAWorkbenchInner() {
   useEffect(() => {
     void fetchProjects(true);
     void fetchBridgeStatus();
+    void fetchClientAgents();
     void fetchModelProviders();
     const timer = window.setInterval(() => {
       void fetchBridgeStatus();
+      void fetchClientAgents();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [fetchProjects, fetchBridgeStatus, fetchModelProviders]);
+  }, [fetchProjects, fetchBridgeStatus, fetchClientAgents, fetchModelProviders]);
 
   const handleCreateProject = async () => {
     const clean = newProjName.trim();
@@ -365,9 +374,19 @@ function RPAWorkbenchInner() {
 
               <button
                 type="button"
+                onClick={() => void exportCurrentProjectIsearchZip()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600/18 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-600/28 text-xs font-medium"
+                title="直接导出完整原生艺赛旗工程包（Project.pro + Main.seq + *.seq + codes/modules/*.py + conf/config.ini），解压后可用 RPAStudio 直接打开"
+              >
+                <FolderArchive size={13} />
+                <span>艺赛旗原生工程</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void exportCurrentProjectDeliveryZip()}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/18 border border-blue-500/40 text-blue-300 hover:bg-blue-600/28 text-xs font-medium"
-                title="一键打包标准交付压缩包（config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + README）"
+                title="一键打包标准交付压缩包（含原生艺赛旗工程 + config.ini + modules/*.py + 4类手册/SIT报告 + README）"
               >
                 <Package size={13} />
                 <span>交付包 (.zip)</span>
@@ -469,6 +488,26 @@ function RPAWorkbenchInner() {
               <option value="fallback">直连降级 API</option>
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setClientAgentOpen(true)}
+            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition-colors ${
+              clientAgents.length > 0
+                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/25'
+                : 'bg-slate-500/12 text-slate-300 border-slate-500/35 hover:border-blue-500/50'
+            }`}
+            title={
+              clientAgents.length > 0
+                ? `在线客户机: ${clientAgents.map((a) => a.hostname || a.agent_id).join(', ')}（点击环境探测或直推原生工程）`
+                : '点击下载客户机免安装绿色代理、执行环境探测与直推原生工程'
+            }
+          >
+            <Monitor size={12} />
+            <span>
+              {clientAgents.length > 0 ? `客户机 ${clientAgents.length} 在线` : '客户机代理'}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -621,7 +660,10 @@ function RPAWorkbenchInner() {
         </div>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          <StageChatPanel onOpenModelProviders={() => setModelProviderOpen(true)} />
+          <StageChatPanel
+            onOpenModelProviders={() => setModelProviderOpen(true)}
+            onOpenClientAgent={() => setClientAgentOpen(true)}
+          />
           {activeCanvasMode === 'main' ? <MainFlowCanvas /> : <FlowCanvas />}
           <RightDrawer />
         </div>
@@ -885,6 +927,12 @@ function RPAWorkbenchInner() {
       <ModelProviderModal
         open={modelProviderOpen}
         onClose={() => setModelProviderOpen(false)}
+      />
+
+      {/* M2 客户机免安装绿色代理与实机环境探测弹窗 */}
+      <ClientAgentModal
+        open={clientAgentOpen}
+        onClose={() => setClientAgentOpen(false)}
       />
     </div>
   );

@@ -1,0 +1,492 @@
+{
+    "LineList": [
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "202611191524404031492/EPin_Flow_In",
+                "Px": "3264",
+                "Py": "2564"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191524073591478/EPin_Sub_Out|1",
+                "Px": "3158",
+                "Py": "2592"
+            },
+            "LineTag": "202611191524491551495",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "202611191524385751491/EPin_Par",
+                "Px": "3515",
+                "Py": "2611.5"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191524404031492/EPin_Ret1",
+                "Px": "3395",
+                "Py": "2592"
+            },
+            "LineTag": "202611191524404041494",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "202611191524073591478/EPin_Flow_In",
+                "Px": "3028",
+                "Py": "2540"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191515182271446/EPin_Flow_Out",
+                "Px": "2922",
+                "Py": "2558.93"
+            },
+            "LineTag": "202611191524295711490",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "202611191515182271446/EPin_Flow_In",
+                "Px": "2792",
+                "Py": "2558.93"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191517214441451/EPin_Flow_Out",
+                "Px": "2686",
+                "Py": "2558.93"
+            },
+            "LineTag": "202611191524280981489",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "202611191517214441451/EPin_Flow_In",
+                "Px": "2556",
+                "Py": "2558.93"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191514092181445/EPin_Flow_Out",
+                "Px": "2450",
+                "Py": "2540"
+            },
+            "LineTag": "202611191524266741479",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "2026112414421720247/EPin_Flow_In",
+                "Px": "3500",
+                "Py": "2558.93"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "202611191524404031492/EPin_Flow_Out",
+                "Px": "3394",
+                "Py": "2564"
+            },
+            "LineTag": "2026112414563411648",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "2026112414591344981/EPin_Flow_In",
+                "Px": "4025",
+                "Py": "2583"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "2026112414592112486/EPin_Flow_Out",
+                "Px": "3896",
+                "Py": "2570"
+            },
+            "LineTag": "2026112414592522989",
+            "LineType": 0
+        },
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "2026112414592112486/EPin_Flow_In",
+                "Px": "3766",
+                "Py": "2570"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "2026112414421720247/EPin_Flow_Out",
+                "Px": "3630",
+                "Py": "2558.93"
+            },
+            "LineTag": "2026112414592386988",
+            "LineType": 0
+        }
+    ],
+    "NodeList": [
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                    {
+                        "Pin_EnumID": "EPin_Ret1",
+                        "Pin_TVarName": "tvar_202611191524404041493"
+                    }
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_VAL": "{\n    \"val\": \"RmFsc2U=\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5LiN57un57ut\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "3267",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_SetVal",
+                "NodeTag": "202611191524404031492",
+                "NodeTitle": "设置变量"
+            }
+        },
+        {
+            "NodePanelData": {
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": "",
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeMName": "",
+                "NodeModel": "2",
+                "NodePTag": "2026111309555018367",
+                "NodePropErr": false,
+                "NodePx": "3503",
+                "NodePy": "2622",
+                "NodeSubType": "EnumWidget_VarGSet",
+                "NodeTag": "202611191524385751491",
+                "NodeTitle": ""
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_IFNELSE_V2": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoyLCJuYW1lIjoi5p2h5Lu2MSIsInZhbHVlIjoic2VsZi5pc19maWxlc19yZWFkeSJ9\\\",\\n    \\\"val\\\": \\\"c2VsZi5pc19maWxlc19yZWFkeQ==\\\"\\n}\\n\"\n    }\n]\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePins": [
+                    {
+                        "Pin_EnumID": "EPin_Par|1",
+                        "Pin_EnumPID": "EP_IFNELSE_V2",
+                        "Pin_GroupID": "-1",
+                        "Pin_ItemName": "条件1",
+                        "Pin_Side": "L",
+                        "Pin_Type": "EPin_Par"
+                    },
+                    {
+                        "Pin_EnumID": "EPin_Sub_Out|1",
+                        "Pin_GroupID": "-1",
+                        "Pin_ItemName": "为真时",
+                        "Pin_Side": "R",
+                        "Pin_Type": "EPin_Sub_Out"
+                    },
+                    {
+                        "Pin_EnumID": "EPin_Sub_Out|2",
+                        "Pin_GroupID": "-1",
+                        "Pin_ItemName": "为假时",
+                        "Pin_Side": "R",
+                        "Pin_Type": "EPin_Sub_Out"
+                    }
+                ],
+                "NodePinsDynamicCount": "1",
+                "NodePropErr": false,
+                "NodePx": "3031",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_Syntax_elif_V2",
+                "NodeTag": "202611191524073591478",
+                "NodeTitle": "IF分支"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJrku44gc2VsZi5jZmcg6K+75Y+W5Li755uu5b2VIGRpcl9uZXRfZG93biDlubbmi7zmjqUgZGF0YSDnm67lvZXvvIzmiZPljbDot6/lvoTlkI7moKHpqozlvZPml6XvvIhZWVlZTU1ERO+8ieaWh+S7tuWkueWGheaYr+WQpuWQjOaXtuWtmOWcqOWUr+S4gOeahCAuVFhUIOWSjCAuY3N2IOaWh+S7tg0KIyDjgJDovpPlh7rlj5jph4/jgJHvvJpzZWxmLm5ldF9kb3duX2NoZWNrX3Jlc3VsdO+8iOWMheWQqyBzdGF0dXMg5biD5bCU54q25oCB44CBZGF0YS50eHRfcGF0aCAvIGRhdGEuY3N2X3BhdGgg6Lev5b6E5Y+KIGRhdGEubG9ncyDov5DooYzml6Xlv5fvvIkNCmltcG9ydCBpbXBvcnRsaWINCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aA0KDQojIDEuIOWKqOaAgeWKoOi9veaooeWdlyAo56Gu5L+d5qih5Z2X5a2Y5pS+5ZyoIG1vZHVsZXMg5paH5Lu25aS55LiLKQ0Kc2RrID0gaW1wb3J0bGliLmltcG9ydF9tb2R1bGUoIm1vZHVsZXMubmV0X2Rvd25fZmlsZV9jaGVja2VyIikNCg0KIyAyLiDku44gc2VsZi5jZmcg6K+75Y+W5Li755uu5b2V5bm25ou85o6lIGRhdGEg5qC555uu5b2V77yI5aKe5Yqg6Z2e56m65qCh6aqM77yJDQpjZmcgPSBnZXRhdHRyKHNlbGYsICJjZmciLCB7fSkgb3Ige30NCnJhd19kaXJfbmV0X2Rvd24gPSAoY2ZnLmdldCgiZGlyX25ldF9kb3duIikgb3IgIiIpLnN0cmlwKCkNCg0KaWYgbm90IHJhd19kaXJfbmV0X2Rvd246DQogICAgcmFpc2UgVmFsdWVFcnJvcigi57y65bCR5Li755uu5b2V6YWN572u77ya6K+35qOA5p+lIGNvbmZpZy5pbmkgW3BhdGhzXSDkuIvnmoQgZGlyX25ldF9kb3duIOaYr+WQpuW3suato+ehrumFjee9riIpDQoNCmJhc2VfY2hlY2tfZGlyID0gc3RyKFBhdGgocmF3X2Rpcl9uZXRfZG93bikgLyAiZGF0YSIpDQoNCiMg5omT5Y2w6Lev5b6E5L6b5qC45a+5DQpwcmludCgNCiAgICBmIlvot6/lvoTmoLjlr7ldIGRpcl9uZXRfZG93bj17cmF3X2Rpcl9uZXRfZG93bn0gfCAiDQogICAgZiJiYXNlX2Rpcj17YmFzZV9jaGVja19kaXJ9Ig0KKQ0KDQojIDMuIOWHhuWkh+aJp+ihjOWPguaVsA0KdGFza19wYXJhbXMgPSB7DQogICAgImJhc2VfZGlyIjogYmFzZV9jaGVja19kaXIsDQogICAgInN0cmljdF9zaW5nbGUiOiBUcnVlLA0KICAgICJ2ZXJib3NlIjogVHJ1ZSwNCn0NCg0KIyA0LiDmiafooYzmqKHlnZflubbnu5Hlrprnu5PmnpzliLAgc2VsZu+8jOWunueOsOi3qOiKgueCueWPmOmHj+WFseS6qw0Kc2VsZi5uZXRfZG93bl9jaGVja19yZXN1bHQgPSBzZGsuc3RhcnRfdGFzayh0YXNrX3BhcmFtcykNCg0KIyA1LiDmj5Dlj5bluIPlsJTmoIflv5fkuI7mlofku7bot6/lvoTvvIjkvpvlkI7nu63mnaHku7bliIbmlK/oioLngrnnm7TmjqXkvb/nlKjvvIkNCmRhdGEgPSBzZWxmLm5ldF9kb3duX2NoZWNrX3Jlc3VsdC5nZXQoImRhdGEiKSBvciB7fQ0KcnVuX2xvZ3MgPSBkYXRhLmdldCgibG9ncyIsIFtdKQ0Kc2VsZi5pc19maWxlc19yZWFkeSA9IGJvb2woc2VsZi5uZXRfZG93bl9jaGVja19yZXN1bHQuZ2V0KCJzdGF0dXMiKSkNCg0KaWYgc2VsZi5pc19maWxlc19yZWFkeToNCiAgICBzZWxmLnR4dF9maWxlX3BhdGggPSBkYXRhLmdldCgidHh0X3BhdGgiLCAiIikNCiAgICBzZWxmLmNzdl9maWxlX3BhdGggPSBkYXRhLmdldCgiY3N2X3BhdGgiLCAiIikNCiAgICBwcmludChmIuagoemqjOmAmui/hyB8IFRYVDoge3NlbGYudHh0X2ZpbGVfcGF0aH0gfCBDU1Y6IHtzZWxmLmNzdl9maWxlX3BhdGh9IikNCmVsc2U6DQogICAgc2VsZi50eHRfZmlsZV9wYXRoID0gIiINCiAgICBzZWxmLmNzdl9maWxlX3BhdGggPSAiIg0KICAgIHByaW50KGYi5qCh6aqM5pyq6YCa6L+HIHwg5Y6f5ZugOiB7c2VsZi5uZXRfZG93bl9jaGVja19yZXN1bHQuZ2V0KCdtc2cnKX0iKQ0KICAgIGlmIHJ1bl9sb2dzOg0KICAgICAgICBwcmludCgi5Lit5pat5YmN6L+Q6KGM5pel5b+XOlxuIiArICJcbiIuam9pbihydW5fbG9ncykpDQoNCnByaW50KHNlbGYuaXNfZmlsZXNfcmVhZHkpDQo=\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5qOA5rWL5b2T5pel6YKu5Lu25paH5Lu25piv5ZCm5a2Y5Zyo\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "2795",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_Code_Custom",
+                "NodeTag": "202611191515182271446",
+                "NodeTitle": "插入代码块#1"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJpSUEEg5Yid5aeL5YyW5a2Q5rWB56iL6K+75Y+WIGNvbmYvY29uZmlnLmluaSDkuK3nmoTnm67moIfphY3nva7lj4LmlbDvvIjmlK/mjIHljZXkuKrmiJbmibnph4/mj5Dlj5bvvIkNCiMg44CQ6L6T5Ye65Y+Y6YeP44CR77yac2VsZi5jb25maWdfcmVzdWx077yI5a6M5pW06L+U5Zue5a2X5YW477yJ5Y+KIHNlbGYuY2Zn77yI5o+Q5Y+W5ZCO55qE5Y+C5pWw6ZSu5YC85a2X5YW477yM5L6b5ZCO57ut6IqC54K555u05o6l6LCD55So77yJDQppbXBvcnQgaW1wb3J0bGliDQoNCiMgMS4g5Yqo5oCB5Yqg6L295qih5Z2XICjnoa7kv53mqKHlnZflrZjmlL7lnKjpobnnm67nmoQgbW9kdWxlcyDmlofku7blpLnkuIspDQpzZGsgPSBpbXBvcnRsaWIuaW1wb3J0X21vZHVsZSgibW9kdWxlcy5jb25maWdfcmVhZGVyIikNCg0KIyAyLiDlh4blpIfmiafooYzlj4LmlbANCiMg6K+05piO77yaY29uZmlnX3BhdGgg55WZ56m65pe25Lya6Ieq5Yqo6K+75Y+W6aG555uu5qC555uu5b2V5LiL55qEIGNvbmZcY29uZmlnLmluaQ0KdGFza19wYXJhbXMgPSB7DQogICAgInRhcmdldF9rZXlzIjogIioiLCAgIyDkuZ/mlK/mjIHkvKDljZXkuKrlrZfnrKbkuLLvvIzlpoIgImFkc3JfcGF0aCLvvJvmiJbkvKAgIioiIOivu+WPluWFqOmDqOWPguaVsA0KICAgICJzZWN0aW9uIjogTm9uZSwgICAgICAjIOWPr+mAie+8muiLpeS4jeWQjOiKguWtmOWcqOWQjOWQjeWPguaVsO+8jOWPr+aMh+WumuiKguWQjeWmgiAiZmxvd19wYXRocyINCiAgICAiY29uZmlnX3BhdGgiOiBOb25lLCAgIyDlj6/pgInvvJrpu5jorqToh6rliqjlrprkvY0gY29uZlxjb25maWcuaW5p77yM5Lmf5Y+v5Lyg57ud5a+56Lev5b6EDQogICAgInN0cmljdCI6IFRydWUsICAgICAgICMg5Lil5qC85qih5byP77ya6Iul6YWN572u5paH5Lu257y65bCR5LiK6L+w5Lu75LiA5Y+C5pWw5YiZ55u05o6l5oql6ZSZ5oum5oiqDQp9DQoNCiMgMy4g5omn6KGM5qih5Z2X5bm257uR5a6a57uT5p6c5YiwIHNlbGbvvIzlrp7njrDot6joioLngrnlj5jph4/lhbHkuqsNCnNlbGYuY29uZmlnX3Jlc3VsdCA9IHNkay5zdGFydF90YXNrKHRhc2tfcGFyYW1zKQ0KDQojIDQuIOagoemqjOivu+WPlueKtuaAge+8jOWksei0peaXtuS4u+WKqOaKm+WHuuW8guW4uOS4reaWreWIneWni+WMlua1geeoi++8jOmBv+WFjeWQjue7rea1geeoi+W4puepuuWPguaVsOi/kOihjA0KaWYgbm90IHNlbGYuY29uZmlnX3Jlc3VsdC5nZXQoInN0YXR1cyIpOg0KICAgIHJhaXNlIFJ1bnRpbWVFcnJvcihmIlJQQSDliJ3lp4vljJbor7vlj5bphY3nva7lpLHotKU6IHtzZWxmLmNvbmZpZ19yZXN1bHQuZ2V0KCdtc2cnKX0iKQ0KDQojIDUuIOWwhuaPkOWPluWHuueahOWPguaVsOWtl+WFuOaMgui9veWIsCBzZWxmLmNmZ++8jOaWueS+v+WQjue7reWtkOa1geeoi+ebtOaOpemAmui/hyBzZWxmLmNmZ1siYWRzcl9wYXRoIl0g5Y+W5YC8DQpzZWxmLmNmZyA9IHNlbGYuY29uZmlnX3Jlc3VsdFsiZGF0YSJdWyJ2YWx1ZXMiXQ0KDQojIDYuIOaJk+WNsOe7k+aenOS+m+iwg+ivleaXpeW/l+aNleiOtw0KcHJpbnQoIumFjee9ruivu+WPluaIkOWKnzoiLCBzZWxmLmNmZykNCiMgcHJpbnQoIuW9k+WJjSBnZW5fZGF5ZW5kX2VtYWlsX2YzX3BhdGgg5Li6OiIsIHNlbGYuY2ZnLmdldCgiZ2VuX2RheWVuZF9lbWFpbF9mM19wYXRoIikp\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"6K+75Y+W6YWN572u5paH5Lu25Y+C5pWw\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "2559",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_Code_Custom",
+                "NodeTag": "202611191517214441451",
+                "NodeTitle": "插入代码块#1-1"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": "",
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "2323",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_Begin",
+                "NodeTag": "202611191514092181445",
+                "NodeTitle": "开始"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJrosIPnlKjni6znq4vlrZDov5vnqIvlrprml7bmtojmga/moYbvvIzpgJrov4cgbW9kZSDlj4LmlbDoh6rnlLHliIfmjaLigJzpnIDmsYIx77yI5ZCM5q2l562JNeenku+8ieKAneS4juKAnOmcgOaxgjLvvIjlvILmraXkuI3pmLvloZ7vvInigJ0NCiMg44CQ6L6T5Ye65Y+Y6YeP44CR77yac2VsZi5tc2dib3hfcmVzdWx077yI5oyC6L295by556qX5omn6KGM57uT5p6c44CB6L+Q6KGM5qih5byP5LiO6Kem5Y+R5Yqo5L2c77yM5L6b5ZCO57ut6IqC54K56LCD55So77yJDQppbXBvcnQgaW1wb3J0bGliDQoNCiMgMS4g5Yqo5oCB5Yqg6L295a6a5pe25raI5oGv5qGG5qih5Z2X77yI56Gu5L+d5bey6KaG55uW5pu05paw6IezIG1vZHVsZXMvdGltZWRfbXNnYm94LnB577yJDQpzZGsgPSBpbXBvcnRsaWIuaW1wb3J0X21vZHVsZSgibW9kdWxlcy50aW1lZF9tc2dib3giKQ0KaW1wb3J0bGliLnJlbG9hZChzZGspICAjIOiwg+ivleabtOaWsOaooeWdl+WQjuW8uuWItumHjei9ve+8jOmYsuatoiBSUEEg5a6/5Li757yT5a2Y5pen54mI5qih5Z2X5Luj56CBDQoNCiMgMi4g57uE6KOF5by556qX5Y+C5pWwDQojICAgIC0g6ZyA5rGCIDHvvIjlvLnlh7ogNSDnp5LlhbPpl63lkI7vvIzmtYHnqIvnu6fnu63vvInvvJrorr7nva4gIm1vZGUiOiAic3luYyINCiMgICAgLSDpnIDmsYIgMu+8iOW8ueWHuuWQjua1geeoi+eri+WIu+e7p+e7re+8jOeql+WPoyA1IOenkuWQjuiHquihjOWFs+mXre+8ie+8muiuvue9riAibW9kZSI6ICJhc3luYyINCnRhc2tfcGFyYW1zID0gew0KICAgICJ0aXRsZSI6ICJSUEEg5rWB56iL5o+Q56S6IiwNCiAgICAibWVzc2FnZSI6IGYi5LuK5pel5rWB56iL5bey6L+Q6KGM44CCXG7lt7LlrZjlnKjpgq7ku7bpmYTku7bmlofku7bot6/lvoTlpoLkuIvvvJpcbntzZWxmLmNzdl9maWxlX3BhdGh9XG57c2VsZi50eHRfZmlsZV9wYXRofSIsDQogICAgInRpbWVvdXQiOiAzMCwNCiAgICAibW9kZSI6ICJhc3luYyIsICAgICAgICAgICMg6Zi75aGe5aGrICJzeW5jIu+8m+mdnumYu+WhnuWhqyAiYXN5bmMiDQogICAgIm1zZ190eXBlIjogImluZm8iLCAgICAgICMg5Y+v6YCJOiAiaW5mbyIgfCAid2FybmluZyIgfCAiZXJyb3IiDQogICAgImVuZ2luZSI6ICJhdXRvIiwgICAgICAgICMg6Ieq5Yqo5LyY5YWI54us56uL6L+b56iLIHRraW50ZXLvvIzlvILluLjoh6rliqjpmY3nuqcgd2luMzIgLyB3aW5mb3Jtcw0KICAgICJ0b3Btb3N0IjogVHJ1ZSwgICAgICAgICAjIOW8uuWItue9rumhtg0KICAgICJzaG93X2NhbmNlbCI6IEZhbHNlLCAgICAjIOWmgumcgOWcqOWQjOatpeaooeW8j+S4i+WFgeiuuOS6uuW3peeCueWHu+KAnOWPlua2iOKAneS4reatoua1geeoi++8jOaUueS4uiBUcnVlDQogICAgInNpbGVudF9tb2RlIjogRmFsc2UsICAgICMg5peg5Lq65YC85a6I6YOo572y5pe26K6+5Li6IFRydWUg5Y2z5Y+v5LiA6ZSu6Z2Z6buY6Lez6L+HDQp9DQoNCiMgMy4g5omn6KGM5qih5Z2X5bm257uR5a6a57uT5p6c6IezIHNlbGYNCnNlbGYubXNnYm94X3Jlc3VsdCA9IHNkay5zdGFydF90YXNrKHRhc2tfcGFyYW1zKQ0KDQojIDQuIOaJk+WNsOaJp+ihjOaXpeW/l++8iOmHjeeCueWFs+azqCBsYXVuY2hfbW9kZSAvIGVuZ2luZV91c2VkIC8gZWxhcHNlZF9zZWNvbmRz77yJDQpwcmludCgi5a6a5pe25raI5oGv5qGG5omn6KGM57uT5p6cOiIsIHNlbGYubXNnYm94X3Jlc3VsdCkNCg==\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5a6a5pe25raI5oGv5qGG\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "3503",
+                "NodePy": "2524",
+                "NodeSubType": "EnumWidget_Code_Custom",
+                "NodeTag": "2026112414421720247",
+                "NodeTitle": "插入代码块#2"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": {
+                "EP_FUN_OUTPUT_PARAM": {
+                    "EP_FLOW_OUTPUT": "[\n    {\n        \"EPin_Ret|1\": \"{\\n    \\\"val\\\": \\\"\\\"\\n}\\n\"\n    }\n]\n"
+                },
+                "EP_FUN_PARAM": {
+                    "EP_FLOW": "[\n    {\n        \"20261113100324151103\": \"{\\n    \\\"val\\\": \\\"IiIiCjxwPlJQQea1geeoi+OAkOaXpee1kOS4iuaJi+WgseW5s+WAieOAkei/kOihjOmUmeivrzwvcD4KPHA+5LuK5pelUlBB5rWB56iL44CQ5pel57WQ5LiK5omL5aCx5bmz5YCJ44CR5bey6L+Q6KGM77yM5Zug5q2k5LiN5YaN6YeN5aSN6L+Q6KGM44CCPC9wPgo8YnI+CjxwPlJQQSBSb2JvdDwvcD4KIiIi\\\"\\n}\\n\"\n    }\n]\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5Y+R6YCB6L+Q6KGM6ZSZ6K+v5oql5ZGK\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePTag": "20261112152534968773",
+                "NodePropErr": false,
+                "NodePx": "4028",
+                "NodePy": "2543",
+                "NodeSubType": "EnumWidget_Program_subflow",
+                "NodeTag": "2026112414591344981",
+                "NodeTitle": "子流程"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                    {
+                        "Pin_EnumID": "EPin_Ret1",
+                        "Pin_TVarName": "tvar_2026112414592112587"
+                    }
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EPC_wait_time": "{\n    \"val\": \"NQ==\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "3769",
+                "NodePy": "2554",
+                "NodeSubType": "Custom_time1",
+                "NodeTag": "2026112414592112486",
+                "NodeTitle": "等待时间"
+            }
+        }
+    ],
+    "SeqTag": "file_check",
+    "ViewCenterPx": "3858.46",
+    "ViewCenterPy": "2490.85",
+    "ViewScaling": "0.466507"
+}

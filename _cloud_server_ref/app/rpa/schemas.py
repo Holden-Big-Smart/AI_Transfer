@@ -68,7 +68,29 @@ class UpdateProjectRequest(BaseModel):
         default=False,
         description="为 True 时同步从数据库删除已在 main_flow 中移除的子流程",
     )
+    target_agent_id: Optional[str] = Field(default=None, max_length=128)
     reset_conversation: bool = Field(default=False)
+
+
+class ClientAgentRpcRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=64)
+    params: Dict[str, Any] = Field(default_factory=dict)
+    timeout_seconds: int = Field(default=60, ge=5, le=180)
+
+
+class ProjectEnvProbeRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    target_apps: List[str] = Field(default_factory=list)
+    target_paths: List[str] = Field(default_factory=list)
+    capture_screenshot: bool = Field(default=False)
+
+
+class SyncProjectToAgentRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    target_dir: Optional[str] = Field(default=None, max_length=255)
+    preserve_config: bool = Field(default=True)
+    force_when_studio_running: bool = Field(default=False)
+    open_studio_after: bool = Field(default=False)
 
 
 class CompileMainRequest(BaseModel):
@@ -293,5 +315,8 @@ __all__ = [
     "CreateModelProviderRequest",
     "UpdateModelProviderRequest",
     "TestModelProviderRequest",
+    "ClientAgentRpcRequest",
+    "ProjectEnvProbeRequest",
+    "SyncProjectToAgentRequest",
     "export_flow_ir_json_schema",
 ]

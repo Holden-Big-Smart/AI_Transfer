@@ -43,6 +43,7 @@ import {
   Play,
   Sparkles,
   Undo2,
+  RefreshCw,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import {
@@ -476,19 +477,31 @@ function MainLogicNode({ data, selected }: NodeProps<MainLogicCanvasNode>) {
         </>
       ) : isTry ? (
         <>
+          <div className="mt-1.5 pt-1 border-t border-gray-700/35 space-y-0.5 text-[10px] text-right pr-1">
+            <div className="text-emerald-400">开始过程 ●</div>
+            <div className="text-rose-400">异常过程 ●</div>
+            <div className="text-sky-400">结束过程 ●</div>
+          </div>
           <Handle
             id="EPin_Flow_Out1"
             type="source"
             position={Position.Right}
-            style={{ top: '34%', background: '#22c55e', width: 9, height: 9 }}
-            title="正常流转"
+            style={{ top: '57%', background: '#22c55e', width: 9, height: 9 }}
+            title="开始过程 (Try 主体)"
           />
           <Handle
             id="EPin_Flow_Out2"
             type="source"
             position={Position.Right}
-            style={{ top: '72%', background: '#f43f5e', width: 9, height: 9 }}
-            title="异常捕获分支"
+            style={{ top: '73%', background: '#f43f5e', width: 9, height: 9 }}
+            title="异常过程 (Catch 异常捕获)"
+          />
+          <Handle
+            id="EPin_Flow_Out3"
+            type="source"
+            position={Position.Right}
+            style={{ top: '89%', background: '#38bdf8', width: 9, height: 9 }}
+            title="结束过程 (Finally 收尾)"
           />
         </>
       ) : isLoop ? (
@@ -661,6 +674,7 @@ function buildMainEdges(
   }
   const rawEdges = mainFlow?.edges || [];
   const edges: MainCanvasEdge[] = [];
+  const seenEdgeIds = new Set<string>();
   rawEdges.forEach((e, idx) => {
     const rawSrc = e.source || e.source_subflow_id || '';
     const rawTgt = e.target || e.target_subflow_id || '';
@@ -682,8 +696,11 @@ function buildMainEdges(
             : srcPin === 'EPin_Flow_Out2'
               ? '[异常] '
               : '';
+    const baseEdgeId = e.id || `main_e_${idx}_${src}_${tgt}`;
+    const safeEdgeId = seenEdgeIds.has(baseEdgeId) ? `${baseEdgeId}__${idx}` : baseEdgeId;
+    seenEdgeIds.add(safeEdgeId);
     edges.push({
-      id: e.id || `main_e_${idx}_${src}_${tgt}`,
+      id: safeEdgeId,
       source: src,
       sourceHandle: srcPin,
       target: tgt,
@@ -721,9 +738,11 @@ export default function MainFlowCanvas() {
   const {
     detail,
     selectedNodeIds,
+    canvasRenderNonce,
     setSelectedNodeIds,
     enterSubflowCanvas,
     saveMainFlow,
+    refreshCanvasFromServer,
     updateSubflowContract,
     copySubflowNameAndFlowCopy,
     exportCurrentProjectBundle,
@@ -890,6 +909,7 @@ export default function MainFlowCanvas() {
   }, [
     subflows,
     mainFlow,
+    canvasRenderNonce,
     enterSubflowCanvas,
     handleOpenContractModal,
     handleCopySubflowCard,
@@ -1247,6 +1267,7 @@ export default function MainFlowCanvas() {
       className="flex-1 h-full relative focus:outline-none overflow-hidden"
     >
       <ReactFlow
+        key={`main_${detail?.project.id || 'none'}_${canvasRenderNonce}`}
         style={{ backgroundColor: 'var(--bg-base)' }}
         nodes={nodes}
         edges={edges}
@@ -1406,6 +1427,21 @@ export default function MainFlowCanvas() {
           >
             <LayoutGrid size={13} />
             <span>自动排版</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void refreshCanvasFromServer()}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:border-cyan-500/60 hover:text-cyan-300 shadow-sm"
+            title="从服务端重新拉取最新工程 JSON，清空并完整重绘主画布"
+          >
+            <RefreshCw size={13} className="text-cyan-400" />
+            <span>刷新画布</span>
           </button>
 
           <button

@@ -1,0 +1,128 @@
+{
+    "NodeList": [
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJpSUEEg5Yid5aeL5YyW5a2Q5rWB56iL6K+75Y+WIGNvbmYvY29uZmlnLmluaSDkuK3nmoTnm67moIfphY3nva7lj4LmlbDvvIjmlK/mjIHljZXkuKrmiJbmibnph4/mj5Dlj5bvvIkNCiMg44CQ6L6T5Ye65Y+Y6YeP44CR77yac2VsZi5jb25maWdfcmVzdWx077yI5a6M5pW06L+U5Zue5a2X5YW477yJ5Y+KIHNlbGYuY2Zn77yI5o+Q5Y+W5ZCO55qE5Y+C5pWw6ZSu5YC85a2X5YW477yM5L6b5ZCO57ut6IqC54K555u05o6l6LCD55So77yJDQppbXBvcnQgaW1wb3J0bGliDQoNCiMgMS4g5Yqo5oCB5Yqg6L295qih5Z2XICjnoa7kv53mqKHlnZflrZjmlL7lnKjpobnnm67nmoQgbW9kdWxlcyDmlofku7blpLnkuIspDQpzZGsgPSBpbXBvcnRsaWIuaW1wb3J0X21vZHVsZSgibW9kdWxlcy5jb25maWdfcmVhZGVyIikNCg0KIyAyLiDlh4blpIfmiafooYzlj4LmlbANCiMg6K+05piO77yaY29uZmlnX3BhdGgg55WZ56m65pe25Lya6Ieq5Yqo6K+75Y+W6aG555uu5qC555uu5b2V5LiL55qEIGNvbmZcY29uZmlnLmluaQ0KdGFza19wYXJhbXMgPSB7DQogICAgInRhcmdldF9rZXlzIjogIioiLCAgIyDkuZ/mlK/mjIHkvKDljZXkuKrlrZfnrKbkuLLvvIzlpoIgImFkc3JfcGF0aCLvvJvmiJbkvKAgIioiIOivu+WPluWFqOmDqOWPguaVsA0KICAgICJzZWN0aW9uIjogTm9uZSwgICAgICAjIOWPr+mAie+8muiLpeS4jeWQjOiKguWtmOWcqOWQjOWQjeWPguaVsO+8jOWPr+aMh+WumuiKguWQjeWmgiAiZmxvd19wYXRocyINCiAgICAiY29uZmlnX3BhdGgiOiBOb25lLCAgIyDlj6/pgInvvJrpu5jorqToh6rliqjlrprkvY0gY29uZlxjb25maWcuaW5p77yM5Lmf5Y+v5Lyg57ud5a+56Lev5b6EDQogICAgInN0cmljdCI6IFRydWUsICAgICAgICMg5Lil5qC85qih5byP77ya6Iul6YWN572u5paH5Lu257y65bCR5LiK6L+w5Lu75LiA5Y+C5pWw5YiZ55u05o6l5oql6ZSZ5oum5oiqDQp9DQoNCiMgMy4g5omn6KGM5qih5Z2X5bm257uR5a6a57uT5p6c5YiwIHNlbGbvvIzlrp7njrDot6joioLngrnlj5jph4/lhbHkuqsNCnNlbGYuY29uZmlnX3Jlc3VsdCA9IHNkay5zdGFydF90YXNrKHRhc2tfcGFyYW1zKQ0KDQojIDQuIOagoemqjOivu+WPlueKtuaAge+8jOWksei0peaXtuS4u+WKqOaKm+WHuuW8guW4uOS4reaWreWIneWni+WMlua1geeoi++8jOmBv+WFjeWQjue7rea1geeoi+W4puepuuWPguaVsOi/kOihjA0KaWYgbm90IHNlbGYuY29uZmlnX3Jlc3VsdC5nZXQoInN0YXR1cyIpOg0KICAgIHJhaXNlIFJ1bnRpbWVFcnJvcihmIlJQQSDliJ3lp4vljJbor7vlj5bphY3nva7lpLHotKU6IHtzZWxmLmNvbmZpZ19yZXN1bHQuZ2V0KCdtc2cnKX0iKQ0KDQojIDUuIOWwhuaPkOWPluWHuueahOWPguaVsOWtl+WFuOaMgui9veWIsCBzZWxmLmNmZ++8jOaWueS+v+WQjue7reWtkOa1geeoi+ebtOaOpemAmui/hyBzZWxmLmNmZ1siYWRzcl9wYXRoIl0g5Y+W5YC8DQpzZWxmLmNmZyA9IHNlbGYuY29uZmlnX3Jlc3VsdFsiZGF0YSJdWyJ2YWx1ZXMiXQ0KDQojIDYuIOaJk+WNsOe7k+aenOS+m+iwg+ivleaXpeW/l+aNleiOtw0KcHJpbnQoIumFjee9ruivu+WPluaIkOWKnzoiLCBzZWxmLmNmZykNCiMgcHJpbnQoIuW9k+WJjSBnZW5fZGF5ZW5kX2VtYWlsX2YzX3BhdGgg5Li6OiIsIHNlbGYuY2ZnLmdldCgiZ2VuX2RheWVuZF9lbWFpbF9mM19wYXRoIikp\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"6K+75Y+W6YWN572u5paH5Lu25Y+C5pWw\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 330,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Code_Custom",
+            "NodeTag": "202611191517191811448",
+            "NodeTitle": "插入代码块#1"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "vardef": "{\"val\":\"\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"\"}",
+                    "varname": "{\"val\":\"bHZfMQ==\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMTkxMTA5MjMzMTIyMzQ=\"}",
+                    "vartype": "{\"val\":\"RUlUX1Byb1Zhcl9WYXI=\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 295,
+            "NodePy": 561,
+            "NodeSubType": "EnumWidget_VarBVGet",
+            "NodeTag": "20261119110943009241",
+            "NodeTitle": "lv_1"
+        },
+        {
+            "NodePh": 88,
+            "NodePins": [
+                {
+                    "Pin_EnumID": "EPin_Par|1",
+                    "Pin_EnumPID": "EP_NOUTPUTINFO",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "输出",
+                    "Pin_Side": "L",
+                    "Pin_Type": "EPin_Par"
+                }
+            ],
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_NOUTPUTINFO": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoxLCJuYW1lIjoi6L6T5Ye6IiwicmVsYXRpb24iOm51bGwsInZhbHVlIjoiIn0=\\\",\\n    \\\"val\\\": \\\"\\\"\\n}\\n\"\n    }\n]\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 554,
+            "NodePy": 327,
+            "NodeSubType": "EnumWidget_Win_IPrint",
+            "NodeTag": "20261119110939349239",
+            "NodeTitle": "输出日志"
+        },
+        {
+            "NodePh": 112,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_VAL": "{\n    \"val\": \"c2VsZi5jZmcuZ2V0KCJkYXllbmRfd29ya3NwYWNlX3RhcmdldF9kaXIiKQ==\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 256,
+            "NodePy": 390,
+            "NodeSubType": "EnumWidget_SetVal",
+            "NodeTag": "20261119110931163236",
+            "NodeTitle": "设置变量"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "vardef": "{\"val\":\"\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"\"}",
+                    "varname": "{\"val\":\"bHZfMQ==\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMTkxMTA5MjMzMTIyMzQ=\"}",
+                    "vartype": "{\"val\":\"RUlUX1Byb1Zhcl9WYXI=\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 527,
+            "NodePy": 444,
+            "NodeSubType": "EnumWidget_VarBVSet",
+            "NodeTag": "20261119110930665235",
+            "NodeTitle": "lv_1"
+        },
+        {
+            "NodePh": 64,
+            "NodePro": {
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 276,
+            "NodeSubType": "EnumWidget_Begin",
+            "NodeTag": "20261119110900478232",
+            "NodeTitle": "开始"
+        }
+    ],
+    "SeqTag": "get_param"
+}

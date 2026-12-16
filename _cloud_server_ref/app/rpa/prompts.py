@@ -6,9 +6,11 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.rpa.component_registry import COMPONENT_SPECS
+from app.rpa.isearch_sdk_catalog import ISRPA_OFFICIAL_SDK_GUIDE
 
 STAGE_LABELS: Dict[str, str] = {
     "requirements": "需求对齐",
+    "env_probe": "环境探测",
     "planning": "开发规划",
     "development": "子流程开发",
     "debugging": "联调排错",
@@ -19,6 +21,11 @@ _STAGE_GUIDANCE: Dict[str, str] = {
     "requirements": (
         "当前处于【需求对齐】阶段：请结合企业 RPA 预审清单，重点追问并确认输入源、输出归档路径、"
         "锁屏/异常弹窗预案、幂等重跑规则以及 98_后置扩展钩子是否开启，输出结构化的需求确认要点。"
+    ),
+    "env_probe": (
+        "当前处于【环境探测】阶段：请结合客户机绿色代理上传的实机环境探测报告，逐项评估客户机操作系统、"
+        "艺赛旗 ISRPA 目录与 RPAStudio 占用状态、Outlook/Excel/目标业务系统（如 ADSR）就绪情况、"
+        "目标工程目录与业务路径权限；明确指出缺失项、需要客户配合前置打开/配置的事项及开发时必须遵守的环境约束。"
     ),
     "planning": (
         "当前处于【开发规划】阶段：请将业务拆解到标准 5 层骨架（sf_00_init_env / sf_01_prepare_data / sf_02_core_business / sf_98_post_hooks / sf_99_error_cleanup），"
@@ -58,6 +65,16 @@ _COMPONENT_DISCIPLINE = (
     "   - 遇到不确定行为时必须二选一：① 优先自己在 `modules/*.py` 中用纯 Python 实现可控的等效函数，再通过 `module_call` 调用；② 若必须使用原生组件，请明确向用户提问确认（可请用户在艺赛旗设计器中试跑后告知返回值与场景，或将组件 Ctrl+C 复制粘贴到右侧「知识库 → 学习组件」供后续直接复用）。"
 )
 
+_MAIL_AND_SIT_IRON_RULES = (
+    "【邮件安全双保险与 SIT 取证规划铁律】\n"
+    "1. 邮件发送双保险门控（涉及 Outlook/SMTP 等任何发信功能时强制执行）：\n"
+    "   - 开发与 SIT 测试阶段 **严禁直接向客户真实发信**！必须读取 `config.ini` 的 `[mail] send_mode`（默认 `draft`），当不为 `send` 时仅调用 `mail.Save()` 保存为 Outlook 草稿（可同时受 `[sit] enable_evidence` 控制额外 `.SaveAs(..., 3)` 存为 `.msg` 凭证）；业务验收确认无误后只需将 `send_mode` 改为 `send` 即可直接发送。\n"
+    "   - 所有收件人/抄送人（`To`/`CC`）必须先经 `[mail] recipient_whitelist`（默认 `EB.DEMO@ebhk.com`，支持逗号分隔多地址）严格白名单校验，命中非白名单邮箱立即阻断并报错。\n"
+    "2. SIT 驱动开发与可开关取证埋点：\n"
+    "   - 在【开发规划】与【子流程开发】阶段，必须提前为关键业务核验点规划可开关的 SIT 取证（由 `config.ini [sit] enable_evidence` 与 `evidence_dir` 控制）：\n"
+    "     关键界面操作截图、结构化 `[SIT]` 核验日志、数据查询比对摘要、以及 Outlook 草稿 `.msg` 存档，确保后续自动测试与验收一键留痕。"
+)
+
 
 def _format_io_list(items: Any) -> str:
     if not isinstance(items, list) or not items:
@@ -69,6 +86,36 @@ def _format_io_list(items: Any) -> str:
             d = f": {it['desc']}" if it.get("desc") else ""
             parts.append(f"{it['name']}{t}{d}")
     return "; ".join(parts) if parts else "无"
+
+
+def _format_env_probe_summary(project: Dict[str, Any]) -> str:
+    report = project.get("env_probe_report")
+    if not isinstance(report, dict) or not report.get("probed_at"):
+        return ""
+    host = report.get("host") if isinstance(report.get("host"), dict) else {}
+    isrpa = report.get("isrpa") if isinstance(report.get("isrpa"), dict) else {}
+    office = report.get("office_and_apps") if isinstance(report.get("office_and_apps"), dict) else {}
+    checks = report.get("summary_checks") if isinstance(report.get("summary_checks"), list) else []
+
+    lines: List[str] = [
+        f"- 探测时间: {report.get('probed_at')} | 主机: {host.get('hostname', '')} ({host.get('os', '')} {host.get('os_release', '')}, 用户={host.get('username', '')}, 屏幕={host.get('screen_width', 0)}x{host.get('screen_height', 0)}, 锁屏={host.get('is_screen_locked')})",
+        f"- 艺赛旗 ISRPA: installed={isrpa.get('installed')} dir={isrpa.get('root_dir', '')} studio_running={isrpa.get('studio_running')}",
+    ]
+    outlook_info = office.get("outlook") if isinstance(office.get("outlook"), dict) else {}
+    excel_info = office.get("excel") if isinstance(office.get("excel"), dict) else {}
+    lines.append(
+        f"- Office: Outlook(registered={outlook_info.get('registered')}, running={outlook_info.get('running')}), "
+        f"Excel(registered={excel_info.get('registered')}, running={excel_info.get('running')})"
+    )
+    for ta in office.get("target_apps") or []:
+        if isinstance(ta, dict):
+            lines.append(
+                f"- 业务应用 {ta.get('name')}: running={ta.get('running')} procs={ta.get('matched_processes') or []}"
+            )
+    for chk in checks[:12]:
+        if isinstance(chk, dict):
+            lines.append(f"- [{chk.get('status', 'ok')}] {chk.get('title', '')}: {chk.get('detail', '')}")
+    return "\n".join(lines)
 
 
 def _build_selection_prompt_block(
@@ -219,31 +266,58 @@ def build_rpa_chat_prompt(
         for sf in (all_subflows or []):
             ir_nodes = ((sf.get("flow_ir") or {}).get("nodes") or []) if isinstance(sf.get("flow_ir"), dict) else []
             arch_lines.append(
-                f"- [{sf.get('layer_code', '02')}] {sf.get('name', '')} (节点数={len(ir_nodes)})\n"
+                f"- [{sf.get('layer_code', '02')}] {sf.get('name', '')} (id={sf.get('id', '')}, 节点数={len(ir_nodes)})\n"
                 f"  功能备注: {sf.get('description') or '未填写'}\n"
                 f"  输入(IN): {_format_io_list(sf.get('inputs'))} | 输出(OUT): {_format_io_list(sf.get('outputs'))}"
             )
-        edge_lines: List[str] = []
-        for e in ((main_flow or {}).get("edges") or []):
-            if not isinstance(e, dict):
-                continue
-            src_name = (sf_by_id.get(str(e.get("source_subflow_id") or "")) or {}).get("name") or e.get("source_subflow_id")
-            tgt_name = (sf_by_id.get(str(e.get("target_subflow_id") or "")) or {}).get("name") or e.get("target_subflow_id")
-            edge_lines.append(
-                f"- {src_name} --[{e.get('kind', 'flow')}: {e.get('data_contract') or '默认流转'}]--> {tgt_name}"
-            )
-        scope_context_title = "【当前画布层级：Main 主流程全局编排（分段架构模式）】"
+        mf_nodes = [n for n in ((main_flow or {}).get("nodes") or []) if isinstance(n, dict)]
+        mf_edges = [e for e in ((main_flow or {}).get("edges") or []) if isinstance(e, dict)]
+        compact_mf_json = json.dumps(
+            {
+                "nodes": [
+                    {
+                        "id": n.get("id"),
+                        "node_kind": n.get("node_kind"),
+                        "type": n.get("type"),
+                        "subflow_id": n.get("subflow_id"),
+                        "name": (sf_by_id.get(str(n.get("subflow_id") or "")) or {}).get("name") or n.get("title") or n.get("id"),
+                        "pos": n.get("pos"),
+                    }
+                    for n in mf_nodes
+                ],
+                "edges": [
+                    {
+                        "source": e.get("source") or e.get("source_subflow_id"),
+                        "target": e.get("target") or e.get("target_subflow_id"),
+                        "source_pin": e.get("source_pin") or "EPin_Flow_Out",
+                        "target_pin": e.get("target_pin") or "EPin_Flow_In",
+                        "kind": e.get("kind") or "flow",
+                        "data_contract": e.get("data_contract") or "",
+                    }
+                    for e in mf_edges
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        if len(compact_mf_json) > 3600:
+            compact_mf_json = compact_mf_json[:3600] + "\n... [Main JSON 已截断]"
+        scope_context_title = "【当前画布层级：Main 主流程全局编排（严禁覆盖错乱，必须读取并原地增量修改）】"
         scope_context_body = (
-            "你当前处于顶层 Main 主编排画布，只需规划/调整各子流程模块划分、主干逻辑控制节点（如 if/for/while/try/wait/log）与上下游传参契约，严禁在此阶段一次性倾倒所有内部底层组件；所有流程均默认从「开始」(start) 节点起步：\n"
+            "你当前处于顶层 Main 主编排画布，只需规划/调整各子流程模块划分、主干逻辑控制节点（如 if/for/while/try/wait/log）与上下游传参契约，严禁在此阶段倾倒底层组件；所有流程均从「开始」(start) 起步。\n"
+            "【现有子流程清单（严禁重复创建已有同名子流程）】\n"
             + ("\n".join(arch_lines) if arch_lines else "(暂无子流程)")
-            + ("\n\n主干传参连线：\n" + "\n".join(edge_lines) if edge_lines else "")
+            + "\n\n【当前 Main 主画布真实 JSON（修改时必须基于此 JSON 原地增量改动，保留既有节点与逻辑连线）】\n"
+            + compact_mf_json
         )
         output_rule = (
-            "【输出建议（Main 主编排模式）】如需新增或重构子流程骨架与上下游传参，请附带 ```json``` 代码块，包含 "
-            "`main_architecture` 字段（注意：子流程 name 必须严格采用纯英文小写蛇形命名 `sf_<layer>_<english_snake_case>`，如 `sf_00_init_env`、`sf_01_prepare_data`、`sf_02_core_business`、`sf_03_batch_forward`、`sf_98_post_hooks`、`sf_99_error_cleanup`，严禁包含中文字符或以数字开头，中文说明请写在 `description` 字段）：\n"
-            '`{"schema_version":"1.0","assistant_reply":"...","main_architecture":{"subflows":[{"layer_code":"02","name":"sf_02_core_business","description":"核心业务处理中文职责","inputs":[{"name":"...","desc":"..."}],"outputs":[{"name":"...","desc":"..."}]}],"edges":[{"source_name":"...","target_name":"...","kind":"flow","data_contract":"传递参数"}]}}`\n'
-            "工作台会自动创建/更新各子流程节点与连线；之后用户可点进单个子流程画布或开启自动模式由你分段开发内部组件。"
-            "若本轮用户明确要求同时编写或修改某个 `modules/*.py`，也可在同一 JSON 中附带 `python_modules` 数组（格式为 `[{\"filename\":\"modules/xxx.py\",\"summary\":\"...\",\"code\":\"完整源码\"}]`），工作台会自动写入右侧模块栏。"
+            "【输出建议（Main 主编排模式 — 服务端统一 JSON 跨画布修改规范）】\n"
+            "1. **修改现有主画布时（如插桩前置/后置子流程、增改逻辑节点或连线），强烈优先输出 `main_flow_patch`**（直接改服务端工程 JSON，不重复建表、不丢失原有节点与连线）：\n"
+            '`{"schema_version":"1.0","assistant_reply":"...","main_flow_patch":{"insert_subflows":[{"layer_code":"00","name":"sf_00_startup_confirm","description":"...","insert_before":"sf_00_init_env","inputs":[],"outputs":[...],"data_contract":"..."}],"upsert_logic_nodes":[],"add_edges":[],"remove_edges":[],"remove_node_ids":[]}}`\n'
+            "2. **支持一次跨画布修改多个子流程与模块**：若本次修改涉及多个子流程内部组件，可在同一 JSON 中直接附带 **`subflows_patch`** 数组（每项按 `subflow_id` 或 `name` 定向修改对应子流程节点/连线）与 `python_modules`、`project_updates`，工作台会自动更新服务端 JSON 并清空重绘相关画布。\n"
+            "3. 仅当首次搭建空主画布或明确需要整体规划时，才使用 `main_architecture`（严禁重复声明已有同名子流程；子流程名须为纯英文 `sf_<layer>_<english_snake_case>`）。\n"
+            "4. **艺赛旗单流出口视觉规范**：普通子流程节点只有一个 `EPin_Flow_Out` 出口，**严禁在子流程后同时连正常线和红色异常线**；异常兜底统一由上游 `Try异常` 的 `EPin_Flow_Out1(开始过程)` / `EPin_Flow_Out2(异常过程)` / `EPin_Flow_Out3(结束过程)` 或 `IF分支` 分流。\n"
+            "5. 【输出前自检】确认修改后无同名重复子流程、所有非清理节点均从 `start` 连通、无孤立节点与悬空边。"
         )
     else:
         subflow_summary = "(当前未选中子流程)"
@@ -290,10 +364,12 @@ def build_rpa_chat_prompt(
             "顶层字段包含 schema_version(\"1.0\"), assistant_reply, project_updates, subflow, python_modules。"
             if force_flow_ir
             else (
-                "【输出建议】若本次回答涉及生成或修改当前子流程节点/模块代码，请在中文说明之外附带完整可解析的 ```json Flow IR 1.0``` 代码块：\n"
+                "【输出建议（支持原地增量补丁与全量输出）】\n"
+                "1. **修改已有子流程画布时（仅新增/替换局部节点或调整连线）**：强烈优先输出 `subflow_patch`（直接基于当前 `flow_ir` 原地修改，严禁丢失未改动节点或断掉原有连线）：\n"
+                '`{"schema_version":"1.0","assistant_reply":"...","subflow_patch":{"subflow_id":"...","insert_nodes":[{"node":{"id":"n_new","type":"module_call","title":"...","params":{...}},"insert_after":"n1"}],"upsert_nodes":[],"remove_node_ids":[],"add_edges":[],"remove_edges":[]},"python_modules":[...]}`\n'
+                "2. **从零开发或重构整张子流程时**：附带完整 ```json Flow IR 1.0``` 代码块（必须完整保留 `start` 与所有有效业务节点及前后连线）：\n"
                 '`{"schema_version":"1.0","assistant_reply":"...","subflow":{"subflow_id":"...","name":"...","nodes":[...],"edges":[...]},"python_modules":[{"filename":"modules/xxx.py","summary":"模块职责","code":"完整Python源码(含6要素docstring、TaskProcessor与start_task)"}],"project_updates":{"config_keys":[...],"cloud_vars":[...]}}`\n'
-                "工作台会自动落库并同步渲染当前子流程画布与右侧 Python 模块。"
-                "【重要】凡当前子流程画布节点调用了 `modules.<name>`，必须在 `python_modules` 数组中输出对应 `modules/<name>.py` 的完整可运行源码，严禁只画画布节点而漏写或留空 `python_modules`。"
+                "【重要】凡画布节点调用了 `modules.<name>`，必须在 `python_modules` 中输出完整源码；输出前自检 `start` 到所有业务节点连通、无孤立节点、无悬空边。"
             )
         )
 
@@ -330,15 +406,18 @@ def build_rpa_chat_prompt(
     ]
     if incremental:
         parts.append(
-            "【增量续聊提示】沿用本会话既定艺赛旗 RPA 规范（6 要素 docstring + start_task、"
-            "严禁硬编码、纯英文 sf_<layer>_<english_snake_case> 子流程命名、返回值组件绑定 output_var/EPin_Ret1）。"
+            "【增量续聊提示】沿用本会话既定艺赛旗 RPA 规范（Python 3.8 语法 + 预装库白名单、6 要素 docstring + start_task、"
+            "严禁硬编码、纯英文 sf_<layer>_<english_snake_case> 子流程命名、返回值组件绑定 output_var/EPin_Ret1、"
+            "邮件强制 [mail] send_mode=draft 草稿模式与 recipient_whitelist 白名单校验、关键节点按 [sit] enable_evidence 留痕）。"
         )
     else:
         parts.extend(
             [
                 f"支持的 Flow IR 节点 type (26 类): {supported_types}",
+                ISRPA_OFFICIAL_SDK_GUIDE,
                 _MODULE_SPEC,
                 _COMPONENT_DISCIPLINE,
+                _MAIL_AND_SIT_IRON_RULES,
             ]
         )
 
@@ -350,6 +429,9 @@ def build_rpa_chat_prompt(
             f"{scope_context_title}\n{scope_context_body}",
         ]
     )
+    env_summary = _format_env_probe_summary(project)
+    if env_summary:
+        parts.append("【目标客户机实机环境探测摘要（以实机结果为准）】\n" + env_summary)
     if selection_block:
         parts.append(selection_block)
     if history_lines and not incremental:
@@ -406,20 +488,40 @@ def build_compact_planner_context(
         for sf in (all_subflows or []):
             ir_nodes = ((sf.get("flow_ir") or {}).get("nodes") or []) if isinstance(sf.get("flow_ir"), dict) else []
             sf_lines.append(
-                f"- [{sf.get('layer_code', '02')}] {sf.get('name')} ({len(ir_nodes)} 节点) | {sf.get('description') or '未备注'} "
+                f"- [{sf.get('layer_code', '02')}] {sf.get('name')} (id={sf.get('id')}, {len(ir_nodes)} 节点) | {sf.get('description') or '未备注'} "
                 f"| IN:[{_format_io_list(sf.get('inputs'))}] OUT:[{_format_io_list(sf.get('outputs'))}]"
             )
+        logic_nodes: List[str] = []
+        for mn in ((main_flow or {}).get("nodes") or []):
+            if not isinstance(mn, dict):
+                continue
+            nk = str(mn.get("node_kind") or "").lower()
+            if nk in ("start", "logic"):
+                logic_nodes.append(f"- [{mn.get('id')}] kind={nk} type={mn.get('type')} title={mn.get('title')}")
+        node_label_map: Dict[str, str] = {}
+        for mn in ((main_flow or {}).get("nodes") or []):
+            if not isinstance(mn, dict):
+                continue
+            nid = str(mn.get("id") or "")
+            sid = str(mn.get("subflow_id") or "")
+            lbl = (sf_by_id.get(sid) or {}).get("name") or mn.get("title") or nid
+            if nid:
+                node_label_map[nid] = str(lbl)
         edge_lines: List[str] = []
         for e in ((main_flow or {}).get("edges") or []):
             if not isinstance(e, dict):
                 continue
-            src_name = (sf_by_id.get(str(e.get("source_subflow_id") or "")) or {}).get("name") or e.get("source_subflow_id")
-            tgt_name = (sf_by_id.get(str(e.get("target_subflow_id") or "")) or {}).get("name") or e.get("target_subflow_id")
-            edge_lines.append(f"- {src_name} -> {tgt_name} ({e.get('data_contract') or '默认'})")
+            s_raw = str(e.get("source") or e.get("source_subflow_id") or "")
+            t_raw = str(e.get("target") or e.get("target_subflow_id") or "")
+            src_name = node_label_map.get(s_raw) or (sf_by_id.get(s_raw) or {}).get("name") or s_raw
+            tgt_name = node_label_map.get(t_raw) or (sf_by_id.get(t_raw) or {}).get("name") or t_raw
+            spin = str(e.get("source_pin") or "EPin_Flow_Out")
+            edge_lines.append(f"- {src_name}({spin}) -> {tgt_name} [{e.get('kind', 'flow')}: {e.get('data_contract') or '默认'}]")
         scope_summary = (
-            "【Main 主编排摘要】\n"
+            "【Main 主编排真实拓扑摘要】\n"
             + ("\n".join(sf_lines) if sf_lines else "(暂无子流程)")
-            + ("\n主干流转:\n" + "\n".join(edge_lines) if edge_lines else "")
+            + ("\n主干控制节点:\n" + "\n".join(logic_nodes) if logic_nodes else "")
+            + ("\n主干完整连线:\n" + "\n".join(edge_lines) if edge_lines else "")
         )
     else:
         if active_subflow:
@@ -465,6 +567,9 @@ def build_compact_planner_context(
         "【已有 Python 模块】\n" + ("\n".join(mod_briefs) if mod_briefs else "无"),
         scope_summary + sel_note,
     ]
+    env_summary = _format_env_probe_summary(project)
+    if env_summary:
+        blocks.append("【客户机环境探测摘要】\n" + env_summary)
     if hist_lines:
         blocks.append("【近期对话】\n" + "\n".join(hist_lines))
     if kb_context and kb_context.strip():

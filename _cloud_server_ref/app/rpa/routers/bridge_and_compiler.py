@@ -6,12 +6,13 @@ import json
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi.responses import Response, StreamingResponse
 
 from app.config import get_rpa_bridge_token
 from app.database import get_db
 from app.rpa.agy_parser import export_flow_ir_json_schema
+from app.rpa.client_agent_hub import build_client_agent_package_zip, client_agent_hub
 from app.rpa.debug_slicer import slice_debug_context
 from app.rpa.flow_builder import HardcodeBlockedError, compile_flow_ir
 from app.rpa.flow_decompiler import decompile_flow_copy
@@ -20,6 +21,7 @@ from app.rpa.redis_bridge import bridge_hub
 from app.rpa.routers.common import _is_agy_only_model, _load_kb_assets
 from app.rpa.schemas import (
     BridgeTestStreamRequest,
+    ClientAgentRpcRequest,
     ClipboardQueueRequest,
     CompileRequest,
     DecompileRequest,
@@ -69,6 +71,92 @@ async def rpa_bridge_ws(websocket: WebSocket) -> None:
 async def rpa_bridge_ws_alias(websocket: WebSocket) -> None:
     """兼容开发手册第 4.3 节路径的反向 WebSocket 别名端点。"""
     await _handle_bridge_ws(websocket)
+
+
+@bridge_router.websocket("/ws/client-agent")
+async def rpa_client_agent_ws(websocket: WebSocket) -> None:
+    """M2 客户机免安装绿色代理反向 WebSocket 端点。"""
+    expected = get_rpa_bridge_token()
+    if not expected:
+        await websocket.close(code=4003, reason="Server RPA_BRIDGE_TOKEN is not configured")
+        return
+
+    provided = _extract_ws_bearer_token(websocket)
+    if not provided or not hmac.compare_digest(provided, expected):
+        await websocket.close(code=4001, reason="Invalid client agent token")
+        return
+
+    await websocket.accept()
+    meta = {
+        "agent_id": (websocket.query_params.get("agent_id") or "").strip(),
+        "hostname": (websocket.query_params.get("hostname") or "").strip(),
+        "os_user": (websocket.query_params.get("os_user") or "").strip(),
+        "isrpa_dir": (websocket.query_params.get("isrpa_dir") or "").strip(),
+        "python_version": (websocket.query_params.get("python_version") or "").strip(),
+    }
+    await client_agent_hub.handle_agent_websocket(websocket, agent_meta=meta)
+
+
+@bridge_router.get("/client-agents")
+async def list_rpa_client_agents(
+    _: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """查询当前在线的目标客户机绿色代理列表。"""
+    agents = await client_agent_hub.list_agents()
+    return {"agents": agents}
+
+
+@bridge_router.get("/client-agents/download-package")
+async def download_client_agent_package(
+    request: Request,
+    _: Dict[str, Any] = Depends(require_member),
+) -> Response:
+    """打包可直接在客户机解压双击启动的免安装绿色代理压缩包 (.zip)。"""
+    token = get_rpa_bridge_token()
+    if not token:
+        raise HTTPException(status_code=503, detail="服务端未配置 RPA_BRIDGE_TOKEN")
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").lower()
+    ws_scheme = "wss" if proto == "https" else "ws"
+    host = (request.headers.get("host") or request.url.netloc or "www.dacsmy.online:8443").strip()
+    server_ws_url = f"{ws_scheme}://{host}/api/rpa/ws/client-agent"
+    zip_bytes = build_client_agent_package_zip(server_ws_url=server_ws_url, token=token)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="DCM_ClientAgent.zip"'},
+    )
+
+
+@bridge_router.post("/client-agents/{agent_id}/rpc")
+async def invoke_client_agent_rpc(
+    agent_id: str,
+    req: ClientAgentRpcRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """向指定在线客户机代理发起一次受控 RPC 操作。"""
+    t0 = time.monotonic()
+    try:
+        res = await client_agent_hub.call_agent(
+            agent_id=agent_id,
+            action=req.action,
+            params=req.params,
+            timeout=req.timeout_seconds,
+        )
+        log_service_event(
+            service="client_agent_rpc",
+            action=req.action,
+            status="ok" if res.get("ok", True) else "warn",
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            detail={"agent_id": agent_id},
+            user_id=str(current_user.get("id") or ""),
+        )
+        return {"ok": bool(res.get("ok", True)), "agent_id": agent_id, "result": res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @bridge_router.get("/bridge/status")

@@ -5,6 +5,7 @@ import type {
   DecompileResult,
   RpaActiveTaskState,
   RpaBridgeStatus,
+  RpaClientAgentInfo,
   RpaConfigItem,
   RpaConfigKind,
   RpaCustomModelProvider,
@@ -26,6 +27,8 @@ import type {
   RpaParsedComponentSpec,
   RpaProjectBundle,
   RpaProjectDetail,
+  RpaProjectEnvProbeResponse,
+  RpaProjectSnapshotSummary,
   RpaProjectSummary,
   RpaRequirementsLedger,
   RpaServiceLogsResponse,
@@ -34,6 +37,7 @@ import type {
   RpaSubflowIr,
   RpaSubflowItem,
   RpaSubflowParamContract,
+  RpaSyncToAgentResponse,
   RpaUiElementItem,
   SensitiveFinding,
   SliceDebugResult,
@@ -204,6 +208,7 @@ export const rpaApi = {
       requirements_ledger?: RpaRequirementsLedger;
       main_flow?: RpaMainFlow;
       sync_subflows?: boolean;
+      target_agent_id?: string;
       reset_conversation?: boolean;
     }
   ): Promise<{ project: RpaProjectSummary; subflows?: RpaSubflowItem[] }> =>
@@ -252,6 +257,37 @@ export const rpaApi = {
     return { blob: await res.blob(), filename };
   },
 
+  exportProjectIsearchZip: async (
+    projectId: string
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/export-isearch-project`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(false),
+      }
+    );
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    let filename = 'iSearch_Project.zip';
+    const utf8Match = cd.match(/filename\*=UTF-8''([^;\s]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1]);
+      } catch {
+        filename = 'iSearch_Project.zip';
+      }
+    } else {
+      const asciiMatch = cd.match(/filename="([^"]+)"/i);
+      if (asciiMatch?.[1]) {
+        filename = asciiMatch[1];
+      }
+    }
+    return { blob: await res.blob(), filename };
+  },
+
   importProjectBundle: (
     bundle: Record<string, unknown>,
     nameOverride?: string
@@ -261,6 +297,85 @@ export const rpaApi = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ bundle, name_override: nameOverride }),
     }).then((res) => parseJsonResponse<RpaProjectDetail>(res)),
+
+  listProjectSnapshots: (
+    projectId: string,
+    limit = 20
+  ): Promise<{ snapshots: RpaProjectSnapshotSummary[] }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/snapshots?limit=${limit}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ snapshots: RpaProjectSnapshotSummary[] }>(res)),
+
+  restoreProjectSnapshot: (
+    projectId: string,
+    snapshotId: string
+  ): Promise<{
+    ok: boolean;
+    restore: {
+      restored_snapshot_id: string;
+      backup_snapshot_id: string;
+      label: string;
+      subflow_count: number;
+      module_count: number;
+      config_count: number;
+    };
+    detail: RpaProjectDetail;
+  }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) =>
+      parseJsonResponse<{
+        ok: boolean;
+        restore: {
+          restored_snapshot_id: string;
+          backup_snapshot_id: string;
+          label: string;
+          subflow_count: number;
+          module_count: number;
+          config_count: number;
+        };
+        detail: RpaProjectDetail;
+      }>(res)
+    ),
+
+  deduplicateSubflows: (
+    projectId: string
+  ): Promise<{
+    ok: boolean;
+    dedup: {
+      removed_count: number;
+      kept_count: number;
+      backup_snapshot_id: string | null;
+      removed_names: string[];
+    };
+    detail: RpaProjectDetail;
+  }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/deduplicate-subflows`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) =>
+      parseJsonResponse<{
+        ok: boolean;
+        dedup: {
+          removed_count: number;
+          kept_count: number;
+          backup_snapshot_id: string | null;
+          removed_names: string[];
+        };
+        detail: RpaProjectDetail;
+      }>(res)
+    ),
 
   deleteSubflow: (
     projectId: string,
@@ -795,4 +910,67 @@ export const rpaApi = {
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),
     }).then((res) => parseJsonResponse<RpaManualExportResult>(res)),
+
+  // ---------- M2 客户机免安装绿色代理 & 目标环境探测 / 直推工程 ----------
+
+  listClientAgents: (): Promise<{ agents: RpaClientAgentInfo[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/client-agents`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ agents: RpaClientAgentInfo[] }>(res)),
+
+  callClientAgentRpc: (
+    agentId: string,
+    payload: { action: string; params?: Record<string, unknown>; timeout_seconds?: number }
+  ): Promise<{ ok: boolean; agent_id: string; result: Record<string, unknown> }> =>
+    fetch(`${API_BASE_URL}/api/rpa/client-agents/${encodeURIComponent(agentId)}/rpc`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{ ok: boolean; agent_id: string; result: Record<string, unknown> }>(res)
+    ),
+
+  downloadClientAgentPackage: async (): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(`${API_BASE_URL}/api/rpa/client-agents/download-package`, {
+      method: 'GET',
+      headers: getAuthHeaders(false),
+    });
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+    const blob = await res.blob();
+    return { blob, filename: 'DCM_ClientAgent.zip' };
+  },
+
+  runProjectEnvProbe: (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      target_apps?: string[];
+      target_paths?: string[];
+      capture_screenshot?: boolean;
+    }
+  ): Promise<RpaProjectEnvProbeResponse> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/env-probe`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaProjectEnvProbeResponse>(res)),
+
+  syncProjectToAgent: (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      target_dir?: string;
+      preserve_config?: boolean;
+      force_when_studio_running?: boolean;
+      open_studio_after?: boolean;
+    }
+  ): Promise<RpaSyncToAgentResponse> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/sync-to-agent`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaSyncToAgentResponse>(res)),
 };

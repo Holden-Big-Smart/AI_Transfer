@@ -33,6 +33,7 @@ import {
   Download,
   Sparkles,
   Undo2,
+  RefreshCw,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import { rpaApi } from '../../../utils/rpaApi';
@@ -165,11 +166,13 @@ export default function FlowCanvas() {
     detail,
     activeSubflowId,
     selectedNodeIds,
+    canvasRenderNonce,
     decompileWarnings,
     lastDecompileStats,
     setSelectedNodeIds,
     enterMainCanvas,
     saveSubflowIr,
+    refreshCanvasFromServer,
     compileSelectionToClipboard,
     decompileAndApplyFlowCopy,
     exportCurrentProjectBundle,
@@ -319,11 +322,11 @@ export default function FlowCanvas() {
     return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, []);
 
-  // 子流程切换或服务端 IR 更新时同步到画布
+  // 子流程切换、服务端 IR 更新或刷新画布时清空并重新渲染
   useEffect(() => {
     setNodes(irToCanvasNodes(activeSubflow?.flow_ir, warningCountMap, openDebugModal));
     setEdges(irToCanvasEdges(activeSubflow?.flow_ir));
-  }, [activeSubflow?.id, activeSubflow?.flow_ir, warningCountMap, openDebugModal, setNodes, setEdges]);
+  }, [activeSubflow?.id, activeSubflow?.flow_ir, canvasRenderNonce, warningCountMap, openDebugModal, setNodes, setEdges]);
 
   const buildCurrentIr = useCallback((): RpaSubflowIr => {
     const irNodes: RpaFlowNodeModel[] = nodes.map((n) => ({
@@ -628,6 +631,7 @@ export default function FlowCanvas() {
       className="flex-1 h-full relative focus:outline-none overflow-hidden"
     >
       <ReactFlow
+        key={`sf_${activeSubflowId || 'none'}_${canvasRenderNonce}`}
         style={{ backgroundColor: 'var(--bg-base)' }}
         nodes={nodes}
         edges={edges}
@@ -787,6 +791,21 @@ export default function FlowCanvas() {
           >
             <LayoutGrid size={13} />
             <span>自动排版</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void refreshCanvasFromServer()}
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-main)',
+              color: 'var(--text-primary)',
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:border-cyan-500/60 hover:text-cyan-300 shadow-sm"
+            title="从服务端重新拉取最新工程 JSON，清空并完整重绘当前子流程画布"
+          >
+            <RefreshCw size={13} className="text-cyan-400" />
+            <span>刷新画布</span>
           </button>
 
           <button

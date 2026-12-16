@@ -1,0 +1,97 @@
+{
+    "LineList": [
+        {
+            "LineColor": "255, 255, 255",
+            "LineEnd": {
+                "Pidx": "20261119115009799904/EPin_Flow_In",
+                "Px": "2530",
+                "Py": "2346"
+            },
+            "LineNote": "",
+            "LineSplit": {
+                "Px": "",
+                "Py": ""
+            },
+            "LineStart": {
+                "Pidx": "20261119114942119903/EPin_Flow_Out",
+                "Px": "2433",
+                "Py": "2346"
+            },
+            "LineTag": "20261119115012944906",
+            "LineType": 2
+        }
+    ],
+    "NodeList": [
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                    {
+                        "Pin_EnumID": "EPin_Ret1",
+                        "Pin_TVarName": "tvar_20261119115009800905"
+                    }
+                ]
+            },
+            "NodeProperty": {
+                "EP_CONTROL": {
+                    "EPC_file": "{\n    \"val\": \"J0Q6L1JQQS9Qcm9qZWN0L25ldF9kb3duLTEuMC4wLjQvY29uZi9jb25maWcuaW5pJw==\"\n}\n",
+                    "EPC_file_tags": "{\n    \"val\": \"\"\n}\n",
+                    "EPC_is_overwrite": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EPC_up_type": "{\n    \"val\": \"J3Byb2Mn\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "2533",
+                "NodePy": "2330",
+                "NodeSubType": "EnumWidget_Cloud_UploadFile",
+                "NodeTag": "20261119115009799904",
+                "NodeTitle": "上传文件"
+            }
+        },
+        {
+            "NodePanelData": {
+                "ExpandedGroups": [
+                ],
+                "InputProperty": {
+                    "mouse_x": 0,
+                    "mouse_y": 0
+                },
+                "PubProperty": "",
+                "RetPins": [
+                ]
+            },
+            "NodeProperty": "",
+            "NodeUI": {
+                "NodeElementID": "",
+                "NodeModel": "2",
+                "NodePropErr": false,
+                "NodePx": "2306",
+                "NodePy": "2330",
+                "NodeSubType": "EnumWidget_Begin",
+                "NodeTag": "20261119114942119903",
+                "NodeTitle": "开始"
+            }
+        }
+    ],
+    "SeqTag": "update_confi",
+    "ViewCenterPx": "2503",
+    "ViewCenterPy": "2503",
+    "ViewScaling": "1"
+}

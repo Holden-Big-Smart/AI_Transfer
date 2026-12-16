@@ -14,6 +14,7 @@ from fastapi.responses import Response
 
 from app.database import get_db
 from app.routers.audit import record_audit_log
+from app.rpa.client_agent_hub import client_agent_hub
 from app.rpa.doc_generator import (
     VALID_MANUAL_TYPES,
     build_delivery_zip_bytes,
@@ -22,6 +23,7 @@ from app.rpa.doc_generator import (
     generate_project_manual,
 )
 from app.rpa.flow_builder import HardcodeBlockedError, compile_main_selection
+from app.rpa.isearch_project_io import build_native_isearch_project_zip_bytes
 from app.rpa.kb_engine import search_kb_assets
 from app.rpa.routers.common import (
     _VALID_ACCEPTANCE,
@@ -44,6 +46,8 @@ from app.rpa.schemas import (
     CreateSubflowRequest,
     ExportManualRequest,
     ImportProjectBundleRequest,
+    ProjectEnvProbeRequest,
+    SyncProjectToAgentRequest,
     UpdateProjectRequest,
     UpdateSubflowRequest,
     UpsertConfigRequest,
@@ -56,6 +60,11 @@ from app.rpa.skeleton import (
     build_default_skeleton,
     ensure_subflow_start_node,
     normalize_subflow_name,
+)
+from app.rpa.sync_manifest import (
+    deduplicate_project_subflows,
+    list_project_snapshots,
+    restore_project_snapshot,
 )
 from app.utils.security import is_any_admin, require_member
 
@@ -274,6 +283,79 @@ def get_rpa_project_detail(
         conn.close()
 
 
+@projects_router.get("/projects/{project_id}/snapshots")
+def list_rpa_project_snapshots(
+    project_id: str,
+    limit: int = 20,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """列出 RPA 项目近期历史快照（支持对话内一键撤销与版本还原）。"""
+    conn = get_db()
+    try:
+        _get_project_or_404(conn, project_id, current_user)
+        snaps = list_project_snapshots(conn, project_id, limit=limit)
+        return {"snapshots": snaps}
+    finally:
+        conn.close()
+
+
+@projects_router.post("/projects/{project_id}/snapshots/{snapshot_id}/restore")
+def restore_rpa_project_snapshot(
+    project_id: str,
+    snapshot_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """一键将项目主画布、子流程、Python 模块与配置还原至指定快照（还原前自动留档备份）。"""
+    conn = get_db()
+    try:
+        proj_row = _get_project_or_404(conn, project_id, current_user)
+        try:
+            restore_res = restore_project_snapshot(conn, project_id, snapshot_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+    try:
+        record_audit_log(
+            operator_name=str(current_user.get("name") or current_user.get("username") or ""),
+            operator_username=str(current_user.get("username") or ""),
+            action="撤销还原 RPA 工程快照",
+            target_name=str(proj_row["name"]),
+            details=f"project_id={project_id}, snapshot_id={snapshot_id}",
+        )
+    except Exception:
+        pass
+
+    detail = get_rpa_project_detail(project_id, current_user)
+    return {
+        "ok": True,
+        "restore": restore_res,
+        "detail": detail,
+    }
+
+
+@projects_router.post("/projects/{project_id}/deduplicate-subflows")
+def deduplicate_rpa_subflows(
+    project_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """一键清理当前项目中同名重复子流程并重映射主画布连线（清理前自动保存快照支持撤销）。"""
+    conn = get_db()
+    try:
+        _get_project_or_404(conn, project_id, current_user)
+        dedup_res = deduplicate_project_subflows(conn, project_id)
+    finally:
+        conn.close()
+
+    detail = get_rpa_project_detail(project_id, current_user)
+    return {
+        "ok": True,
+        "dedup": dedup_res,
+        "detail": detail,
+    }
+
+
 @projects_router.patch("/projects/{project_id}")
 def update_rpa_project(
     project_id: str,
@@ -342,15 +424,31 @@ def update_rpa_project(
             )
 
         next_conv = "" if req.reset_conversation else proj_row["agy_conversation_id"]
+        next_target_agent = (
+            req.target_agent_id.strip()
+            if req.target_agent_id is not None
+            else (proj_row["target_agent_id"] if "target_agent_id" in proj_row.keys() else "")
+        )
 
         cur.execute(
             """
             UPDATE rpa_projects
             SET name = ?, description = ?, pro_dir = ?, stage = ?,
-                requirements_ledger_json = ?, main_flow_json = ?, agy_conversation_id = ?, updated_at = CURRENT_TIMESTAMP
+                requirements_ledger_json = ?, main_flow_json = ?, agy_conversation_id = ?,
+                target_agent_id = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (next_name, next_desc, next_pro_dir, next_stage, next_ledger, next_main_flow, next_conv, project_id),
+            (
+                next_name,
+                next_desc,
+                next_pro_dir,
+                next_stage,
+                next_ledger,
+                next_main_flow,
+                next_conv,
+                next_target_agent,
+                project_id,
+            ),
         )
         conn.commit()
         updated = cur.execute("SELECT * FROM rpa_projects WHERE id = ?", (project_id,)).fetchone()
@@ -487,13 +585,10 @@ def export_rpa_project_bundle(
         conn.close()
 
 
-@projects_router.get("/projects/{project_id}/export-delivery-zip")
-def export_rpa_delivery_zip(
+def _load_project_export_entities(
     project_id: str,
-    current_user: Dict[str, Any] = Depends(require_member),
-) -> Response:
-    """一键导出完整交付压缩包 (.zip)：config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + README。"""
-    t0 = time.monotonic()
+    current_user: Dict[str, Any],
+) -> Dict[str, Any]:
     conn = get_db()
     try:
         proj_row = _get_project_or_404(conn, project_id, current_user)
@@ -515,11 +610,17 @@ def export_rpa_delivery_zip(
         ]
         modules = [
             _row_to_module(r)
-            for r in cur.execute("SELECT * FROM rpa_modules WHERE project_id = ? ORDER BY filename ASC", (project_id,)).fetchall()
+            for r in cur.execute(
+                "SELECT * FROM rpa_modules WHERE project_id = ? ORDER BY filename ASC",
+                (project_id,),
+            ).fetchall()
         ]
         ui_elements = [
             _row_to_ui_element(r)
-            for r in cur.execute("SELECT * FROM rpa_ui_elements WHERE project_id = ? ORDER BY updated_at DESC", (project_id,)).fetchall()
+            for r in cur.execute(
+                "SELECT * FROM rpa_ui_elements WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
         ]
         l4_assets = _load_kb_assets(conn, layer="L4", status_filter="verified")
         kb_pitfalls = search_kb_assets(
@@ -530,8 +631,32 @@ def export_rpa_delivery_zip(
             top_k=5,
         )
         proj_dict["main_flow"] = _ensure_main_flow(proj_dict.get("main_flow"), subflows)
+        return {
+            "project": proj_dict,
+            "subflows": subflows,
+            "configs": configs,
+            "modules": modules,
+            "ui_elements": ui_elements,
+            "kb_pitfalls": kb_pitfalls,
+        }
     finally:
         conn.close()
+
+
+@projects_router.get("/projects/{project_id}/export-delivery-zip")
+def export_rpa_delivery_zip(
+    project_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Response:
+    """一键导出完整交付压缩包 (.zip)：config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + 原生艺赛旗工程 + README。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    subflows = entities["subflows"]
+    configs = entities["configs"]
+    modules = entities["modules"]
+    ui_elements = entities["ui_elements"]
+    kb_pitfalls = entities["kb_pitfalls"]
 
     zip_bytes = build_delivery_zip_bytes(
         project=proj_dict,
@@ -563,6 +688,215 @@ def export_rpa_delivery_zip(
             "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quoted_fname}"
         },
     )
+
+
+@projects_router.get("/projects/{project_id}/export-isearch-project")
+def export_rpa_isearch_project(
+    project_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Response:
+    """导出完整原生艺赛旗工程压缩包 (.zip)：Project.pro + Main.seq + *.seq + codes/modules/*.py + conf/config.ini。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    subflows = entities["subflows"]
+    configs = entities["configs"]
+    modules = entities["modules"]
+    ui_elements = entities["ui_elements"]
+
+    zip_bytes, safe_proj = build_native_isearch_project_zip_bytes(
+        project=proj_dict,
+        subflows=subflows,
+        configs=configs,
+        modules=modules,
+        ui_elements=ui_elements,
+    )
+    utf8_fname = f"{safe_proj}_艺赛旗原生工程.zip"
+    ascii_fallback = "iSearch_Project.zip"
+    quoted_fname = urllib.parse.quote(utf8_fname)
+
+    log_service_event(
+        service="rpa_api",
+        action="export_isearch_project",
+        status="ok",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"subflows": len(subflows), "modules": len(modules), "zip_bytes": len(zip_bytes)},
+        project_id=project_id,
+        user_id=str(current_user.get("id") or ""),
+    )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quoted_fname}"
+        },
+    )
+
+
+async def _pick_target_agent_id(explicit_id: Optional[str], project_target_id: str = "") -> str:
+    cand = (explicit_id or "").strip() or (project_target_id or "").strip()
+    if cand:
+        info = await client_agent_hub.get_agent(cand)
+        if info:
+            return cand
+    agents = await client_agent_hub.list_agents()
+    if agents:
+        return str(agents[0]["agent_id"])
+    raise HTTPException(
+        status_code=404,
+        detail="当前无在线客户机绿色代理，请先在客户机启动「启动客户机代理.bat」",
+    )
+
+
+@projects_router.post("/projects/{project_id}/env-probe")
+async def probe_project_target_env(
+    project_id: str,
+    req: ProjectEnvProbeRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """调用在线客户机代理探测目标环境（OS/ISRPA/Office/业务应用/目录与可选截图）并保存至项目。"""
+    t0 = time.monotonic()
+    conn = get_db()
+    try:
+        proj_row = _get_project_or_404(conn, project_id, current_user)
+        proj_dict = _row_to_project(proj_row)
+    finally:
+        conn.close()
+
+    agent_id = await _pick_target_agent_id(req.agent_id, str(proj_dict.get("target_agent_id") or ""))
+    try:
+        probe_res = await client_agent_hub.call_agent(
+            agent_id=agent_id,
+            action="env_probe",
+            params={
+                "pro_dir": proj_dict.get("pro_dir") or "",
+                "target_apps": req.target_apps,
+                "target_paths": req.target_paths,
+            },
+            timeout=60,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    screenshot_res: Optional[Dict[str, Any]] = None
+    if req.capture_screenshot:
+        try:
+            screenshot_res = await client_agent_hub.call_agent(
+                agent_id=agent_id,
+                action="screenshot",
+                params={"max_width": 1440, "quality": 75},
+                timeout=30,
+            )
+        except Exception:
+            screenshot_res = None
+
+    conn2 = get_db()
+    try:
+        conn2.execute(
+            "UPDATE rpa_projects SET env_probe_report_json = ?, target_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(probe_res, ensure_ascii=False), agent_id, project_id),
+        )
+        conn2.commit()
+    finally:
+        conn2.close()
+
+    log_service_event(
+        service="client_agent_rpc",
+        action="project_env_probe",
+        status="ok",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"agent_id": agent_id, "checks": len(probe_res.get("summary_checks") or [])},
+        project_id=project_id,
+        user_id=str(current_user.get("id") or ""),
+    )
+    return {
+        "ok": True,
+        "agent_id": agent_id,
+        "report": probe_res,
+        "screenshot": screenshot_res,
+    }
+
+
+@projects_router.post("/projects/{project_id}/sync-to-agent")
+async def sync_project_native_to_client_agent(
+    project_id: str,
+    req: SyncProjectToAgentRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """将当前项目编译为艺赛旗原生工程 ZIP，直接推送到在线客户机目标目录覆盖（含备份与 Studio 防占锁校验）。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    agent_id = await _pick_target_agent_id(req.agent_id, str(proj_dict.get("target_agent_id") or ""))
+
+    zip_bytes, _safe_proj = build_native_isearch_project_zip_bytes(
+        project=proj_dict,
+        subflows=entities["subflows"],
+        configs=entities["configs"],
+        modules=entities["modules"],
+        ui_elements=entities["ui_elements"],
+    )
+    target_dir = (req.target_dir or "").strip() or str(proj_dict.get("pro_dir") or "").strip()
+    if not target_dir:
+        raise HTTPException(status_code=400, detail="请指定目标工程目录 target_dir 或填写项目 ProDir")
+
+    try:
+        sync_res = await client_agent_hub.call_agent(
+            agent_id=agent_id,
+            action="sync_project",
+            params={
+                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+                "target_dir": target_dir,
+                "preserve_config": bool(req.preserve_config),
+                "force_when_studio_running": bool(req.force_when_studio_running),
+            },
+            timeout=90,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    studio_opened = False
+    if sync_res.get("ok") and req.open_studio_after and sync_res.get("project_pro_path"):
+        try:
+            open_res = await client_agent_hub.call_agent(
+                agent_id=agent_id,
+                action="open_studio",
+                params={"project_pro_path": sync_res["project_pro_path"]},
+                timeout=30,
+            )
+            studio_opened = bool(open_res.get("launched"))
+        except Exception:
+            studio_opened = False
+
+    if sync_res.get("ok"):
+        conn2 = get_db()
+        try:
+            conn2.execute(
+                "UPDATE rpa_projects SET target_agent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (agent_id, project_id),
+            )
+            conn2.commit()
+        finally:
+            conn2.close()
+
+    log_service_event(
+        service="client_agent_rpc",
+        action="sync_to_agent",
+        status="ok" if sync_res.get("ok") else "warn",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"agent_id": agent_id, "target_dir": target_dir, "code": sync_res.get("code")},
+        project_id=project_id,
+        user_id=str(current_user.get("id") or ""),
+    )
+    return {
+        **sync_res,
+        "agent_id": agent_id,
+        "studio_opened": studio_opened,
+    }
 
 
 @projects_router.post("/projects/import-bundle")

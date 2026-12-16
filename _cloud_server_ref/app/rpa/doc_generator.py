@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
 from app.rpa.flow_decompiler import scan_hardcodes
+from app.rpa.isearch_project_io import build_native_isearch_project_files
 from app.rpa.kb_engine import parse_python_module_header
 from app.rpa.prompts import STAGE_LABELS
 
@@ -1948,6 +1949,17 @@ def build_delivery_zip_bytes(
         zf.writestr(f"docs/{safe_proj}_运维手册.docx", ops_docx)
         zf.writestr(f"docs/{safe_proj}_SIT测试报告.xlsx", sit_xlsx)
 
+        # 2.4b isearch_project/<safe_proj>/* 原生艺赛旗工程（解压后可用 RPAStudio 直接打开）
+        native_files = build_native_isearch_project_files(
+            project=project,
+            subflows=subflows,
+            configs=configs,
+            modules=modules,
+            ui_elements=ui_list,
+        )
+        for rel_path, content in native_files.items():
+            zf.writestr(f"isearch_project/{safe_proj}/{rel_path}", content)
+
         # 2.5 README_DELIVERY.txt
         cloud_vars = [
             f"  - {c.get('key_name')} ({c.get('description') or '云端凭据/变量'})"
@@ -1962,7 +1974,8 @@ def build_delivery_zip_bytes(
             f"目标 ProDir: {pro_dir}",
             "",
             "一、目录结构说明",
-            "  - config.ini                        本地环境配置文件（请按目标运行机调整路径）",
+            f"  - isearch_project/{safe_proj}/     原生艺赛旗工程目录（含 Project.pro / Main.seq / *.seq / codes/modules/*.py，解压后可用 RPAStudio 直接打开）",
+            "  - config.ini                        本地环境配置文件（请按目标运行机调整路径与邮件白名单）",
             "  - modules/*.py                      标准化 Python 业务模块源码（含 6 要素文档头）",
             "  - flows/*.flow_copy.json            各子流程艺赛旗组件剪贴板 JSON（纯 ASCII 英文名防乱码）",
             "  - flows/project_bundle.rpa-project.json  完整工作台工程备份文件（可用于再导入）",

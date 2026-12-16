@@ -1,0 +1,71 @@
+{
+    "NodeList": [
+        {
+            "NodePh": 64,
+            "NodePro": {
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Begin",
+            "NodeTag": "2026111309512037048",
+            "NodeTitle": "开始"
+        },
+        {
+            "NodePh": 184,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMAGE_CAP_RECT": "{\n    \"val\": \"J2FsbCc=\"\n}\n",
+                    "EP_CONTROL_IMAGE_CAP_SRC": "{\n    \"val\": \"J3NjcmVlbic=\"\n}\n",
+                    "EP_CONTROL_IMAGE_NAME": "{\n    \"val\": \"J2Vycm9yLnBuZyc=\"\n}\n",
+                    "EP_CONTROL_IMAGE_OUTPUT_DIR": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_WINDOW": {
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 340,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Img_Capture_V2",
+            "NodeTag": "2026111309515608749",
+            "NodeTitle": "截图"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "inpar_required": "{\"val\":\"ZmFsc2U=\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "varReturnPinID": "{\"val\":\"MQ==\"}",
+                    "vardef": "{\"val\":\"IiI=\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"5oql6ZSZ5pe25oiq5Zu+6L6T5Ye655uu5b2V\"}",
+                    "vardirection": "{\"val\":\"b3V0cHV0\"}",
+                    "varname": "{\"val\":\"ZXJyb3JfY2FwdHVyZQ==\"}",
+                    "varsprtype": "{\"val\":\"c3Ry\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMDEyMzQ1NTg2NzY2OTY=\"}",
+                    "vartype": "{\"val\":\"\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 564,
+            "NodePy": 121,
+            "NodeSubType": "EnumWidget_VarBPSet",
+            "NodeTag": "2026111309535521565",
+            "NodeTitle": "error_capture"
+        }
+    ],
+    "SeqTag": "error_report"
+}

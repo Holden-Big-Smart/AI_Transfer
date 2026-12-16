@@ -9,10 +9,12 @@ import {
   type RpaBridgeStatus,
   type RpaChatAttachmentInput,
   type RpaChatMessage,
+  type RpaClientAgentInfo,
   type RpaConfigItem,
   type RpaConfigKind,
   type RpaCustomModelProvider,
   type RpaEngineMode,
+  type RpaEnvProbeReport,
   type RpaExecutionMode,
   type RpaKbAsset,
   type RpaKbLayer,
@@ -20,12 +22,14 @@ import {
   type RpaMainFlow,
   type RpaModuleItem,
   type RpaProjectDetail,
+  type RpaProjectSnapshotSummary,
   type RpaProjectSummary,
   type RpaRequirementsLedger,
   type RpaStage,
   type RpaSubflowIr,
   type RpaSubflowItem,
   type RpaSubflowParamContract,
+  type RpaSyncToAgentResponse,
   type RpaUiElementItem,
   type SensitiveFinding,
 } from '../types/rpa';
@@ -59,6 +63,7 @@ interface RpaStoreState {
   activeCanvasMode: 'main' | 'subflow';
   activeSubflowId: string;
   selectedNodeIds: string[];
+  canvasRenderNonce: number;
   aiSelectionScopeEnabled: boolean;
   chatFocusToken: number;
   decompileWarnings: HardcodeWarning[];
@@ -69,6 +74,11 @@ interface RpaStoreState {
   autoDevProgress: AutoDevProgressState | null;
 
   bridgeStatus: RpaBridgeStatus | null;
+  clientAgents: RpaClientAgentInfo[];
+  selectedAgentId: string;
+  isProbingEnv: boolean;
+  isSyncingToAgent: boolean;
+  lastProbeScreenshot: string;
   engineMode: RpaEngineMode;
   selectedModel: string;
   executionMode: RpaExecutionMode;
@@ -99,8 +109,25 @@ interface RpaStoreState {
   showToast: (type: 'ok' | 'err', text: string) => void;
 
   fetchBridgeStatus: (refresh?: boolean) => Promise<void>;
+  fetchClientAgents: () => Promise<void>;
+  setSelectedAgentId: (agentId: string) => void;
+  runProjectEnvProbe: (options?: {
+    agentId?: string;
+    targetApps?: string[];
+    targetPaths?: string[];
+    captureScreenshot?: boolean;
+  }) => Promise<RpaEnvProbeReport | null>;
+  syncCurrentProjectToAgent: (options?: {
+    agentId?: string;
+    targetDir?: string;
+    preserveConfig?: boolean;
+    forceWhenStudioRunning?: boolean;
+    openStudioAfter?: boolean;
+  }) => Promise<RpaSyncToAgentResponse | null>;
+  downloadClientAgentPackage: () => Promise<void>;
   fetchProjects: (autoSelectFirst?: boolean) => Promise<void>;
-  selectProject: (projectId: string, options?: { silent?: boolean }) => Promise<void>;
+  selectProject: (projectId: string, options?: { silent?: boolean; forceFresh?: boolean }) => Promise<void>;
+  refreshCanvasFromServer: () => Promise<void>;
   attachActiveTaskIfRunning: (projectId: string) => Promise<void>;
   createProject: (name: string, description: string, proDir: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
@@ -111,6 +138,7 @@ interface RpaStoreState {
     stage?: RpaStage;
     requirements_ledger?: RpaRequirementsLedger;
     main_flow?: RpaMainFlow;
+    target_agent_id?: string;
     reset_conversation?: boolean;
   }) => Promise<void>;
 
@@ -180,8 +208,18 @@ interface RpaStoreState {
 
   compileSelectionToClipboard: (strictHardcode?: boolean) => Promise<void>;
   copySubflowNameAndFlowCopy: (subflowId: string) => Promise<boolean>;
+  copyModuleNameAndCode: (filenameOrBare: string) => Promise<boolean>;
+  syncedManifestKeys: Record<string, boolean>;
+  toggleSyncManifestItem: (key: string) => void;
+  markSyncManifestAllDone: (keys: string[]) => void;
+  snapshots: RpaProjectSnapshotSummary[];
+  isRestoringSnapshot: boolean;
+  fetchProjectSnapshots: (projectId?: string) => Promise<void>;
+  restoreProjectSnapshot: (snapshotId: string) => Promise<boolean>;
+  deduplicateCurrentProjectSubflows: () => Promise<boolean>;
   exportCurrentProjectBundle: () => Promise<void>;
   exportCurrentProjectDeliveryZip: () => Promise<void>;
+  exportCurrentProjectIsearchZip: () => Promise<void>;
   importProjectBundleFile: (
     bundle: Record<string, unknown>,
     nameOverride?: string
@@ -228,6 +266,46 @@ const WORKER_MODEL_KEY = 'rpa_worker_model';
 const ORCHESTRATOR_CONFIRM_KEY = 'rpa_orchestrator_require_confirm';
 const VIEW_STATE_KEY_PREFIX = 'rpa_view_state_';
 const AUTO_DEV_MODE_KEY = 'rpa_auto_dev_mode';
+const SYNCED_MANIFEST_STORAGE_KEY = 'rpa_synced_manifest_v1';
+
+function readInitialSyncedManifestKeys(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(SYNCED_MANIFEST_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, boolean>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function persistSyncedManifestKeys(map: Record<string, boolean>): void {
+  try {
+    const entries = Object.entries(map).filter(([, v]) => Boolean(v));
+    const trimmed = entries.slice(-400);
+    localStorage.setItem(SYNCED_MANIFEST_STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.style.display = 'none';
+  a.rel = 'noopener';
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 10000);
+}
 
 function readInitialExecutionMode(): RpaExecutionMode {
   try {
@@ -335,6 +413,7 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   activeCanvasMode: 'main',
   activeSubflowId: '',
   selectedNodeIds: [],
+  canvasRenderNonce: 0,
   aiSelectionScopeEnabled: true,
   chatFocusToken: 0,
   decompileWarnings: [],
@@ -345,6 +424,11 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   autoDevProgress: null,
 
   bridgeStatus: null,
+  clientAgents: [],
+  selectedAgentId: '',
+  isProbingEnv: false,
+  isSyncingToAgent: false,
+  lastProbeScreenshot: '',
   engineMode: 'auto',
   selectedModel: localStorage.getItem(SELECTED_MODEL_KEY) || '',
   executionMode: readInitialExecutionMode(),
@@ -366,6 +450,9 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
 
   compileResult: null,
   compileCopied: false,
+  syncedManifestKeys: readInitialSyncedManifestKeys(),
+  snapshots: [],
+  isRestoringSnapshot: false,
 
   kbAssets: [],
   isLoadingKb: false,
@@ -395,6 +482,118 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
   },
 
+  fetchClientAgents: async () => {
+    try {
+      const { agents } = await rpaApi.listClientAgents();
+      const list = Array.isArray(agents) ? agents : [];
+      const curSelected = get().selectedAgentId;
+      const projTarget = get().detail?.project.target_agent_id || '';
+      const stillOnline = list.some((a) => a.agent_id === curSelected);
+      const nextSelected = stillOnline
+        ? curSelected
+        : list.find((a) => a.agent_id === projTarget)?.agent_id || list[0]?.agent_id || '';
+      set({ clientAgents: list, selectedAgentId: nextSelected });
+    } catch {
+      // ignore polling hiccup
+    }
+  },
+
+  setSelectedAgentId: (agentId) => {
+    set({ selectedAgentId: agentId });
+  },
+
+  runProjectEnvProbe: async (options) => {
+    const detail = get().detail;
+    if (!detail) return null;
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({ isProbingEnv: true });
+    try {
+      const res = await rpaApi.runProjectEnvProbe(detail.project.id, {
+        agent_id: agentId,
+        target_apps: options?.targetApps || [],
+        target_paths: options?.targetPaths || [],
+        capture_screenshot: Boolean(options?.captureScreenshot),
+      });
+      const shotUrl =
+        res.screenshot?.ok && res.screenshot.image_base64
+          ? `data:${res.screenshot.mime_type || 'image/jpeg'};base64,${res.screenshot.image_base64}`
+          : '';
+      set((s) => ({
+        isProbingEnv: false,
+        selectedAgentId: res.agent_id || s.selectedAgentId,
+        lastProbeScreenshot: shotUrl || s.lastProbeScreenshot,
+        detail: s.detail
+          ? {
+              ...s.detail,
+              project: {
+                ...s.detail.project,
+                target_agent_id: res.agent_id,
+                env_probe_report: res.report,
+              },
+            }
+          : null,
+      }));
+      const checks = res.report?.summary_checks || [];
+      const warns = checks.filter((c) => c.status !== 'ok').length;
+      get().showToast(
+        'ok',
+        `目标客户机环境探测完成（${checks.length - warns}/${checks.length} 项就绪${warns > 0 ? `，${warns} 项待核对` : ''}）`
+      );
+      return res.report;
+    } catch (err) {
+      set({ isProbingEnv: false });
+      get().showToast('err', err instanceof Error ? err.message : '客户机环境探测失败');
+      return null;
+    }
+  },
+
+  syncCurrentProjectToAgent: async (options) => {
+    const detail = get().detail;
+    if (!detail) return null;
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({ isSyncingToAgent: true });
+    try {
+      const res = await rpaApi.syncProjectToAgent(detail.project.id, {
+        agent_id: agentId,
+        target_dir: options?.targetDir || detail.project.pro_dir,
+        preserve_config: options?.preserveConfig ?? true,
+        force_when_studio_running: Boolean(options?.forceWhenStudioRunning),
+        open_studio_after: Boolean(options?.openStudioAfter),
+      });
+      set({ isSyncingToAgent: false });
+      if (res.ok) {
+        get().showToast(
+          'ok',
+          `已直推 ${res.written_files || 0} 个原生工程文件到客户机 ${res.target_dir || ''}${res.studio_opened ? '，已拉起设计器' : ''}`
+        );
+      } else {
+        get().showToast('err', res.message || '直推工程失败');
+      }
+      return res;
+    } catch (err) {
+      set({ isSyncingToAgent: false });
+      get().showToast('err', err instanceof Error ? err.message : '直推工程至客户机失败');
+      return null;
+    }
+  },
+
+  downloadClientAgentPackage: async () => {
+    try {
+      const { blob, filename } = await rpaApi.downloadClientAgentPackage();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      get().showToast('ok', `已下载客户机免安装绿色代理包 ${filename}`);
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '下载绿色代理包失败');
+    }
+  },
+
   fetchProjects: async (autoSelectFirst = true) => {
     set({ isLoadingProjects: true, projectsError: null });
     try {
@@ -417,9 +616,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
   },
 
-  selectProject: async (projectId: string, options?: { silent?: boolean }) => {
+  selectProject: async (projectId: string, options?: { silent?: boolean; forceFresh?: boolean }) => {
     if (!projectId) return;
     const silent = Boolean(options?.silent);
+    const forceFresh = Boolean(options?.forceFresh);
     localStorage.setItem(LAST_PROJ_KEY, projectId);
     if (!silent) {
       set({
@@ -433,21 +633,30 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
     try {
       const detail = await rpaApi.getProjectDetail(projectId);
-      const prevDetail = silent ? get().detail : null;
+      const prevDetail = silent && !forceFresh ? get().detail : null;
       let mergedDetail = detail;
-      if (silent && prevDetail && prevDetail.project.id === detail.project.id) {
+      let graphChanged = forceFresh;
+      if (silent && !forceFresh && prevDetail && prevDetail.project.id === detail.project.id) {
         const prevSfMap = new Map(prevDetail.subflows.map((s) => [s.id, s]));
         const nextSubflows = detail.subflows.map((nextSf) => {
           const prevSf = prevSfMap.get(nextSf.id);
           if (prevSf && JSON.stringify(prevSf.flow_ir) === JSON.stringify(nextSf.flow_ir)) {
             return { ...nextSf, flow_ir: prevSf.flow_ir };
           }
+          graphChanged = true;
           return nextSf;
         });
-        const nextProject =
-          JSON.stringify(prevDetail.project.main_flow) === JSON.stringify(detail.project.main_flow)
-            ? { ...detail.project, main_flow: prevDetail.project.main_flow }
-            : detail.project;
+        if (nextSubflows.length !== prevDetail.subflows.length) {
+          graphChanged = true;
+        }
+        const sameMain =
+          JSON.stringify(prevDetail.project.main_flow) === JSON.stringify(detail.project.main_flow);
+        if (!sameMain) {
+          graphChanged = true;
+        }
+        const nextProject = sameMain
+          ? { ...detail.project, main_flow: prevDetail.project.main_flow }
+          : detail.project;
         mergedDetail = {
           ...detail,
           project: nextProject,
@@ -468,12 +677,21 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
             ? 'subflow'
             : 'main'
           : get().activeCanvasMode;
-      set({
+      const nextSelectedAgent =
+        !silent && mergedDetail.project.target_agent_id
+          ? get().clientAgents.some((a) => a.agent_id === mergedDetail.project.target_agent_id)
+            ? mergedDetail.project.target_agent_id
+            : get().selectedAgentId
+          : get().selectedAgentId;
+      set((s) => ({
         detail: mergedDetail,
+        selectedAgentId: nextSelectedAgent,
         activeCanvasMode: nextMode,
         activeSubflowId: validSf ? validSf.id : '',
         isLoadingDetail: false,
-      });
+        canvasRenderNonce: graphChanged || !silent ? s.canvasRenderNonce + 1 : s.canvasRenderNonce,
+      }));
+      void get().fetchProjectSnapshots(projectId);
       if (!silent) {
         void get().attachActiveTaskIfRunning(projectId);
       }
@@ -487,6 +705,14 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
             : '加载项目详情失败',
       });
     }
+  },
+
+  refreshCanvasFromServer: async () => {
+    const pid = get().detail?.project.id || get().activeProjectId;
+    if (!pid) return;
+    await get().selectProject(pid, { silent: true, forceFresh: true });
+    set({ selectedNodeIds: [] });
+    get().showToast('ok', '已从服务端重新加载工程 JSON 并清空重绘当前画布');
   },
 
   attachActiveTaskIfRunning: async (projectId: string) => {
@@ -1188,6 +1414,178 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }
   },
 
+  copyModuleNameAndCode: async (filenameOrBare: string) => {
+    const { detail, bridgeStatus, showToast } = get();
+    if (!detail) return false;
+    const normStem = (raw: string) =>
+      raw
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^modules\//, '')
+        .replace(/\.py$/i, '');
+    const targetStem = normStem(filenameOrBare);
+    const mod = detail.modules.find((m) => normStem(m.filename) === targetStem);
+    if (!mod) {
+      showToast('err', `未在当前项目模块库中找到 ${filenameOrBare}`);
+      return false;
+    }
+
+    const bareName = normStem(mod.filename);
+    const code = mod.code || '';
+    let viaBridge = false;
+    if (bridgeStatus?.online) {
+      try {
+        const res = await rpaApi.pushBridgeClipboardQueue([bareName, code]);
+        viaBridge = Boolean(res?.via_bridge);
+      } catch {
+        viaBridge = false;
+      }
+    }
+
+    if (!viaBridge) {
+      if (code) {
+        try {
+          await navigator.clipboard.writeText(code);
+        } catch {
+          // ignore
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 260));
+      }
+      try {
+        await navigator.clipboard.writeText(bareName);
+      } catch {
+        showToast('err', '写入剪贴板失败，请检查浏览器剪贴板权限');
+        return false;
+      }
+    }
+
+    showToast(
+      'ok',
+      viaBridge
+        ? `模块「${bareName}」已写入顺序剪贴板：第1次 Ctrl+V 贴模块名，第2次 Ctrl+V 自动贴代码`
+        : `已复制模块「${bareName}」与源码（未连桥接：第1次 Ctrl+V 贴名称，第2次 Win+V 选源码）`
+    );
+    return true;
+  },
+
+  toggleSyncManifestItem: (key: string) => {
+    set((s) => {
+      const next = { ...s.syncedManifestKeys };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = true;
+      }
+      persistSyncedManifestKeys(next);
+      return { syncedManifestKeys: next };
+    });
+  },
+
+  markSyncManifestAllDone: (keys: string[]) => {
+    set((s) => {
+      const next = { ...s.syncedManifestKeys };
+      for (const k of keys) {
+        next[k] = true;
+      }
+      persistSyncedManifestKeys(next);
+      return { syncedManifestKeys: next };
+    });
+  },
+
+  fetchProjectSnapshots: async (projectId?: string) => {
+    const pid = projectId || get().detail?.project.id || get().activeProjectId;
+    if (!pid) {
+      set({ snapshots: [] });
+      return;
+    }
+    try {
+      const res = await rpaApi.listProjectSnapshots(pid, 25);
+      set({ snapshots: res.snapshots || [] });
+    } catch {
+      // ignore snapshot list hiccup
+    }
+  },
+
+  restoreProjectSnapshot: async (snapshotId: string) => {
+    const { detail, showToast } = get();
+    if (!detail || !snapshotId) return false;
+    set({ isRestoringSnapshot: true });
+    try {
+      const res = await rpaApi.restoreProjectSnapshot(detail.project.id, snapshotId);
+      const nextDetail = res.detail;
+      const validSf = nextDetail.subflows.some((s) => s.id === get().activeSubflowId);
+      set((s) => ({
+        detail: nextDetail,
+        activeSubflowId: validSf ? s.activeSubflowId : nextDetail.subflows[0]?.id || '',
+        selectedNodeIds: [],
+        canvasRenderNonce: s.canvasRenderNonce + 1,
+        projects: s.projects.map((p) =>
+          p.id === nextDetail.project.id
+            ? {
+                ...p,
+                ...nextDetail.project,
+                subflow_count: nextDetail.subflows.length,
+                module_count: nextDetail.modules.length,
+              }
+            : p
+        ),
+      }));
+      await get().fetchProjectSnapshots(detail.project.id);
+      showToast(
+        'ok',
+        `已撤销还原至修改前状态（${res.restore.subflow_count} 个子流程 / ${res.restore.module_count} 个模块，已自动留档备份）`
+      );
+      return true;
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '还原快照失败');
+      return false;
+    } finally {
+      set({ isRestoringSnapshot: false });
+    }
+  },
+
+  deduplicateCurrentProjectSubflows: async () => {
+    const { detail, showToast } = get();
+    if (!detail) return false;
+    set({ isRestoringSnapshot: true });
+    try {
+      const res = await rpaApi.deduplicateSubflows(detail.project.id);
+      const nextDetail = res.detail;
+      const validSf = nextDetail.subflows.some((s) => s.id === get().activeSubflowId);
+      set((s) => ({
+        detail: nextDetail,
+        activeSubflowId: validSf ? s.activeSubflowId : nextDetail.subflows[0]?.id || '',
+        selectedNodeIds: [],
+        canvasRenderNonce: s.canvasRenderNonce + 1,
+        projects: s.projects.map((p) =>
+          p.id === nextDetail.project.id
+            ? {
+                ...p,
+                ...nextDetail.project,
+                subflow_count: nextDetail.subflows.length,
+                module_count: nextDetail.modules.length,
+              }
+            : p
+        ),
+      }));
+      await get().fetchProjectSnapshots(detail.project.id);
+      if (res.dedup.removed_count > 0) {
+        showToast(
+          'ok',
+          `已清理合并 ${res.dedup.removed_count} 个重复子流程，保留 ${res.dedup.kept_count} 个（已存快照可随时撤销）`
+        );
+      } else {
+        showToast('ok', '当前项目无重复子流程');
+      }
+      return true;
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '去重子流程失败');
+      return false;
+    } finally {
+      set({ isRestoringSnapshot: false });
+    }
+  },
+
   exportCurrentProjectBundle: async () => {
     const { detail, showToast } = get();
     if (!detail) return;
@@ -1196,20 +1594,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       const blob = new Blob([JSON.stringify(bundle, null, 2)], {
         type: 'application/json;charset=utf-8',
       });
-      const url = URL.createObjectURL(blob);
       const safeName = (detail.project.name || 'RPA_Project').replace(/[<>:"/\\|?*]/g, '_');
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.rel = 'noopener';
-      a.href = url;
-      a.download = `${safeName}.rpa-project.json`;
-      document.body.appendChild(a);
-      a.click();
-      window.setTimeout(() => {
-        a.remove();
-        URL.revokeObjectURL(url);
-      }, 10000);
-      showToast('ok', `已导出完整工程包：${a.download}`);
+      const dlName = `${safeName}.rpa-project.json`;
+      triggerBlobDownload(blob, dlName);
+      showToast('ok', `已导出完整工程包：${dlName}`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : '导出工程失败');
     }
@@ -1220,21 +1608,22 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     if (!detail) return;
     try {
       const { blob, filename } = await rpaApi.exportProjectDeliveryZip(detail.project.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.rel = 'noopener';
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      window.setTimeout(() => {
-        a.remove();
-        URL.revokeObjectURL(url);
-      }, 10000);
+      triggerBlobDownload(blob, filename);
       showToast('ok', `已打包下载完整交付包：${filename}`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : '导出交付包失败');
+    }
+  },
+
+  exportCurrentProjectIsearchZip: async () => {
+    const { detail, showToast } = get();
+    if (!detail) return;
+    try {
+      const { blob, filename } = await rpaApi.exportProjectIsearchZip(detail.project.id);
+      triggerBlobDownload(blob, filename);
+      showToast('ok', `已导出原生艺赛旗工程包（解压后可直接用 RPAStudio 打开）：${filename}`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '导出原生艺赛旗工程失败');
     }
   },
 

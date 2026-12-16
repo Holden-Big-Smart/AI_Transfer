@@ -1,6 +1,121 @@
 // src/types/rpa.ts
 
-export type RpaStage = 'requirements' | 'planning' | 'development' | 'debugging' | 'delivery';
+export type RpaStage =
+  | 'requirements'
+  | 'env_probe'
+  | 'planning'
+  | 'development'
+  | 'debugging'
+  | 'delivery';
+
+export interface RpaClientAgentInfo {
+  agent_id: string;
+  hostname: string;
+  os_user?: string;
+  isrpa_dir?: string;
+  python_version?: string;
+  studio_running?: boolean;
+  capabilities?: string[];
+  worker_pid?: number | null;
+  connected_at?: number;
+  last_seen?: number;
+  online: boolean;
+}
+
+export interface RpaEnvProbeCheckItem {
+  id: string;
+  title: string;
+  status: 'ok' | 'warn' | 'error';
+  detail: string;
+}
+
+export interface RpaEnvProbeReport {
+  ok?: boolean;
+  probed_at?: string;
+  host?: {
+    hostname?: string;
+    os?: string;
+    os_version?: string;
+    os_release?: string;
+    architecture?: string;
+    username?: string;
+    python_version?: string;
+    screen_width?: number;
+    screen_height?: number;
+    is_screen_locked?: number | null;
+  };
+  isrpa?: {
+    installed?: boolean;
+    root_dir?: string;
+    studio_exe?: string;
+    player_exe?: string;
+    python_exe?: string;
+    studio_running?: boolean;
+    player_running?: boolean;
+    packages?: Record<string, boolean>;
+  };
+  office_and_apps?: {
+    outlook?: { registered?: boolean | null; running?: boolean };
+    excel?: { registered?: boolean | null; running?: boolean };
+    browser_running?: { chrome?: boolean; msedge?: boolean };
+    target_apps?: Array<{
+      name: string;
+      running: boolean;
+      matched_processes: string[];
+      matched_windows: string[];
+    }>;
+  };
+  pro_dir_check?: {
+    path: string;
+    exists: boolean;
+    is_dir: boolean;
+    writable: boolean;
+    has_project_pro?: boolean;
+    free_gb?: number | null;
+  } | null;
+  target_paths?: Array<{
+    path: string;
+    exists: boolean;
+    is_dir: boolean;
+    writable: boolean;
+  }>;
+  visible_windows?: Array<{
+    hwnd?: number;
+    pid?: number;
+    process_name?: string;
+    window_class?: string;
+    title: string;
+  }>;
+  summary_checks?: RpaEnvProbeCheckItem[];
+}
+
+export interface RpaProjectEnvProbeResponse {
+  ok: boolean;
+  agent_id: string;
+  report: RpaEnvProbeReport;
+  screenshot?: {
+    ok?: boolean;
+    mime_type?: string;
+    width?: number;
+    height?: number;
+    image_base64?: string;
+    error?: string;
+  } | null;
+}
+
+export interface RpaSyncToAgentResponse {
+  ok: boolean;
+  agent_id: string;
+  code?: string;
+  message?: string;
+  target_dir?: string;
+  written_files?: number;
+  backup_zip?: string;
+  config_preserved?: boolean;
+  project_pro_path?: string;
+  studio_running?: boolean;
+  studio_opened?: boolean;
+}
 
 export type RpaConfigKind = 'config_ini' | 'cloud_var' | 'node_ptag' | 'self_var';
 
@@ -92,6 +207,8 @@ export interface RpaProjectSummary {
   agy_conversation_id: string;
   requirements_ledger: RpaRequirementsLedger;
   main_flow?: RpaMainFlow;
+  env_probe_report?: RpaEnvProbeReport;
+  target_agent_id?: string;
   subflow_count?: number;
   module_count?: number;
   created_at: string;
@@ -177,6 +294,64 @@ export interface RpaQualityCheckResult {
   fix_prompt?: string;
 }
 
+export interface RpaSyncModuleChange {
+  filename: string;
+  bare_name: string;
+  action: 'added' | 'modified';
+  added_lines: number;
+  removed_lines: number;
+  summary?: string;
+}
+
+export interface RpaSyncSubflowNodeRef {
+  id: string;
+  title: string;
+  type?: string;
+  changed_fields?: string[];
+}
+
+export interface RpaSyncSubflowChange {
+  subflow_id: string;
+  name: string;
+  action: 'added' | 'modified';
+  added_nodes: RpaSyncSubflowNodeRef[];
+  modified_nodes: RpaSyncSubflowNodeRef[];
+  removed_nodes: RpaSyncSubflowNodeRef[];
+  edges_changed: boolean;
+  sync_hint: string;
+}
+
+export interface RpaSyncConfigChange {
+  kind: string;
+  section: string;
+  key_name: string;
+  action: 'added' | 'modified';
+  default_value: string;
+  description: string;
+}
+
+export interface RpaSyncManifest {
+  has_changes: boolean;
+  total_items: number;
+  modules_changed: RpaSyncModuleChange[];
+  subflows_changed: RpaSyncSubflowChange[];
+  configs_changed: RpaSyncConfigChange[];
+  main_flow_changed: boolean;
+  main_flow_summary: string;
+  summary_text: string;
+}
+
+export interface RpaProjectSnapshotSummary {
+  id: string;
+  message_id: string;
+  kind: string;
+  label: string;
+  created_at: string;
+  subflow_count: number;
+  module_count: number;
+  main_node_count: number;
+}
+
 export interface RpaChatMessage {
   id: string;
   project_id: string;
@@ -193,6 +368,8 @@ export interface RpaChatMessage {
       modules?: string[];
       configs?: string[];
     } | null;
+    sync_manifest?: RpaSyncManifest | null;
+    before_snapshot_id?: string | null;
     quality_check?: RpaQualityCheckResult | null;
     error?: string;
     interrupted?: boolean;
@@ -236,6 +413,8 @@ export interface RpaActiveTaskState {
     modules?: string[];
     configs?: string[];
   } | null;
+  sync_manifest?: RpaSyncManifest | null;
+  before_snapshot_id?: string | null;
   error_message?: string;
 }
 

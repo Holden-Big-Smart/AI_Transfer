@@ -1,0 +1,202 @@
+{
+    "NodeList": [
+        {
+            "NodePh": 88,
+            "NodePins": [
+                {
+                    "Pin_EnumID": "EPin_Par|1",
+                    "Pin_EnumPID": "EP_NOUTPUTINFO",
+                    "Pin_GroupID": "-1",
+                    "Pin_ItemName": "输出",
+                    "Pin_Side": "L",
+                    "Pin_Type": "EPin_Par"
+                }
+            ],
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_NOUTPUTINFO": "[\n    {\n        \"EPin_Par|1\": \"{\\n    \\\"format\\\": \\\"eyJtb2RlIjoxLCJuYW1lIjoi6L6T5Ye6IiwicmVsYXRpb24iOm51bGwsInZhbHVlIjoiIn0=\\\",\\n    \\\"val\\\": \\\"\\\"\\n}\\n\"\n    }\n]\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 812,
+            "NodePy": 155,
+            "NodeSubType": "EnumWidget_Win_IPrint",
+            "NodeTag": "20261117112045064168",
+            "NodeTitle": "输出日志"
+        },
+        {
+            "NodePh": 64,
+            "NodePro": {
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 155,
+            "NodeSubType": "EnumWidget_Begin",
+            "NodeTag": "20261112152535008774",
+            "NodeTitle": "开始"
+        },
+        {
+            "NodePh": 184,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMAGE_CAP_RECT": "{\n    \"val\": \"J2FsbCc=\"\n}\n",
+                    "EP_CONTROL_IMAGE_CAP_SRC": "{\n    \"val\": \"J3NjcmVlbic=\"\n}\n",
+                    "EP_CONTROL_IMAGE_NAME": "{\n    \"val\": \"J2Vycm9yLnBuZyc=\"\n}\n",
+                    "EP_CONTROL_IMAGE_OUTPUT_DIR": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_WINDOW": {
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 576,
+            "NodePy": 155,
+            "NodeSubType": "EnumWidget_Img_Capture_V2",
+            "NodeTag": "2026111310013255184",
+            "NodeTitle": "截图"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "inpar_required": "{\"val\":\"ZmFsc2U=\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "varReturnPinID": "{\"val\":\"MQ==\"}",
+                    "vardef": "{\"val\":\"IiI=\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"5oql6ZSZ5pe25oiq5Zu+6L6T5Ye655uu5b2V\"}",
+                    "vardirection": "{\"val\":\"b3V0cHV0\"}",
+                    "varname": "{\"val\":\"ZXJyb3JfY2FwdHVyZQ==\"}",
+                    "varsprtype": "{\"val\":\"YW55\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMTMxMDAxMzI1NTM4OQ==\"}",
+                    "vartype": "{\"val\":\"\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 812,
+            "NodePy": 256,
+            "NodeSubType": "EnumWidget_VarBPSet",
+            "NodeTag": "2026111310013255186",
+            "NodeTitle": "error_capture"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "vardef": "{\"val\":\"\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"6YWN572u5paH5Lu26Lev5b6E\"}",
+                    "varname": "{\"val\":\"bHZfY29uZmlnX3BhdGg=\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMTMxMDM0MDQwMjQxNzE=\"}",
+                    "vartype": "{\"val\":\"RUlUX1Byb1Zhcl9WYXI=\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 576,
+            "NodePy": 349,
+            "NodeSubType": "EnumWidget_VarBVSet",
+            "NodeTag": "20261113103421497172",
+            "NodeTitle": "lv_config_path"
+        },
+        {
+            "NodePh": 112,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_VAL": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 340,
+            "NodePy": 155,
+            "NodeSubType": "EnumWidget_SetVal",
+            "NodeTag": "20261113103422050173",
+            "NodeTitle": "设置变量"
+        },
+        {
+            "NodePh": 39,
+            "NodePro": {
+                "EP_Gen": {
+                    "NodeMName": "{\"val\":\"\"}",
+                    "varRefType": "{\"val\":\"\"}",
+                    "vardef": "{\"val\":\"ciJEOlxSUEFcUHJvamVjdFxuZXRfZG93bi0xLjAuMC40XGNvbmZcTmV0X0Rvd25fY29uZmlnLmluaSI=\"}",
+                    "vardefPwdShow": "{\"val\":\"\"}",
+                    "vardesc": "{\"val\":\"6YWN572u5paH5Lu26Lev5b6E\"}",
+                    "varname": "{\"val\":\"Y29uZmlnX3BhdGg=\"}",
+                    "vartag": "{\"val\":\"MjAyNjExMTMxMDI2MjQxMDUxMTk=\"}",
+                    "vartype": "{\"val\":\"RUlUX1Byb1Zhcl9WYXI=\"}"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 228,
+            "NodeSubType": "EnumWidget_VarGGet",
+            "NodeTag": "20261113103424066176",
+            "NodeTitle": "config_path"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJrmjInkvJjlhYjnuqfvvIhodG1sX2NvbnRlbnQgLT4g6YWN572u5paH5Lu2IFttYWlsX3NlbmRlcl0gYm9keSAtPiDpu5jorqTmqKHmnb/vvInnu4Too4XmraPmlofvvIzliqjmgIHmm7/mjaIge2Vycm9yX21zZ30g5ZCO5Y+R6YCBL+eUn+aIkCBPdXRsb29rIOmCruS7tg0KIyDjgJDovpPlh7rlj5jph4/jgJHvvJpzZWxmLnNlbmRfcmVzdWx077yI5oyC6L296L+U5Zue5a2X5YW477yM5YyF5ZCrIHN0YXR1c+OAgW1zZyDlj4rlrp7pmYXnlJ/mlYjlj4LmlbDmnaXmupDkuI7ml6Xlv5cgZGF0Ye+8iQ0KaW1wb3J0IGNvbmZpZ3BhcnNlcg0KaW1wb3J0IGltcG9ydGxpYg0KaW1wb3J0IG9zDQoNCiMgMS4g5Yqo5oCB5Yqg6L29IGVtYWlsX3NlbmRlci5weSDmqKHlnZcNCnNkayA9IGltcG9ydGxpYi5pbXBvcnRfbW9kdWxlKCJtb2R1bGVzLmVtYWlsX3NlbmRlciIpDQoNCiMgMi4g6Kej5p6Q6YWN572u5paH5Lu26Lev5b6E44CB5byC5bi45L+h5oGv5Y+K5Y+v6YCJ5oql6ZSZ5oiq5Zu+6Lev5b6EDQpkZWZhdWx0X2luaSA9IG9zLnBhdGguYWJzcGF0aCgNCiAgICBvcy5wYXRoLmpvaW4ob3MucGF0aC5kaXJuYW1lKF9fZmlsZV9fKSwgIi4uIiwgImNvbmYiLCAiTmV0X0Rvd25fY29uZmlnLmluaSIpDQopDQpyZXNvbHZlZF9jb25maWdfcGF0aCA9ICgNCiAgICAobG9jYWxzKCkuZ2V0KCJsdl9jb25maWdfcGF0aCIpIG9yICIiKS5zdHJpcCgpDQogICAgb3IgKGdldGF0dHIoc2VsZiwgImNvbmZpZ19wYXRoIiwgIiIpIG9yICIiKS5zdHJpcCgpDQogICAgb3IgKGRlZmF1bHRfaW5pIGlmIG9zLnBhdGguZXhpc3RzKGRlZmF1bHRfaW5pKSBlbHNlIE5vbmUpDQopDQoNCmVycm9yX21zZ190ZXh0ID0gc3RyKA0KICAgIGdldGF0dHIoc2VsZiwgImVycm9yX21zZyIsIE5vbmUpDQogICAgb3IgZ2V0YXR0cihzZWxmLCAiZXJyX21lc3NhZ2UiLCBOb25lKQ0KICAgIG9yIGxvY2FscygpLmdldCgiZSIpDQogICAgb3IgIuacquefpeW8guW4uCINCikuc3RyaXAoKQ0KDQpyYXdfZXJyb3JfY2FwdHVyZSA9IGxvY2FscygpLmdldCgiZXJyb3JfY2FwdHVyZSIpIG9yIGdldGF0dHIoc2VsZiwgImVycm9yX2NhcHR1cmUiLCBOb25lKQ0KYXR0YWNobWVudF9saXN0ID0gW3Jhd19lcnJvcl9jYXB0dXJlXSBpZiByYXdfZXJyb3JfY2FwdHVyZSBhbmQgc3RyKHJhd19lcnJvcl9jYXB0dXJlKS5zdHJpcCgpIGVsc2UgW10NCg0KIyAzLiDlh4blpIfpu5jorqQgSFRNTCDmraPmlofmqKHmnb/vvIjkvJjlhYjnuqfmnIDkvY7vvJpodG1sX2NvbnRlbnQg5Li656m65LiU6YWN572u5paH5Lu2IGJvZHkg5Li656m65pe255Sf5pWI77yJDQpkZWZhdWx0X2JvZHlfdHBsID0gKA0KICAgICI8cD5SUEHmtYHnqIvjgJDml6XntZDkuIrmiYvloLHlubPlgInjgJHov5DooYzplJnor688L3A+Ig0KICAgICI8cD7lvILluLjkv6Hmga/vvJp7ZXJyb3JfbXNnfTwvcD4iDQogICAgIjxwPuivt+ajgOafpeOAgjwvcD4iDQogICAgIjxwPuW9k+WJjea1geeoi+acquWujOaVtOi/kOihjO+8jOivt+aJi+WKqOi/kOihjOa1geeoi+OAgjwvcD4iDQogICAgIjxicj4iDQogICAgIjxwPlJQQSBSb2JvdDwvcD4iDQopDQoNCiMgNC4g5Yik5patIGh0bWxfY29udGVudCDmmK/lkKbpnZ7nqbrvvIjkvJjlhYjnuqcgMSA+IOS8mOWFiOe6pyAyID4g5LyY5YWI57qnIDPvvIkNCnJhd19odG1sID0gaHRtbF9jb250ZW50LnN0cmlwKCkgaWYgaXNpbnN0YW5jZShodG1sX2NvbnRlbnQsIHN0cikgZWxzZSAiIg0KaGFzX2N1c3RvbV9odG1sID0gYm9vbChyYXdfaHRtbCkNCg0KaWYgaGFzX2N1c3RvbV9odG1sOg0KICAgICMg5LyY5YWI57qnIDHvvJrkvb/nlKjlhaXlj4IgaHRtbF9jb250ZW5077yM5bm25LygIGNvbmZpZ19wYXRoPU5vbmUg6Ziy5q2i6KKr6YWN572u5paH5Lu2IGJvZHkg6KaG55uWDQogICAgZWZmZWN0aXZlX2NvbmZpZ19wYXRoID0gTm9uZQ0KICAgIGVmZmVjdGl2ZV9ib2R5ID0gcmF3X2h0bWwucmVwbGFjZSgie2Vycm9yX21zZ30iLCBlcnJvcl9tc2dfdGV4dCkNCiAgICBib2R5X3ByaW9yaXR5X3NvdXJjZSA9ICJhcmc6aHRtbF9jb250ZW50Ig0KZWxzZToNCiAgICAjIOS8mOWFiOe6pyAyIC8gM++8muS6pOe7mSBjb25maWdfcGF0aCDlhrPlrprvvIzphY3nva7mlofku7YgYm9keSDkuLrnqbrml7blm57pgIAgZGVmYXVsdF9ib2R5X3RwbA0KICAgIGVmZmVjdGl2ZV9jb25maWdfcGF0aCA9IHJlc29sdmVkX2NvbmZpZ19wYXRoDQogICAgZWZmZWN0aXZlX2JvZHkgPSBkZWZhdWx0X2JvZHlfdHBsDQogICAgYm9keV9wcmlvcml0eV9zb3VyY2UgPSAiY29uZmlnX29yX2RlZmF1bHRfdHBsIg0KDQojIOi+heWKqeivu+WPliBJTkkg5Z+656GA6YWN572u77yI5LuF5ZyoIGVmZmVjdGl2ZV9jb25maWdfcGF0aCDnva7kuLogTm9uZSDml7bnlKjkuo7lpI3nlKjmlLblj5Hku7bkurrnrYnorr7nva7vvIkNCmluaV9tYWlsX2NmZyA9IHt9DQppZiByZXNvbHZlZF9jb25maWdfcGF0aCBhbmQgb3MucGF0aC5leGlzdHMocmVzb2x2ZWRfY29uZmlnX3BhdGgpOg0KICAgIHBhcnNlciA9IGNvbmZpZ3BhcnNlci5Db25maWdQYXJzZXIoKQ0KICAgIHBhcnNlci5yZWFkKHJlc29sdmVkX2NvbmZpZ19wYXRoLCBlbmNvZGluZz0idXRmLTgiKQ0KICAgIGlmIHBhcnNlci5oYXNfc2VjdGlvbigibWFpbF9zZW5kZXIiKToNCiAgICAgICAgaW5pX21haWxfY2ZnID0ge2s6IHYuc3RyaXAoKSBmb3IgaywgdiBpbiBwYXJzZXIuaXRlbXMoIm1haWxfc2VuZGVyIil9DQoNCmRlZiBfcGlja193aXRoX2luaShpbmlfa2V5OiBzdHIsIGZhbGxiYWNrKToNCiAgICB2YWwgPSBpbmlfbWFpbF9jZmcuZ2V0KGluaV9rZXksICIiKQ0KICAgIGlmIHZhbCA9PSAiIjoNCiAgICAgICAgcmV0dXJuIGZhbGxiYWNrDQogICAgaWYgdmFsLmxvd2VyKCkgPT0gIm5vbmUiOg0KICAgICAgICByZXR1cm4gTm9uZQ0KICAgIHJldHVybiB2YWwNCg0KIyDmiZPljbDlhbPplK7lj4LmlbDkuI7mraPmlofkvJjlhYjnuqfmnaXmupDkvpvmoLjlr7kNCnByaW50KA0KICAgIGYiW+ato+aWh+S8mOWFiOe6p10gc291cmNlPXtib2R5X3ByaW9yaXR5X3NvdXJjZX0gfCBoYXNfY3VzdG9tX2h0bWw9e2hhc19jdXN0b21faHRtbH0gfCAiDQogICAgZiJyZXNvbHZlZF9pbmk9e3Jlc29sdmVkX2NvbmZpZ19wYXRofSB8IGVmZmVjdGl2ZV9jb25maWdfcGF0aD17ZWZmZWN0aXZlX2NvbmZpZ19wYXRofSB8ICINCiAgICBmImVycm9yX21zZz17ZXJyb3JfbXNnX3RleHR9IHwgYXR0YWNobWVudHM9e2F0dGFjaG1lbnRfbGlzdH0iDQopDQoNCiMgNS4g57uE6KOF6YKu5Lu25Y+C5pWwDQplbWFpbF9wYXJhbXMgPSB7DQogICAgImNvbmZpZ19wYXRoIjogZWZmZWN0aXZlX2NvbmZpZ19wYXRoLA0KICAgICJ0byI6IF9waWNrX3dpdGhfaW5pKCJ0byIsIFsiRUIuREVNT0BlYnNoay5jb20iXSksDQogICAgImNjIjogX3BpY2tfd2l0aF9pbmkoImNjIiwgIkVCLkRFTU9AZWJzaGsuY29tIiksDQogICAgImJjYyI6IF9waWNrX3dpdGhfaW5pKCJiY2MiLCBOb25lKSwNCiAgICAic3ViamVjdCI6IF9waWNrX3dpdGhfaW5pKCJzdWJqZWN0IiwgIlJQQeOAkOaXpee1kOS4iuaJi+WgseW5s+WAiemcgOaxguOAkea1geeoi+mUmeivryIpLA0KICAgICJib2R5IjogZWZmZWN0aXZlX2JvZHksDQogICAgImJvZHlfdmFycyI6IHsNCiAgICAgICAgImVycm9yX21zZyI6IGVycm9yX21zZ190ZXh0LA0KICAgIH0sDQogICAgImlzX2h0bWwiOiBUcnVlLA0KICAgICJhdHRhY2htZW50cyI6IGF0dGFjaG1lbnRfbGlzdCwNCiAgICAic2VuZGVyX2FjY291bnQiOiBfcGlja193aXRoX2luaSgic2VuZGVyX2FjY291bnQiLCAiZWIuZGVtb0BlYnNoay5jb20iKSwNCiAgICAiaXNfZHJhZnQiOiBUcnVlLCAgIyBUcnVl77ya55Sf5oiQ6I2J56i/5L6b5aSN5qC477ybRmFsc2XvvJrnm7TmjqXlj5HpgIENCiAgICAiZHJhZnRfbWFpbGJveCI6IF9waWNrX3dpdGhfaW5pKCJkcmFmdF9tYWlsYm94IiwgTm9uZSksDQogICAgInZlcmJvc2UiOiBUcnVlLA0KfQ0KDQojIDYuIOiwg+eUqOWPkemAgeaooeWdl+W5tuWwhue7k+aenOaMgui9veiHsyBzZWxmIOS+m+WQjue7reiKgueCueWIpOaWrQ0Kc2VsZi5zZW5kX3Jlc3VsdCA9IHNkay5leGVjdXRlX3NlbmQoZW1haWxfcGFyYW1zKQ0KDQojIDcuIOaJk+WNsOaJp+ihjOe7k+aenOS4juWunumZheeUn+aViOeahOWPguaVsOadpea6kO+8jOS+v+S6jui/kOe7tOaOkuafpQ0KcHJpbnQoIumCruS7tuWkhOeQhue7k+aenDoiLCBzZWxmLnNlbmRfcmVzdWx0KQ0K\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5Y+R6YCB5bim5oiq5Zu+55qE6ZSZ6K+v5oql5ZGK6YKu5Lu2\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1113,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Code_Custom",
+            "NodeTag": "2026112711140907887",
+            "NodeTitle": "插入代码块#1-1-1"
+        },
+        {
+            "NodePh": 88,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_IMPORT": "{\n    \"PBCode\": \"IyDjgJDoioLngrnlip/og73jgJHvvJrliqDovb3pgq7ku7blj5HpgIHmqKHlnZfvvIzlkIjlubYgY29uZmlnLmluaSBbbWFpbF9zZW5kZXJdIOmFjee9ruS4juehrOe8lueggeWPguaVsO+8jOWKqOaAgeabv+aNoiB7ZXJyb3JfbXNnfSDlkI7lj5HpgIEv55Sf5oiQIE91dGxvb2sg6YKu5Lu2DQojIOOAkOi+k+WHuuWPmOmHj+OAke+8mnNlbGYuc2VuZF9yZXN1bHTvvIjmjILovb3ov5Tlm57lrZflhbjvvIzljIXlkKsgc3RhdHVz44CBbXNnIOWPiuWunumZheeUn+aViOWPguaVsOadpea6kOS4juaXpeW/lyBkYXRh77yJDQppbXBvcnQgaW1wb3J0bGliDQoNCiMgMS4g5Yqo5oCB5Yqg6L29IGVtYWlsX3NlbmRlci5weSDmqKHlnZcNCnNkayA9IGltcG9ydGxpYi5pbXBvcnRfbW9kdWxlKCJtb2R1bGVzLmVtYWlsX3NlbmRlciIpDQoNCiMgMi4g6Kej5p6Q6YWN572u5paH5Lu26Lev5b6E44CB5byC5bi45L+h5oGv5Y+K5Y+v6YCJ5oql6ZSZ5oiq5Zu+6Lev5b6EDQpyZXNvbHZlZF9jb25maWdfcGF0aCA9ICgNCiAgICBsb2NhbHMoKS5nZXQoImx2X2NvbmZpZ19wYXRoIikNCiAgICBvciBnZXRhdHRyKHNlbGYsICJjb25maWdfcGF0aCIsIE5vbmUpDQogICAgb3IgZ2xvYmFscygpLmdldCgibHZfY29uZmlnX3BhdGgiKQ0KKQ0KIyDlsIbkuIvmlrkgZXJyb3JfbXNnX3RleHQg5pu/5o2i5Li65L2g55qE5a6e6ZmF5byC5bi45Y+Y6YeP77yI5L6L5aaCIHN0cihlKSDmiJbmtYHnqIvlvILluLjkv6Hmga/lj5jph4/vvIkNCmVycm9yX21zZ190ZXh0ID0gc3RyKGxvY2FscygpLmdldCgiZSIpIG9yIGdldGF0dHIoc2VsZiwgImVycm9yX21zZyIsICIiKSBvciAi5pyq55+l5byC5bi4IikNCnJhd19lcnJvcl9jYXB0dXJlID0gbG9jYWxzKCkuZ2V0KCJlcnJvcl9jYXB0dXJlIikgb3IgZ2V0YXR0cihzZWxmLCAiZXJyb3JfY2FwdHVyZSIsIE5vbmUpDQphdHRhY2htZW50X2xpc3QgPSBbcmF3X2Vycm9yX2NhcHR1cmVdIGlmIHJhd19lcnJvcl9jYXB0dXJlIGFuZCBzdHIocmF3X2Vycm9yX2NhcHR1cmUpLnN0cmlwKCkgZWxzZSBbXQ0KDQojIDMuIOWHhuWkhyBIVE1MIOagvOW8j+eahOWFnOW6leato+aWh+aooeadv++8iOS7heW9kyBjb25maWcuaW5pIOS4rSBib2R5PSDnlZnnqbrml7bnlJ/mlYjvvIkNCmRlZmF1bHRfYm9keV90cGwgPSAoDQogICAgIjxwPlJQQea1geeoi+OAkOaXpee1kOS4iuaJi+WgseW5s+WAieOAkei/kOihjOmUmeivrzwvcD4iDQogICAgIjxwPuW8guW4uOS/oeaBr++8mntlcnJvcl9tc2d9PC9wPiINCiAgICAiPHA+6K+35qOA5p+l44CCPC9wPiINCiAgICAiPHA+5b2T5YmN5rWB56iL5pyq5a6M5pW06L+Q6KGM77yM6K+35omL5Yqo6L+Q6KGM5rWB56iL44CCPC9wPiINCiAgICAiPGJyPiINCiAgICAiPHA+UlBBIFJvYm90PC9wPiINCikNCg0KIyDmiZPljbDot6/lvoTkuI7lhbPplK7lj4LmlbDkvpvmoLjlr7kNCnByaW50KA0KICAgIGYiW+i3r+W+hOaguOWvuV0gY29uZmlnX3BhdGg9e3Jlc29sdmVkX2NvbmZpZ19wYXRofSB8ICINCiAgICBmImF0dGFjaG1lbnRzPXthdHRhY2htZW50X2xpc3R9IHwgIg0KICAgIGYiZXJyb3JfbXNnPXtlcnJvcl9tc2dfdGV4dH0iDQopDQoNCiMgNC4g57uE6KOF6YKu5Lu25Y+C5pWw77yIY29uZmlnLmluaSDpnZ7nqbrpobnkvJjlhYjvvJtib2R5X3ZhcnMg5Lya6Ieq5Yqo5pu/5o2i5pyA57uI5q2j5paH5Lit55qEIHtlcnJvcl9tc2d977yJDQplbWFpbF9wYXJhbXMgPSB7DQogICAgImNvbmZpZ19wYXRoIjogcmVzb2x2ZWRfY29uZmlnX3BhdGgsDQogICAgInRvIjogWyJFQi5ERU1PQGVic2hrLmNvbSJdLA0KICAgICJjYyI6ICJFQi5ERU1PQGVic2hrLmNvbSIsDQogICAgInN1YmplY3QiOiAiUlBB44CQ5pel57WQ5LiK5omL5aCx5bmz5YCJ6ZyA5rGC44CR5rWB56iL6ZSZ6K+vIiwNCiAgICAiYm9keSI6IGRlZmF1bHRfYm9keV90cGwsDQogICAgImJvZHlfdmFycyI6IHsNCiAgICAgICAgImVycm9yX21zZyI6IGVycm9yX21zZ190ZXh0LA0KICAgIH0sDQogICAgImlzX2h0bWwiOiBUcnVlLA0KICAgICJhdHRhY2htZW50cyI6IGF0dGFjaG1lbnRfbGlzdCwNCiAgICAic2VuZGVyX2FjY291bnQiOiAiZWIuZGVtb0BlYnNoay5jb20iLA0KICAgICJpc19kcmFmdCI6IFRydWUsICAjIFRydWXvvJrnlJ/miJDojYnnqL/kvpvlpI3moLjvvJtGYWxzZe+8muebtOaOpeWPkemAgQ0KICAgICJ2ZXJib3NlIjogVHJ1ZSwNCn0NCg0KIyA1LiDosIPnlKjlj5HpgIHmqKHlnZflubblsIbnu5PmnpzmjILovb3oh7Mgc2VsZiDkvpvlkI7nu63oioLngrnliKTmlq0NCnNlbGYuc2VuZF9yZXN1bHQgPSBzZGsuZXhlY3V0ZV9zZW5kKGVtYWlsX3BhcmFtcykNCg0KIyA2LiDmiZPljbDmiafooYznu5PmnpzkuI7lrp7pmYXnlJ/mlYjnmoTlj4LmlbDmnaXmupDvvIzkvr/kuo7ov5Dnu7TmjpLmn6UNCnByaW50KCLpgq7ku7blpITnkIbnu5Pmnpw6Iiwgc2VsZi5zZW5kX3Jlc3VsdCkNCg==\",\n    \"PImport\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"5Y+R6YCB5bim5oiq5Zu+55qE6ZSZ6K+v5oql5ZGK6YKu5Lu2\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1202,
+            "NodePy": 306,
+            "NodeSubType": "EnumWidget_Code_Custom",
+            "NodeTag": "20261127120559886156",
+            "NodeTitle": "插入代码块#1-1-1-1"
+        }
+    ],
+    "SeqTag": "alarm_email"
+}

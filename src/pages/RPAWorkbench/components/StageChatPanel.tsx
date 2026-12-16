@@ -33,13 +33,17 @@ import {
   ShieldCheck,
   Wrench,
   BookMarked,
+  History,
+  Undo2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import type { RpaChatAttachmentInput, RpaModelOption, RpaQuotaItem, RpaStage } from '../../../types/rpa';
 import MarkdownMessage from './MarkdownMessage';
+import SyncManifestCard from './SyncManifestCard';
 
 const STAGE_ITEMS: Array<{ key: RpaStage; label: string; hint: string }> = [
   { key: 'requirements', label: '需求对齐', hint: '梳理业务边界、异常弹窗与 98 层钩子' },
+  { key: 'env_probe', label: '环境探测', hint: '连接客户机免安装代理探测实机环境、ADSR 与目录权限' },
   { key: 'planning', label: '开发规划', hint: '按 5 层骨架拆解子流程与 modules/*.py' },
   { key: 'development', label: '子流程开发', hint: '生成 Flow IR 与 6 要素模块代码' },
   { key: 'debugging', label: '联调排错', hint: '粘贴组件或右键节点切片定位根因' },
@@ -156,9 +160,10 @@ function formatCompactTokens(n: number): string {
 
 interface StageChatPanelProps {
   onOpenModelProviders?: () => void;
+  onOpenClientAgent?: () => void;
 }
 
-export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelProps) {
+export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent }: StageChatPanelProps) {
   const {
     detail,
     activeCanvasMode,
@@ -170,6 +175,14 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
     autoDevRunning,
     autoDevProgress,
     bridgeStatus,
+    clientAgents,
+    isProbingEnv,
+    runProjectEnvProbe,
+    snapshots,
+    isRestoringSnapshot,
+    fetchProjectSnapshots,
+    restoreProjectSnapshot,
+    deduplicateCurrentProjectSubflows,
     engineMode,
     selectedModel,
     executionMode,
@@ -215,6 +228,7 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
   const [panelWidth, setPanelWidth] = useState<number>(readInitialPanelWidth);
   const [isResizing, setIsResizing] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -224,6 +238,18 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
   const currentStage: RpaStage = project?.stage || 'requirements';
   const messages = detail?.messages || [];
   const checklist = project?.requirements_ledger?.checklist || [];
+  const duplicateSubflowCount = (() => {
+    const sfs = detail?.subflows || [];
+    const seen = new Set<string>();
+    let dups = 0;
+    for (const s of sfs) {
+      const k = (s.name || '').trim().toLowerCase();
+      if (!k) continue;
+      if (seen.has(k)) dups += 1;
+      else seen.add(k);
+    }
+    return dups;
+  })();
   const cumulativeTokens = messages.reduce((sum, m) => {
     const t = extractUsageTokens(m.meta?.usage);
     return sum + (t ? t.total : 0);
@@ -266,6 +292,12 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
       textareaRef.current?.focus();
     }
   }, [chatFocusToken]);
+
+  useEffect(() => {
+    if (project?.id && !isStreaming) {
+      void fetchProjectSnapshots();
+    }
+  }, [project?.id, messages.length, isStreaming, fetchProjectSnapshots]);
 
   const appendFiles = async (rawFiles: File[]) => {
     if (rawFiles.length === 0) return;
@@ -625,6 +657,23 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
             <button
               type="button"
               onClick={() => {
+                if (!historyOpen) void fetchProjectSnapshots();
+                setHistoryOpen((v) => !v);
+              }}
+              disabled={!project}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium disabled:opacity-40 shrink-0 transition-colors ${
+                historyOpen
+                  ? 'border-blue-500 bg-blue-600 text-white shadow-xs'
+                  : 'border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/22'
+              }`}
+              title="查看全部历史状态快照，支持一键撤销还原画布、子流程与 Python 模块"
+            >
+              <History size={12} />
+              <span>历史还原{snapshots.length > 0 ? `(${snapshots.length})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 if (window.confirm('确认清空当前项目对话历史并开启新的 agy 会话？')) {
                   void clearChatHistory();
                 }
@@ -640,7 +689,7 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
           </div>
         </div>
 
-        <div className="grid grid-cols-5 gap-1">
+        <div className="grid grid-cols-6 gap-1">
           {STAGE_ITEMS.map((item) => {
             const active = currentStage === item.key;
             return (
@@ -654,7 +703,7 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
                     ? undefined
                     : { backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)' }
                 }
-                className={`py-1.5 px-1 rounded-lg text-[11px] font-medium text-center transition-colors truncate ${
+                className={`py-1.5 px-1 rounded-lg text-[10.5px] font-medium text-center transition-colors truncate ${
                   active
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'hover:opacity-90 border border-transparent'
@@ -665,6 +714,123 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
             );
           })}
         </div>
+
+        {currentStage === 'env_probe' && (
+          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
+            <div className="min-w-0">
+              <div className="font-semibold text-emerald-300 truncate">
+                {project?.env_probe_report?.probed_at
+                  ? `已探测实机: ${project.env_probe_report.host?.hostname || ''} (${project.env_probe_report.probed_at})`
+                  : clientAgents.length > 0
+                    ? `客户机代理在线 (${clientAgents.length} 台)，可立即探测环境`
+                    : '请先在客户机双击运行免安装绿色代理'}
+              </div>
+              <div style={{ color: 'var(--text-muted)' }} className="truncate">
+                探测结果将自动注入 AI 上下文（ISRPA/Outlook/ADSR/目录权限）
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {clientAgents.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isProbingEnv}
+                  onClick={() => void runProjectEnvProbe({ captureScreenshot: true })}
+                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-medium"
+                >
+                  {isProbingEnv ? '探测中...' : '立即探测'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenClientAgent?.()}
+                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                className="px-2 py-1 rounded border hover:border-blue-500 font-medium"
+              >
+                代理中心
+              </button>
+            </div>
+          </div>
+        )}
+
+        {duplicateSubflowCount > 0 && (
+          <div className="rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+            <span className="text-amber-300 font-medium truncate">
+              检测到 {duplicateSubflowCount} 个重名重复子流程
+            </span>
+            <button
+              type="button"
+              disabled={isRestoringSnapshot || isStreaming}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `检测到 ${duplicateSubflowCount} 个重名重复子流程。点击确认将自动留档备份并保留节点最丰富的唯一子流程，重映射 Main 主画布连线？`
+                  )
+                ) {
+                  void deduplicateCurrentProjectSubflows();
+                }
+              }}
+              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-45 text-white font-medium shrink-0 transition-colors"
+            >
+              一键合并去重
+            </button>
+          </div>
+        )}
+
+        {historyOpen && (
+          <div
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+            className="rounded-lg border p-2 space-y-1.5 text-[10px] max-h-52 overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-blue-300">历史状态快照（还原前会自动备份当前）</span>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                style={{ color: 'var(--text-muted)' }}
+                className="hover:text-gray-200"
+              >
+                <X size={11} />
+              </button>
+            </div>
+            {snapshots.length === 0 ? (
+              <div style={{ color: 'var(--text-muted)' }} className="py-1">
+                暂无历史快照（后续每次 AI 修改画布前会自动保存快照）
+              </div>
+            ) : (
+              snapshots.map((snap) => (
+                <div
+                  key={snap.id}
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-input)' }}
+                  className="rounded border px-2 py-1 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate" title={snap.label}>
+                      {snap.label || snap.kind}
+                    </div>
+                    <div style={{ color: 'var(--text-muted)' }} className="text-[9px] font-mono truncate">
+                      {snap.created_at} · {snap.subflow_count}子流程 · {snap.module_count}模块
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRestoringSnapshot || isStreaming}
+                    onClick={() => {
+                      if (window.confirm(`确认还原至「${snap.label || snap.created_at}」？（当前状态会自动存为新快照）`)) {
+                        void restoreProjectSnapshot(snap.id).then((ok) => {
+                          if (ok) setHistoryOpen(false);
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/45 text-blue-200 shrink-0 transition-colors"
+                  >
+                    <Undo2 size={10} />
+                    <span>还原</span>
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* AI 上下文作用域指示条 + 自动连续开发控制栏 */}
         {project && (
@@ -960,11 +1126,14 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
                       </div>
                     </div>
                   )}
+                  {msg.meta?.sync_manifest?.has_changes && (
+                    <SyncManifestCard messageId={msg.id} manifest={msg.meta.sync_manifest} />
+                  )}
                   {msg.meta?.quality_check && (
                     msg.meta.quality_check.passed ? (
                       <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-[10px]">
                         <ShieldCheck size={11} />
-                        <span>语法 / 入口 / 硬编码 / 契约绑定自检通过</span>
+                        <span>语法 / 依赖 / 邮件门控 / 组件与连线完整性自检通过</span>
                       </div>
                     ) : (
                       <div
@@ -1091,6 +1260,42 @@ export default function StageChatPanel({ onOpenModelProviders }: StageChatPanelP
                         <BookMarked size={10} />
                         <span>教组件</span>
                       </button>
+                      {!isStreaming && msg.meta?.before_snapshot_id && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isRestoringSnapshot}
+                            onClick={() => {
+                              const snapId = msg.meta?.before_snapshot_id;
+                              if (!snapId) return;
+                              if (
+                                window.confirm(
+                                  '确认撤销本轮 AI 修改，将主画布、子流程与 Python 模块还原至本轮修改前？（当前状态会自动留档备份）'
+                                )
+                              ) {
+                                void restoreProjectSnapshot(snapId);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-45 transition-colors"
+                            title="将工程还原到这轮 AI 修改前的状态（主画布、全部子流程、模块源码与参数账本）"
+                          >
+                            <Undo2 size={10} />
+                            <span>撤销此轮修改</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void fetchProjectSnapshots();
+                              setHistoryOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 transition-colors"
+                            title="展开顶部「历史还原」快照列表以还原到任意历史版本"
+                          >
+                            <History size={10} />
+                            <span>历史快照</span>
+                          </button>
+                        </>
+                      )}
                       {!isStreaming && (
                         <>
                           <button

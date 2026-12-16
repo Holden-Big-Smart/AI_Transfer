@@ -1,0 +1,448 @@
+{
+    "NodeList": [
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J1JlY3RhbmdsZSc=\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJSZWN0YW5nbGUiLCJDb250cm9sVHlwZSI6InRleHRib3giLCJDb250cm9sVHlwZUlEIjoiMHhDMzU2IiwiSW5kZXgiOiI0In0seyJDb250cm9sQ2xhc3MiOiIiLCJDb250cm9sTmFtZSI6IlNoZWV0IG5ldGRvd25fZGF5ZW5kIiwiQ29udHJvbFR5cGUiOiJ0YWIgaXRlbSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjMiLCJJbmRleCI6IjE1In0seyJDb250cm9sQ2xhc3MiOiJFeGNlbEdyaWQiLCJDb250cm9sTmFtZSI6Imdlbl9kYXllbmRfZW1haWxfZjMiLCJDb250cm9sVHlwZSI6InRhYiIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjIiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IiIsIkNvbnRyb2xOYW1lIjoiZ2VuX2RheWVuZF9lbWFpbF9mMy54bHNtIiwiQ29udHJvbFR5cGUiOiJjdXN0b20iLCJDb250cm9sVHlwZUlEIjoiMHhDMzY5IiwiSW5kZXgiOiIxIn0seyJDb250cm9sQ2xhc3MiOiJYTERFU0siLCJDb250cm9sTmFtZSI6IiIsIkNvbnRyb2xUeXBlIjoicGFuZSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzEiLCJJbmRleCI6IjQifV19\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEzMDA3MTkwLmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 3067,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317113003445308",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J1NoZWV0IFRhYiBuZXRkb3duX2RheWVuZCc=\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJTaGVldCBUYWIgbmV0ZG93bl9kYXllbmQiLCJDb250cm9sVHlwZSI6InRhYiBpdGVtIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM2MyIsIkluZGV4IjoiMTYifSx7IkNvbnRyb2xDbGFzcyI6IkV4Y2VsR3JpZCIsIkNvbnRyb2xOYW1lIjoiZ2VuX2RheWVuZF9lbWFpbF9mMyIsIkNvbnRyb2xUeXBlIjoidGFiIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM2MiIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJnZW5fZGF5ZW5kX2VtYWlsX2YzLnhsc20iLCJDb250cm9sVHlwZSI6ImN1c3RvbSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjkiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IlhMREVTSyIsIkNvbnRyb2xOYW1lIjoiIiwiQ29udHJvbFR5cGUiOiJwYW5lIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM3MSIsIkluZGV4IjoiNCJ9XX0=\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyOTUzNDc4LmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 2803,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112945905300",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J1NoZWV0IFRhYiBtYWluJw==\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJTaGVldCBUYWIgbWFpbiIsIkNvbnRyb2xUeXBlIjoidGFiIGl0ZW0iLCJDb250cm9sVHlwZUlEIjoiMHhDMzYzIiwiSW5kZXgiOiIyIn0seyJDb250cm9sQ2xhc3MiOiJFeGNlbEdyaWQiLCJDb250cm9sTmFtZSI6Imdlbl9kYXllbmRfZW1haWxfZjMiLCJDb250cm9sVHlwZSI6InRhYiIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjIiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IiIsIkNvbnRyb2xOYW1lIjoiZ2VuX2RheWVuZF9lbWFpbF9mMy54bHNtIiwiQ29udHJvbFR5cGUiOiJjdXN0b20iLCJDb250cm9sVHlwZUlEIjoiMHhDMzY5IiwiSW5kZXgiOiIxIn0seyJDb250cm9sQ2xhc3MiOiJYTERFU0siLCJDb250cm9sTmFtZSI6IiIsIkNvbnRyb2xUeXBlIjoicGFuZSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzEiLCJJbmRleCI6IjQifV19\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyOTQwMDQ5LmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 811,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112934957298",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J09LJw==\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiQnV0dG9uIiwiQ29udHJvbE5hbWUiOiJPSyIsIkNvbnRyb2xUeXBlIjoiYnV0dG9uIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM1MCIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiIzMyNzcwIiwiQ29udHJvbE5hbWUiOiJNaWNyb3NvZnQgRXhjZWwiLCJDb250cm9sVHlwZSI6ImRpYWxvZyIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzAiLCJJbmRleCI6IjEifV19\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"MzAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyODEwOTc3MjkyLmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 2574,
+            "NodePy": 224,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112810977288",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 136,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 2378,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Syntax_try",
+            "NodeTag": "20260317112810977287",
+            "NodeTitle": "Try异常"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J1JlY3RhbmdsZSc=\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJSZWN0YW5nbGUiLCJDb250cm9sVHlwZSI6InRleHRib3giLCJDb250cm9sVHlwZUlEIjoiMHhDMzU2IiwiSW5kZXgiOiIzIn0seyJDb250cm9sQ2xhc3MiOiIiLCJDb250cm9sTmFtZSI6IlNoZWV0IG1haW4iLCJDb250cm9sVHlwZSI6InRhYiBpdGVtIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM2MyIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiRXhjZWxHcmlkIiwiQ29udHJvbE5hbWUiOiJnZW5fZGF5ZW5kX2VtYWlsX2YzIiwiQ29udHJvbFR5cGUiOiJ0YWIiLCJDb250cm9sVHlwZUlEIjoiMHhDMzYyIiwiSW5kZXgiOiIxIn0seyJDb250cm9sQ2xhc3MiOiIiLCJDb250cm9sTmFtZSI6Imdlbl9kYXllbmRfZW1haWxfZjMueGxzbSIsIkNvbnRyb2xUeXBlIjoiY3VzdG9tIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM2OSIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiWExERVNLIiwiQ29udHJvbE5hbWUiOiIiLCJDb250cm9sVHlwZSI6InBhbmUiLCJDb250cm9sVHlwZUlEIjoiMHhDMzcxIiwiSW5kZXgiOiI0In1dfQ==\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyNzU4MTQ5LmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 2158,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112754011286",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J09LJw==\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiQnV0dG9uIiwiQ29udHJvbE5hbWUiOiJPSyIsIkNvbnRyb2xUeXBlIjoiYnV0dG9uIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM1MCIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiIzMyNzcwIiwiQ29udHJvbE5hbWUiOiJNaWNyb3NvZnQgRXhjZWwiLCJDb250cm9sVHlwZSI6ImRpYWxvZyIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzAiLCJJbmRleCI6IjEifV19\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"MzAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyNzMyODQwLmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1948,
+            "NodePy": 224,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112730027284",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 136,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1752,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Syntax_try",
+            "NodeTag": "20260317112724931282",
+            "NodeTitle": "Try异常"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J1JlY3RhbmdsZSc=\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJSZWN0YW5nbGUiLCJDb250cm9sVHlwZSI6InRleHRib3giLCJDb250cm9sVHlwZUlEIjoiMHhDMzU2IiwiSW5kZXgiOiIxMSJ9LHsiQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJTaGVldCBtYWluIiwiQ29udHJvbFR5cGUiOiJ0YWIgaXRlbSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjMiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IkV4Y2VsR3JpZCIsIkNvbnRyb2xOYW1lIjoiZ2VuX2RheWVuZF9lbWFpbF9mMyIsIkNvbnRyb2xUeXBlIjoidGFiIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM2MiIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiIiwiQ29udHJvbE5hbWUiOiJnZW5fZGF5ZW5kX2VtYWlsX2YzLnhsc20iLCJDb250cm9sVHlwZSI6ImN1c3RvbSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjkiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IlhMREVTSyIsIkNvbnRyb2xOYW1lIjoiIiwiQ29udHJvbFR5cGUiOiJwYW5lIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM3MSIsIkluZGV4IjoiNCJ9XX0=\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"NTAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyNzEzMzk3LmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1517,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112709355280",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 136,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1120,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Syntax_try",
+            "NodeTag": "20260317112701051277",
+            "NodeTitle": "Try异常"
+        },
+        {
+            "NodePh": 216,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EP_CONTROL_NAME": "{\n    \"check\": \"false\",\n    \"val\": \"J0VuYWJsZSBFZGl0aW5nJw==\"\n}\n",
+                    "EP_CONTROL_NUMBER": "{\n    \"check\": \"false\",\n    \"val\": \"\"\n}\n",
+                    "EP_CONTROL_PATH": "{\n    \"val\": \"eyJzZWxlY3RvciI6W3siQ29udHJvbENsYXNzIjoiTmV0VUlTaW1wbGVCdXR0b24iLCJDb250cm9sTmFtZSI6IkVuYWJsZSBFZGl0aW5nIiwiQ29udHJvbFR5cGUiOiJCdXR0b24iLCJDb250cm9sVHlwZUlEIjoiMHhDMzUwIiwiSW5kZXgiOiIxIn0seyJDb250cm9sQ2xhc3MiOiJOZXRVSUVsZW1lbnQiLCJDb250cm9sTmFtZSI6IlByb3RlY3RlZCBWaWV3IiwiQ29udHJvbFR5cGUiOiJHcm91cCIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNkEiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6Ik5ldFVJbmV0cGFuZSIsIkNvbnRyb2xOYW1lIjoiTWVzc2FnZSBCYXJzIiwiQ29udHJvbFR5cGUiOiJDdXN0b20gQ29udHJvbCIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjkiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6Ik5ldFVJSFdOREVsZW1lbnQiLCJDb250cm9sTmFtZSI6IiIsIkNvbnRyb2xUeXBlIjoiUGFuZSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzEiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6Ik5VSVBhbmUiLCJDb250cm9sTmFtZSI6IiIsIkNvbnRyb2xUeXBlIjoicGFuZSIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNzEiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6Ik1zb1dvcmtQYW5lIiwiQ29udHJvbE5hbWUiOiIgIiwiQ29udHJvbFR5cGUiOiJwYW5lIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM3MSIsIkluZGV4IjoiMSJ9LHsiQ29udHJvbENsYXNzIjoiTXNvQ29tbWFuZEJhciIsIkNvbnRyb2xOYW1lIjoiIiwiQ29udHJvbFR5cGUiOiJ0b29sIGJhciIsIkNvbnRyb2xUeXBlSUQiOiIweEMzNjUiLCJJbmRleCI6IjEifSx7IkNvbnRyb2xDbGFzcyI6IkVYQ0VMMiIsIkNvbnRyb2xOYW1lIjoiIiwiQ29udHJvbFR5cGUiOiJwYW5lIiwiQ29udHJvbFR5cGVJRCI6IjB4QzM3MSIsIkluZGV4IjoiMiJ9XX0=\"\n}\n",
+                    "EP_WINDOW_PROGRAM": "{\n    \"val\": \"RVhDRUwuRVhF\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_RUN_MODE": "{\n    \"val\": \"ZmFsc2U=\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"MzAwMA==\"\n}\n"
+                },
+                "EP_INPUT": {
+                    "EP_INPUT_COMBOX_CONTINUEONERROR": "{\n    \"val\": \"J2JyZWFrJw==\"\n}\n",
+                    "EP_INPUT_COMBOX_DPI": "{\n    \"val\": \"VHJ1ZQ==\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK": "{\n    \"val\": \"J2xlZnQn\"\n}\n",
+                    "EP_INPUT_MOUSE_CLICK_TIMES": "{\n    \"val\": \"MQ==\"\n}\n",
+                    "EP_INPUT_POSITION": "{\n    \"val\": \"J2NlbnRlcic=\"\n}\n",
+                    "EP_INPUT_X_OFFSET": "{\n    \"val\": \"\"\n}\n",
+                    "EP_INPUT_Y_OFFSET": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyNjQ4NjIxLmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_SEARCH_DEPTH": "{\n    \"val\": \"Mg==\"\n}\n",
+                    "EP_WINDOW_SUB_TYPE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAgW1Byb3RlY3RlZCBWaWV3XSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 1323,
+            "NodePy": 185,
+            "NodeSubType": "EnumWidget_CSUIA_MouseClick_v2",
+            "NodeTag": "20260317112637419275",
+            "NodeTitle": "鼠标点击"
+        },
+        {
+            "NodePh": 184,
+            "NodePro": {
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n",
+                    "EP_Gen_WAITFOR": "{\n    \"val\": \"MTAwMDA=\"\n}\n"
+                },
+                "EP_RET": {
+                    "EPin_Ret1": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_SNAP_SHOT": {
+                    "EP_SNAP_SHOT_PREVIEW": "{\n    \"val\": \"L3NjcmVlbnNob3RzL3NuYXBzaG90XzIwMjYwMzE3MTEyNjA5NzU2LmpwZWc=\"\n}\n"
+                },
+                "EP_WINDOW": {
+                    "EP_WINDOW_CLASS": "{\n    \"check\": \"true\",\n    \"val\": \"J1hMTUFJTic=\"\n}\n",
+                    "EP_WINDOW_TITLE": "{\n    \"check\": \"true\",\n    \"val\": \"J2dlbl9kYXllbmRfZW1haWxfZjMueGxzbSAgW1Byb3RlY3RlZCBWaWV3XSAtIEV4Y2VsJw==\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 541,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Win_Maximize",
+            "NodeTag": "20260317112605587272",
+            "NodeTitle": "最大化窗口"
+        },
+        {
+            "NodePh": 112,
+            "NodePro": {
+                "EP_CONTROL": {
+                    "EPC_PIC_NUM": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EPC_path": "{\n    \"val\": \"ciJEOlx0ZW1wXHJwYTFcZ2VuX2RheWVuZF9lbWFpbF9mMy54bHNtIg==\"\n}\n",
+                    "EPC_work_path": "{\n    \"val\": \"\"\n}\n"
+                },
+                "EP_Gen": {
+                    "EP_Gen_AFTERDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_BEFOREDELAY": "{\n    \"val\": \"MA==\"\n}\n",
+                    "EP_Gen_NOTE": "{\n    \"val\": \"\"\n}\n"
+                }
+            },
+            "NodePw": 184,
+            "NodePx": 324,
+            "NodePy": 140,
+            "NodeSubType": "Custom_open02",
+            "NodeTag": "20260317112415339270",
+            "NodeTitle": "文件"
+        },
+        {
+            "NodePh": 64,
+            "NodePro": {
+            },
+            "NodePw": 184,
+            "NodePx": 104,
+            "NodePy": 140,
+            "NodeSubType": "EnumWidget_Begin",
+            "NodeTag": "20260317112400338268",
+            "NodeTitle": "开始"
+        }
+    ],
+    "SeqTag": "sendmail"
+}

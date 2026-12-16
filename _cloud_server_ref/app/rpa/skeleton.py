@@ -42,6 +42,18 @@ def build_default_requirements_ledger() -> Dict[str, Any]:
                 "desc": "默认预留可开关的邮件通知与结果归档钩子（config.ini general.enable_post_hook），默认关闭不干扰主流程。",
                 "checked": True,
             },
+            {
+                "id": "req_mail_safety",
+                "title": "邮件草稿模式与收件人白名单门控",
+                "desc": "开发与 SIT 测试阶段邮件仅允许保存为 Outlook 草稿（[mail] send_mode=draft），通过开关切换直接发送；收件人/抄送必须校验白名单（如 EB.DEMO@ebhk.com）。",
+                "checked": True,
+            },
+            {
+                "id": "req_sit_evidence",
+                "title": "SIT 取证埋点与测试计划",
+                "desc": "在开发规划阶段即设计重点核验点位（关键截图、结构化 [SIT] 日志、数据检索快照及 Outlook .msg 存证）受 [sit] enable_evidence 控制。",
+                "checked": True,
+            },
         ],
         "notes": "",
     }
@@ -552,23 +564,6 @@ def build_default_main_flow(subflows: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "pos": {"x": mid_x, "y": 420},
             }
         )
-        if normal_sfs:
-            core_sf = next((s for s in normal_sfs if str(s.get("layer_code")) == "02"), normal_sfs[-1])
-            core_id = str(core_sf.get("id") or "")
-            if core_id:
-                edges.append(
-                    {
-                        "id": "me_err_99",
-                        "source": core_id,
-                        "target": clean_id,
-                        "source_subflow_id": core_id,
-                        "target_subflow_id": clean_id,
-                        "source_pin": "EPin_Flow_Out",
-                        "target_pin": "EPin_Flow_In",
-                        "kind": "exception",
-                        "data_contract": "异常信息 / err_msg",
-                    }
-                )
 
     return {"nodes": nodes, "edges": edges}
 
@@ -804,6 +799,38 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "default_value": "",
             "var_type": "string",
             "description": "后置钩子结果通知收件人（留空则不发信）",
+        },
+        {
+            "kind": "config_ini",
+            "section": "mail",
+            "key_name": "send_mode",
+            "default_value": "draft",
+            "var_type": "string",
+            "description": "邮件安全模式：开发/SIT 强制 draft（仅存 Outlook 草稿）；验收放行后改为 send",
+        },
+        {
+            "kind": "config_ini",
+            "section": "mail",
+            "key_name": "recipient_whitelist",
+            "default_value": "EB.DEMO@ebhk.com",
+            "var_type": "string",
+            "description": "允许写入/发送的收件人邮箱白名单（英文逗号分隔，非白名单一律阻断）",
+        },
+        {
+            "kind": "config_ini",
+            "section": "sit",
+            "key_name": "enable_evidence",
+            "default_value": "true",
+            "var_type": "bool",
+            "description": "是否启用 SIT 验证取证埋点（关键步骤截图、日志、数据快照及 .msg 邮件存证）",
+        },
+        {
+            "kind": "config_ini",
+            "section": "sit",
+            "key_name": "evidence_dir",
+            "default_value": "./sit_evidence",
+            "var_type": "path",
+            "description": "SIT 验证取证产物归档相对目录",
         },
         {
             "kind": "cloud_var",

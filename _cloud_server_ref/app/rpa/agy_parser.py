@@ -18,7 +18,11 @@ _COMMENT_PY_FILE_RE = re.compile(
 _FLOW_IR_TOP_KEYS = (
     "schema_version",
     "subflow",
+    "subflow_patch",
+    "subflows",
+    "subflows_patch",
     "main_architecture",
+    "main_flow_patch",
     "python_modules",
     "project_updates",
     "assistant_reply",
