@@ -33,6 +33,7 @@ import type {
   RpaProjectEnvProbeResponse,
   RpaProjectSnapshotSummary,
   RpaProjectSummary,
+  RpaQualityCheckResult,
   RpaReactLoopEvent,
   RpaRefChunkHit,
   RpaRefDocItem,
@@ -1023,13 +1024,37 @@ export const rpaApi = {
       require_draft_mail?: boolean;
       run_engine?: RpaRunEngine;
       studio_run_mode?: RpaStudioRunMode;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<RpaRunOnAgentResponse> =>
     fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-on-agent`, {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),
+      signal,
     }).then((res) => parseJsonResponse<RpaRunOnAgentResponse>(res)),
+
+  stopProjectAgentRun: (
+    projectId: string,
+    payload?: { agent_id?: string; force_kill_executor?: boolean }
+  ): Promise<{ ok: boolean; stopped?: boolean; message?: string; actions?: string[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/stop-agent-run`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload || {}),
+    }).then((res) =>
+      parseJsonResponse<{ ok: boolean; stopped?: boolean; message?: string; actions?: string[] }>(res)
+    ),
+
+  precompileCheckProject: (
+    projectId: string
+  ): Promise<{ ok: boolean; quality_check: RpaQualityCheckResult }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/precompile-check`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+    }).then((res) =>
+      parseJsonResponse<{ ok: boolean; quality_check: RpaQualityCheckResult }>(res)
+    ),
 
   streamProjectReactLoop: async (
     projectId: string,

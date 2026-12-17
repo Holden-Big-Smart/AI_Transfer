@@ -44,6 +44,8 @@ import {
   Sparkles,
   Undo2,
   RefreshCw,
+  ShieldCheck,
+  Wrench,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import {
@@ -803,16 +805,40 @@ export default function MainFlowCanvas() {
     detail,
     selectedNodeIds,
     canvasRenderNonce,
+    isPrecompiling,
+    lastPrecompileReport,
     setSelectedNodeIds,
     enterSubflowCanvas,
     saveMainFlow,
     refreshCanvasFromServer,
+    runPrecompileCheck,
+    clearPrecompileReport,
+    sendChat,
     updateSubflowContract,
     copySubflowNameAndFlowCopy,
     exportCurrentProjectBundle,
     triggerAiModifySelection,
     showToast,
   } = useRpaStore();
+
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rpa_main_palette_open') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const togglePaletteOpen = () => {
+    setPaletteOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('rpa_main_palette_open', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const scopeKey = detail?.project.id || '';
 
@@ -1418,179 +1444,260 @@ export default function MainFlowCanvas() {
           }
         />
 
-        <Panel position="top-left" className="flex flex-wrap items-center gap-1.5">
-          <div
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs shadow-sm"
-            title="左键拖拽可框选多个子流程与逻辑节点，按住鼠标右键可拖动画布"
-          >
-            <Layers size={13} className="text-blue-400" />
-            <span className="font-semibold">Main 主编排画布</span>
-            <span style={{ color: 'var(--text-muted)' }} className="text-[10px] hidden xl:inline">
-              · 左键框选 / 右键拖动画布 / Ctrl+Z 撤销 / 双击进入
-            </span>
-          </div>
+        <Panel position="top-left" className="flex flex-col items-start gap-1.5 max-w-[92%]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-primary)',
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs shadow-sm"
+              title="左键框选 / 右键拖动画布 / Ctrl+Z 撤销 / 双击进入"
+            >
+              <Layers size={13} className="text-blue-400" />
+              <span className="font-semibold">Main</span>
+            </div>
 
-          {nonStartSelectedIds.length > 0 && (
+            {nonStartSelectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={triggerAiModifySelection}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shadow-md"
+                title="将当前框选的子流程/逻辑节点作为定向范围交由左侧 AI 修改"
+              >
+                <Sparkles size={12} />
+                <span>AI 修改({nonStartSelectedIds.length})</span>
+              </button>
+            )}
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={handleSelectAllNodes}
+                disabled={nodes.length === 0}
+                aria-label="全选节点"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+              >
+                <CheckSquare size={13} className="text-sky-400" />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                全选节点 (Ctrl+A)
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={handleAutoLayout}
+                disabled={nodes.length === 0}
+                aria-label="自动排版"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+              >
+                <LayoutGrid size={13} />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                自动排版
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={() => void refreshCanvasFromServer()}
+                aria-label="刷新画布"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer"
+              >
+                <RefreshCw size={13} className="text-cyan-400" />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                从服务端刷新并重绘主画布
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                disabled={isPrecompiling}
+                onClick={() => void runPrecompileCheck()}
+                aria-label="预编译检查"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+              >
+                <ShieldCheck size={13} className={isPrecompiling ? 'animate-pulse text-amber-400' : 'text-emerald-400'} />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                {isPrecompiling ? '正在预编译检查...' : '确定性预编译检查 (0-Token)'}
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={undoCount === 0}
+                aria-label="撤销"
+                className="theme-switch-btn relative w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+              >
+                <Undo2 size={13} />
+                {undoCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-0.5 rounded-full bg-blue-600 text-white text-[8.5px] font-mono leading-[13px] text-center">
+                    {undoCount > 9 ? '9+' : undoCount}
+                  </span>
+                )}
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                撤销画布操作 (Ctrl+Z)
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                disabled={nonStartSelectedIds.length === 0 && selectedEdgeIds.length === 0}
+                aria-label="删除选中"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-35 hover:text-rose-400"
+              >
+                <Trash2 size={13} className="text-rose-400" />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                删除选中节点/连线 ({nonStartSelectedIds.length + selectedEdgeIds.length})
+              </div>
+            </div>
+
+            <div className="relative group/sw inline-flex items-center">
+              <button
+                type="button"
+                onClick={() => void exportCurrentProjectBundle()}
+                aria-label="导出工程"
+                className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer"
+              >
+                <Download size={13} className="text-emerald-400" />
+              </button>
+              <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+                导出完整工程 (.json)
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={triggerAiModifySelection}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium shadow-md"
-              title="将当前框选的子流程/逻辑节点作为定向范围交由左侧 AI 修改"
+              onClick={() => void handleSaveMain()}
+              disabled={!dirty}
+              style={
+                dirty
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-main)',
+                      color: 'var(--text-muted)',
+                    }
+              }
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium shadow-sm ${
+                dirty ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'border cursor-default'
+              }`}
             >
-              <Sparkles size={13} />
-              <span>AI 修改选中({nonStartSelectedIds.length})</span>
+              <Save size={12} />
+              <span>{dirty ? '保存*' : '已同步'}</span>
             </button>
+          </div>
+
+          {lastPrecompileReport && !lastPrecompileReport.passed && (
+            <div
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'rgba(244, 63, 94, 0.45)' }}
+              className="rounded-xl border px-3 py-2 shadow-lg max-w-lg text-[11px] space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-rose-400">
+                  预编译检查发现 {lastPrecompileReport.error_count} 个错误 / {lastPrecompileReport.warning_count} 个告警
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prompt =
+                        lastPrecompileReport.fix_prompt ||
+                        '请修复预编译检查发现的语法或连线问题';
+                      clearPrecompileReport();
+                      void sendChat({ message: prompt, confirmed: true });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-medium"
+                  >
+                    <Wrench size={10} />
+                    <span>一键让 AI 修复</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearPrecompileReport}
+                    className="text-gray-400 hover:text-white p-0.5"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+              <ul className="space-y-0.5 max-h-28 overflow-y-auto">
+                {lastPrecompileReport.issues.slice(0, 5).map((iss, idx) => (
+                  <li key={`${iss.rule}_${idx}`} style={{ color: 'var(--text-secondary)' }} className="text-[10.5px]">
+                    <span className={iss.severity === 'error' ? 'text-rose-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                      [{iss.severity === 'error' ? '错误' : '告警'}]
+                    </span>{' '}
+                    <span className="font-mono">{iss.location}</span>：{iss.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-
-          <button
-            type="button"
-            onClick={handleSelectAllNodes}
-            disabled={nodes.length === 0}
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
-            title="全选画布节点 (Ctrl+A)"
-          >
-            <CheckSquare size={13} className="text-sky-400" />
-            <span>全选</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void exportCurrentProjectBundle()}
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:border-emerald-500/60 hover:text-emerald-400 shadow-sm"
-            title="导出完整 RPA 工程包 (.rpa-project.json) 用于迁移备份"
-          >
-            <Download size={13} className="text-emerald-400" />
-            <span>导出工程</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleAutoLayout}
-            disabled={nodes.length === 0}
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
-          >
-            <LayoutGrid size={13} />
-            <span>自动排版</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void refreshCanvasFromServer()}
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:border-cyan-500/60 hover:text-cyan-300 shadow-sm"
-            title="从服务端重新拉取最新工程 JSON，清空并完整重绘主画布"
-          >
-            <RefreshCw size={13} className="text-cyan-400" />
-            <span>刷新画布</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={undoCount === 0}
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs hover:opacity-90 disabled:opacity-40 shadow-sm"
-            title="撤销上一步画布操作（含自动排版、移动、连线与删除，快捷键 Ctrl+Z）"
-          >
-            <Undo2 size={13} />
-            <span>撤销{undoCount > 0 ? `(${undoCount})` : ''}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDeleteSelected}
-            disabled={nonStartSelectedIds.length === 0 && selectedEdgeIds.length === 0}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-300 text-xs font-medium shadow-sm transition-colors"
-            title="删除画布中框选/点选的逻辑组件、子流程卡片或连线（至少保留 1 个子流程）"
-          >
-            <Trash2 size={13} />
-            <span>
-              删除选中
-              {nonStartSelectedIds.length + selectedEdgeIds.length > 0
-                ? `(${nonStartSelectedIds.length + selectedEdgeIds.length})`
-                : ''}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleSaveMain()}
-            disabled={!dirty}
-            style={
-              dirty
-                ? undefined
-                : {
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-main)',
-                    color: 'var(--text-muted)',
-                  }
-            }
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium shadow-sm ${
-              dirty ? 'bg-emerald-600 hover:bg-emerald-500 text-white' : 'border cursor-default'
-            }`}
-          >
-            <Save size={13} />
-            <span>{dirty ? '保存主画布*' : '已同步'}</span>
-          </button>
         </Panel>
 
-        {/* 左下角快捷添加主画布逻辑组件 */}
+        {/* 左下角快捷添加主画布逻辑组件（可折叠） */}
         <Panel position="bottom-left">
-          <div
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-secondary)',
-            }}
-            className="rounded-xl border px-2 py-1.5 shadow-lg flex items-center gap-1 flex-wrap max-w-[560px]"
-          >
-            <span
-              style={{ color: 'var(--text-muted)' }}
-              className="text-[10px] font-semibold px-1 inline-flex items-center gap-1"
+          {paletteOpen ? (
+            <div
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-secondary)',
+              }}
+              className="rounded-xl border px-2 py-1.5 shadow-lg flex items-center gap-1 flex-wrap max-w-[560px]"
             >
-              <Plus size={11} />
-              逻辑组件:
-            </span>
-            {MAIN_LOGIC_PALETTE.map((tpl) => (
               <button
-                key={tpl.type}
                 type="button"
-                onClick={() => handleAddLogicNode(tpl)}
-                style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-                className="text-[11px] px-2 py-0.5 rounded-lg border hover:border-blue-500/60 hover:text-blue-400 transition-colors"
+                onClick={togglePaletteOpen}
+                style={{ color: 'var(--text-muted)' }}
+                className="text-[10px] font-semibold px-1 inline-flex items-center gap-1 hover:text-blue-400"
+                title="收起逻辑组件栏"
               >
-                {tpl.title}
+                <Plus size={11} />
+                <span>逻辑组件</span>
+                <X size={10} className="ml-0.5 opacity-70" />
               </button>
-            ))}
-          </div>
+              {MAIN_LOGIC_PALETTE.map((tpl) => (
+                <button
+                  key={tpl.type}
+                  type="button"
+                  onClick={() => handleAddLogicNode(tpl)}
+                  style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                  className="text-[11px] px-2 py-0.5 rounded-lg border hover:border-blue-500/60 hover:text-blue-400 transition-colors"
+                >
+                  {tpl.title}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={togglePaletteOpen}
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-main)',
+                color: 'var(--text-primary)',
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium shadow-md hover:border-blue-500/60"
+              title="展开主画布逻辑组件栏"
+            >
+              <Plus size={12} className="text-blue-400" />
+              <span>逻辑组件</span>
+            </button>
+          )}
         </Panel>
       </ReactFlow>
 

@@ -34,12 +34,14 @@ import {
   Wrench,
   BookMarked,
   History,
+  Monitor,
   Undo2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
-import type { RpaChatAttachmentInput, RpaModelOption, RpaQuotaItem, RpaStage } from '../../../types/rpa';
+import type { RpaChatAttachmentInput, RpaChatMessage, RpaModelOption, RpaQuotaItem, RpaStage } from '../../../types/rpa';
 import MarkdownMessage from './MarkdownMessage';
 import SyncManifestCard from './SyncManifestCard';
+import ClarificationFormCard from './ClarificationFormCard';
 
 const STAGE_ITEMS: Array<{ key: RpaStage; label: string; hint: string }> = [
   { key: 'requirements', label: '需求对齐', hint: '梳理业务边界、异常弹窗与 98 层钩子' },
@@ -158,6 +160,37 @@ function formatCompactTokens(n: number): string {
   return String(Math.round(n));
 }
 
+function computeCollapseBoundaryIndex(messages: RpaChatMessage[], keepTurns = 3): number {
+  let userTurns = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') {
+      userTurns += 1;
+      if (userTurns >= keepTurns) {
+        return i;
+      }
+    }
+  }
+  return 0;
+}
+
+function summarizeCollapsedMessage(content: string, maxChars = 15): string {
+  const plain = (content || '')
+    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~>|[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain) return '（空消息）';
+  if (plain.length <= maxChars) return plain;
+  return `${plain.slice(0, maxChars)}…`;
+}
+
+function shouldRenderUserMessageAsMarkdown(content: string): boolean {
+  if (!content) return false;
+  return content.includes('```') || /^#{1,4}\s+/m.test(content);
+}
+
 interface StageChatPanelProps {
   onOpenModelProviders?: () => void;
   onOpenClientAgent?: () => void;
@@ -176,13 +209,13 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
     autoDevProgress,
     bridgeStatus,
     clientAgents,
-    isProbingEnv,
     isRunningOnAgent,
+    isStoppingAgentRun,
     isReactLoopRunning,
     sitExecutions,
     isRunningSitSuite,
-    runProjectEnvProbe,
     runCurrentProjectOnAgent,
+    stopCurrentAgentRun,
     exportCurrentProjectDeliveryZip,
     snapshots,
     isRestoringSnapshot,
@@ -228,14 +261,20 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
   const [attachments, setAttachments] = useState<RpaChatAttachmentInput[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [useFlowIrSchema, setUseFlowIrSchema] = useState(false);
-  const [ledgerExpanded, setLedgerExpanded] = useState(true);
+  const [ledgerExpanded, setLedgerExpanded] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [planDrafts, setPlanDrafts] = useState<Record<string, string>>({});
   const [panelWidth, setPanelWidth] = useState<number>(readInitialPanelWidth);
   const [isResizing, setIsResizing] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [foldState, setFoldState] = useState<{
+    projId: string;
+    expandAll: boolean;
+    expandedIds: Record<string, boolean>;
+  }>({ projId: '', expandAll: false, expandedIds: {} });
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const lastAutoScrolledProjectIdRef = useRef<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -267,6 +306,27 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowScrollBottom(distance > 72);
   };
+
+  useEffect(() => {
+    const pid = project?.id || '';
+    if (!pid || messages.length === 0) return;
+    if (lastAutoScrolledProjectIdRef.current === pid) return;
+    lastAutoScrolledProjectIdRef.current = pid;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+          setShowScrollBottom(false);
+        }
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [project?.id, messages.length]);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
@@ -416,6 +476,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
       for (const att of sendingAttachments) {
         if (att.preview_url) URL.revokeObjectURL(att.preview_url);
       }
+      window.requestAnimationFrame(() => handleScrollToBottom());
     }
   };
 
@@ -631,70 +692,8 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
       }}
       className="relative border-r flex flex-col shrink-0 h-full overflow-hidden"
     >
-      {/* 5 阶段状态条 */}
-      <div style={{ borderColor: 'var(--border-subtle)' }} className="p-3 border-b space-y-2">
-        <div className="flex items-center justify-between text-[11px] gap-2">
-          <span style={{ color: 'var(--text-muted)' }} className="font-semibold shrink-0">
-            工程开发阶段
-          </span>
-          <div className="flex items-center gap-1.5 min-w-0">
-            {project?.agy_conversation_id && (
-              <span
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-subtle)',
-                }}
-                className="font-mono text-[10px] px-1.5 py-0.5 rounded border truncate max-w-[96px]"
-                title={`agy 会话续接 ID: ${project.agy_conversation_id}`}
-              >
-                conv:{project.agy_conversation_id.slice(0, 8)}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={handleToggleWide}
-              style={{ color: 'var(--text-muted)' }}
-              className="p-1 rounded hover:bg-blue-500/12 hover:text-blue-400 shrink-0 transition-colors"
-              title={isWide ? '恢复标准宽度 (400px)' : '加宽对话区以完整查看表格 (640px)'}
-            >
-              {isWide ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!historyOpen) void fetchProjectSnapshots();
-                setHistoryOpen((v) => !v);
-              }}
-              disabled={!project}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium disabled:opacity-40 shrink-0 transition-colors ${
-                historyOpen
-                  ? 'border-blue-500 bg-blue-600 text-white shadow-xs'
-                  : 'border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/22'
-              }`}
-              title="查看全部历史状态快照，支持一键撤销还原画布、子流程与 Python 模块"
-            >
-              <History size={12} />
-              <span>历史还原{snapshots.length > 0 ? `(${snapshots.length})` : ''}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm('确认清空当前项目对话历史并开启新的 agy 会话？')) {
-                  void clearChatHistory();
-                }
-              }}
-              disabled={isStreaming || messages.length === 0}
-              style={{ color: 'var(--text-muted)' }}
-              className="inline-flex items-center gap-1 text-[11px] hover:text-rose-400 disabled:opacity-40 shrink-0 transition-colors"
-              title="清空对话并重置 agy_conversation_id"
-            >
-              <Trash2 size={12} />
-              <span>清空会话</span>
-            </button>
-          </div>
-        </div>
-
+      {/* 紧凑 2 行头部：6 阶段 + 作用域/开关风格图标控制栏 */}
+      <div style={{ borderColor: 'var(--border-subtle)' }} className="px-2.5 py-2 border-b space-y-1.5">
         <div className="grid grid-cols-6 gap-1">
           {STAGE_ITEMS.map((item) => {
             const active = currentStage === item.key;
@@ -709,7 +708,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                     ? undefined
                     : { backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)' }
                 }
-                className={`py-1.5 px-1 rounded-lg text-[10.5px] font-medium text-center transition-colors truncate ${
+                className={`py-1 px-1 rounded-lg text-[10.5px] font-medium text-center transition-colors truncate ${
                   active
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'hover:opacity-90 border border-transparent'
@@ -721,115 +720,210 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
           })}
         </div>
 
-        {currentStage === 'env_probe' && (
-          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
-            <div className="min-w-0">
-              <div className="font-semibold text-emerald-300 truncate">
-                {project?.env_probe_report?.probed_at
-                  ? `已探测实机: ${project.env_probe_report.host?.hostname || ''} (${project.env_probe_report.probed_at})`
-                  : clientAgents.length > 0
-                    ? `客户机代理在线 (${clientAgents.length} 台)，可立即探测环境`
-                    : '请先在客户机双击运行免安装绿色代理'}
-              </div>
-              <div style={{ color: 'var(--text-muted)' }} className="truncate">
-                探测结果将自动注入 AI 上下文（ISRPA/Outlook/ADSR/目录权限）
-              </div>
+        {project && (
+          <div className="flex items-center justify-between gap-1.5 text-[10px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                className={`px-1.5 py-0.5 rounded-md border font-medium truncate max-w-[140px] ${
+                  activeCanvasMode === 'main' ? 'text-blue-400' : 'text-emerald-400'
+                }`}
+                title={
+                  activeCanvasMode === 'main'
+                    ? 'AI 作用域：Main 主画布'
+                    : `AI 作用域：${activeSubflow?.name || activeSubflowId}`
+                }
+              >
+                {activeCanvasMode === 'main' ? 'Main' : activeSubflow?.name || activeSubflowId}
+              </span>
+              {cumulativeTokens > 0 && (
+                <span
+                  style={{ color: 'var(--text-subtle)' }}
+                  className="font-mono text-[9.5px] shrink-0"
+                  title="本项目对话累计 Token 消耗"
+                >
+                  {formatCompactTokens(cumulativeTokens)} tok
+                </span>
+              )}
+              {autoDevRunning && autoDevProgress && (
+                <span className="text-blue-400 font-mono text-[9.5px] truncate max-w-[90px]">
+                  {autoDevProgress.currentIndex}/{autoDevProgress.total}
+                </span>
+              )}
             </div>
+
+            {/* 笔记页同款紧凑开关风格操作组 */}
             <div className="flex items-center gap-1 shrink-0">
-              {clientAgents.length > 0 && (
+              {(isRunningOnAgent || isReactLoopRunning || isRunningSitSuite) ? (
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    disabled={isStoppingAgentRun}
+                    onClick={() => void stopCurrentAgentRun()}
+                    aria-label="强制停止实机试跑"
+                    className="w-6 h-6 rounded-lg inline-flex items-center justify-center bg-rose-600 hover:bg-rose-500 text-white shadow-xs cursor-pointer"
+                  >
+                    <Square size={11} />
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                    {isStoppingAgentRun ? '正在停止...' : '强制停止实机试跑'}
+                  </div>
+                </div>
+              ) : clientAgents.length > 0 ? (
+                <div className="relative group/sw inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runCurrentProjectOnAgent({
+                        entryFlow: activeSubflow?.name || 'Main',
+                        requireDraftMail: true,
+                      })
+                    }
+                    aria-label="实机试跑"
+                    className="theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Play size={11} className="text-emerald-400" />
+                  </button>
+                  <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                    实机试跑 ({activeSubflow?.name || 'Main'})
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="relative group/sw inline-flex items-center">
                 <button
                   type="button"
-                  disabled={isProbingEnv}
-                  onClick={() => void runProjectEnvProbe({ captureScreenshot: true })}
-                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-medium"
+                  onClick={() => onOpenClientAgent?.()}
+                  aria-label="试跑与 ReAct 控制台"
+                  className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                    clientAgents.length > 0 ? 'is-active' : 'opacity-85 hover:opacity-100'
+                  }`}
                 >
-                  {isProbingEnv ? '探测中...' : '立即探测'}
+                  <Monitor size={11} />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onOpenClientAgent?.()}
-                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
-                className="px-2 py-1 rounded border hover:border-blue-500 font-medium"
-              >
-                代理中心
-              </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  {clientAgents.length > 0
+                    ? `客户机控制台 (${clientAgents.length} 在线)`
+                    : '客户机代理 / 试跑控制台'}
+                </div>
+              </div>
+
+              <div className="relative group/sw inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setAutoDevMode(!autoDevMode)}
+                  aria-label="自动续跑开关"
+                  className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                    autoDevMode ? 'is-active' : 'opacity-85 hover:opacity-100'
+                  }`}
+                >
+                  <Zap size={11} className={autoDevMode ? 'text-emerald-400' : ''} />
+                </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  自动续跑: {autoDevMode ? '已开启' : '已关闭'}
+                </div>
+              </div>
+
+              <div className="relative group/sw inline-flex items-center">
+                <button
+                  type="button"
+                  disabled={!autoDevRunning && (isStreaming || !canStartAutoDev)}
+                  onClick={() => {
+                    if (autoDevRunning) {
+                      stopAutoDev();
+                    } else {
+                      void startAutoDevQueue({ onlyDraft: true });
+                    }
+                  }}
+                  aria-label={autoDevRunning ? '暂停后台开发' : '后台一键开发'}
+                  className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                    autoDevRunning ? 'is-active' : 'opacity-85 hover:opacity-100'
+                  }`}
+                >
+                  {autoDevRunning ? <Pause size={11} className="text-rose-400" /> : <Cpu size={11} />}
+                </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  {autoDevRunning
+                    ? '暂停后台一键开发'
+                    : canStartAutoDev
+                      ? '后台一键开发其余子流程'
+                      : '需先完成需求对齐并离开需求阶段'}
+                </div>
+              </div>
+
+              <div className="relative group/sw inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!historyOpen) void fetchProjectSnapshots();
+                    setHistoryOpen((v) => !v);
+                  }}
+                  disabled={!project}
+                  aria-label="历史快照还原"
+                  className={`theme-switch-btn relative w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40 ${
+                    historyOpen ? 'is-active' : 'opacity-85 hover:opacity-100'
+                  }`}
+                >
+                  <History size={11} />
+                  {snapshots.length > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-0.5 rounded-full bg-blue-600 text-white text-[8.5px] font-mono leading-[13px] text-center">
+                      {snapshots.length > 9 ? '9+' : snapshots.length}
+                    </span>
+                  )}
+                </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  历史状态快照 ({snapshots.length})
+                </div>
+              </div>
+
+              <div className="relative group/sw inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={handleToggleWide}
+                  aria-label="切换对话宽度"
+                  className="theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer opacity-85 hover:opacity-100"
+                >
+                  {isWide ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+                </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  {isWide ? '恢复标准宽度 (400px)' : '加宽对话区 (640px)'}
+                </div>
+              </div>
+
+              <div className="relative group/sw inline-flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm('确认清空当前项目对话历史并开启新的 agy 会话？')) {
+                      void clearChatHistory();
+                    }
+                  }}
+                  disabled={isStreaming || messages.length === 0}
+                  aria-label="清空会话"
+                  className="theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer opacity-85 hover:opacity-100 hover:text-rose-400 disabled:opacity-35"
+                >
+                  <Trash2 size={11} />
+                </button>
+                <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
+                  清空会话并重置上下文
+                </div>
+              </div>
             </div>
           </div>
         )}
 
-        {currentStage === 'debugging' && (
-          <div className="rounded-lg border border-violet-500/35 bg-violet-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
-            <div className="min-w-0">
-              <div className="font-semibold text-violet-300 truncate">
-                {clientAgents.length > 0
-                  ? `客户机在线 (${clientAgents.length}) · 自主模式: ${
-                      project?.autonomy_mode === 'full_auto' ? '全自动闭环' : '分段验证'
-                    }`
-                  : '未检测到在线客户机代理 · 可打开代理中心启动绿色脚本'}
-              </div>
-              <div style={{ color: 'var(--text-muted)' }} className="truncate">
-                支持一键直推原生工程、pythons.exe 试跑与 AI ReAct 自动诊断修复
-              </div>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {clientAgents.length > 0 && (
-                <button
-                  type="button"
-                  disabled={isRunningOnAgent || isReactLoopRunning}
-                  onClick={() =>
-                    void runCurrentProjectOnAgent({
-                      entryFlow: activeSubflow?.name || 'Main',
-                      requireDraftMail: true,
-                    })
-                  }
-                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-medium"
-                >
-                  {isRunningOnAgent ? '试跑中...' : '实机试跑'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onOpenClientAgent?.()}
-                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
-                className="px-2 py-1 rounded border hover:border-violet-500 font-medium"
-              >
-                试跑 / ReAct 控制台
-              </button>
-            </div>
-          </div>
-        )}
-
-        {currentStage === 'delivery' && (
-          <div className="rounded-lg border border-sky-500/35 bg-sky-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
-            <div className="min-w-0">
-              <div className="font-semibold text-sky-300 truncate">
-                {sitExecutions[0]
-                  ? `最近 SIT：Pass ${sitExecutions[0].passed_cases}/${sitExecutions[0].total_cases} (${sitExecutions[0].status})`
-                  : '交付前可一键运行 SIT 自动测试并自动回填报告与证据包'}
-              </div>
-              <div style={{ color: 'var(--text-muted)' }} className="truncate">
-                支持采集截图/日志/Outlook草稿并自动填入 SIT .xlsx 与交付 .zip
-              </div>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                disabled={isRunningSitSuite}
-                onClick={() => onOpenClientAgent?.()}
-                className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-medium"
-              >
-                {isRunningSitSuite ? 'SIT 中...' : 'SIT 测试与取证'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void exportCurrentProjectDeliveryZip()}
-                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
-                className="px-2 py-1 rounded border hover:border-emerald-500 font-medium"
-              >
-                导出交付包
-              </button>
-            </div>
+        {currentStage === 'delivery' && sitExecutions[0] && (
+          <div className="rounded-lg border border-sky-500/35 bg-sky-500/8 px-2 py-1 flex items-center justify-between gap-2 text-[10px]">
+            <span className="text-sky-400 truncate">
+              最近 SIT：Pass {sitExecutions[0].passed_cases}/{sitExecutions[0].total_cases} ({sitExecutions[0].status})
+            </span>
+            <button
+              type="button"
+              onClick={() => void exportCurrentProjectDeliveryZip()}
+              className="text-sky-400 hover:underline shrink-0 font-medium"
+            >
+              导出交付包
+            </button>
           </div>
         )}
 
@@ -863,7 +957,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
             className="rounded-lg border p-2 space-y-1.5 text-[10px] max-h-52 overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-blue-300">历史状态快照（还原前会自动备份当前）</span>
+              <span className="font-semibold text-blue-400">历史状态快照（还原前会自动备份当前）</span>
               <button
                 type="button"
                 onClick={() => setHistoryOpen(false)}
@@ -902,7 +996,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                         });
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/45 text-blue-200 shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/45 text-blue-400 shrink-0 transition-colors"
                   >
                     <Undo2 size={10} />
                     <span>还原</span>
@@ -913,103 +1007,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
           </div>
         )}
 
-        {/* AI 上下文作用域指示条 + 自动连续开发控制栏 */}
-        {project && (
-          <div className="space-y-1.5">
-            <div
-              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
-              className="rounded-lg border px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]"
-            >
-              <span style={{ color: 'var(--text-muted)' }} className="shrink-0">
-                AI 作用域
-              </span>
-              {activeCanvasMode === 'main' ? (
-                <span className="text-blue-400 font-medium truncate">
-                  Main 主画布（规划子流程拆解与上下游传参）
-                </span>
-              ) : (
-                <span className="text-emerald-400 font-medium truncate">
-                  分段开发 · {activeSubflow?.name || activeSubflowId}
-                </span>
-              )}
-              {cumulativeTokens > 0 && (
-                <span
-                  style={{ color: 'var(--text-subtle)' }}
-                  className="font-mono text-[9px] shrink-0"
-                  title="本项目对话累计 Token 消耗"
-                >
-                  累计 {formatCompactTokens(cumulativeTokens)} tok
-                </span>
-              )}
-            </div>
-
-            <div
-              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
-              className="rounded-lg border px-2.5 py-1.5 space-y-1 text-[10px]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAutoDevMode(!autoDevMode)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-medium transition-colors ${
-                    autoDevMode
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                      : 'border-gray-600/35 text-gray-400 hover:text-gray-200'
-                  }`}
-                  title="开启后：在「子流程开发」阶段每手动完成一个子流程，AI 会在后台继续开发下一个未验收子流程（不强切当前画布）"
-                >
-                  <Zap size={10} />
-                  <span>自动续跑: {autoDevMode ? '开' : '关'}</span>
-                </button>
-
-                {autoDevRunning ? (
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-blue-400 truncate max-w-[140px]">
-                      {autoDevProgress
-                        ? `后台(${autoDevProgress.currentIndex}/${autoDevProgress.total}) ${autoDevProgress.currentName}`
-                        : '后台推进中...'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={stopAutoDev}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium shrink-0"
-                      title="暂停后台自动连续开发队列"
-                    >
-                      <Pause size={10} />
-                      <span>暂停</span>
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isStreaming || !canStartAutoDev}
-                    onClick={() => void startAutoDevQueue({ onlyDraft: true })}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-400 font-medium disabled:opacity-40 shrink-0 transition-colors"
-                    title={
-                      canStartAutoDev
-                        ? '在后台按 Main 顺序依次开发其余未验收子流程（不影响你在画布查看或切页）'
-                        : '需先在「需求对齐」完成沟通并切至「开发规划 / 子流程开发」阶段后方可启用'
-                    }
-                  >
-                    <Play size={10} />
-                    <span>后台一键开发</span>
-                  </button>
-                )}
-              </div>
-              {autoDevRunning ? (
-                <div className="text-[10px] text-emerald-400/90 leading-tight">
-                  后台正在开发下一个子流程，可自由查看当前画布或切换其他页面。
-                </div>
-              ) : !canStartAutoDev ? (
-                <div style={{ color: 'var(--text-muted)' }} className="text-[10px] leading-tight">
-                  需先在「需求对齐」完成沟通并进入「开发规划 / 子流程开发」阶段后再启动后台一键开发。
-                </div>
-              ) : null}
-            </div>
-          </div>
-        )}
-
-        {/* 需求预审检查清单（需求对齐阶段默认展开） */}
+        {/* 需求预审检查清单（默认折叠，点击展开） */}
         {currentStage === 'requirements' && checklist.length > 0 && (
           <div
             style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
@@ -1018,10 +1016,10 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
             <button
               type="button"
               onClick={() => setLedgerExpanded((v) => !v)}
-              className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-semibold text-amber-400"
+              className="w-full px-2.5 py-1 flex items-center justify-between text-[10.5px] font-semibold text-amber-400"
             >
               <span>企业级需求预审清单（{checklist.filter((c) => c.checked).length}/{checklist.length}）</span>
-              {ledgerExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {ledgerExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             </button>
             {ledgerExpanded && (
               <div className="px-2.5 pb-2 space-y-1.5 max-h-40 overflow-y-auto">
@@ -1074,70 +1072,216 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
           </div>
         )}
 
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`flex flex-col min-w-0 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-          >
-            <div
-              style={
-                msg.role === 'user'
-                  ? undefined
-                  : {
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-main)',
-                      color: 'var(--text-primary)',
-                    }
-              }
-              className={`rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words min-w-0 ${
-                msg.role === 'user'
-                  ? 'max-w-[90%] bg-blue-600 text-white shadow-xs whitespace-pre-wrap'
-                  : 'w-full max-w-[98%] border shadow-xs overflow-hidden'
-              }`}
-            >
-              {msg.meta?.selected_node_labels && msg.meta.selected_node_labels.length > 0 && (
-                <div className="flex flex-wrap gap-1 mb-1.5">
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border ${
-                      msg.role === 'user'
-                        ? 'bg-violet-500/30 border-violet-300/40 text-white'
-                        : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
-                    }`}
-                  >
-                    <Sparkles size={9} />
-                    <span>
-                      定向修改: {msg.meta.selected_node_labels.slice(0, 3).join('、')}
-                      {msg.meta.selected_node_labels.length > 3
-                        ? ` 等${msg.meta.selected_node_labels.length}项`
-                        : ''}
-                    </span>
+        {(() => {
+          const curPid = project?.id || '';
+          const effectiveExpandAll = foldState.projId === curPid ? foldState.expandAll : false;
+          const effectiveExpandedIds = foldState.projId === curPid ? foldState.expandedIds : {};
+          const collapseBeforeIdx = computeCollapseBoundaryIndex(messages, 3);
+          const hasOldMessages = collapseBeforeIdx > 0;
+
+          return (
+            <>
+              {hasOldMessages && (
+                <div
+                  style={{ backgroundColor: 'var(--bg-surface-alt)', borderColor: 'var(--border-subtle)' }}
+                  className="rounded-lg border px-2.5 py-1 flex items-center justify-between gap-2 text-[10px]"
+                >
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    3 轮前的历史对话（{collapseBeforeIdx} 条）已精简折叠
                   </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFoldState((prev) => ({
+                        projId: curPid,
+                        expandAll: !(prev.projId === curPid && prev.expandAll),
+                        expandedIds: prev.projId === curPid ? prev.expandedIds : {},
+                      }))
+                    }
+                    className="text-blue-400 hover:underline font-medium shrink-0"
+                  >
+                    {effectiveExpandAll ? '全部折叠' : '全部展开'}
+                  </button>
                 </div>
               )}
 
-              {msg.meta?.attachments && msg.meta.attachments.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mb-1.5">
-                  {msg.meta.attachments.map((att, idx) => (
-                    <span
-                      key={`${att.name}_${idx}`}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] ${
+              {messages.map((msg, msgIdx) => {
+                const isOld = msgIdx < collapseBeforeIdx;
+                const isExpanded = !isOld || effectiveExpandAll || Boolean(effectiveExpandedIds[msg.id]);
+
+                if (!isExpanded) {
+                  const summary = summarizeCollapsedMessage(msg.content, 15);
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        backgroundColor: 'var(--bg-input)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                      className="rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[9.5px] font-semibold shrink-0 ${
+                            msg.role === 'user'
+                              ? 'bg-blue-500/18 text-blue-400'
+                              : 'bg-emerald-500/15 text-emerald-400'
+                          }`}
+                        >
+                          {msg.role === 'user' ? '我' : 'AI'}
+                        </span>
+                        <span
+                          style={{ color: 'var(--text-secondary)' }}
+                          className="truncate"
+                          title={msg.content.slice(0, 200)}
+                        >
+                          {summary}
+                        </span>
+                        {msg.meta?.applied_summary && (
+                          <span className="px-1 py-0.2 rounded bg-emerald-500/12 text-emerald-400 text-[9px] shrink-0">
+                            同步画布
+                          </span>
+                        )}
+                        {msg.meta?.clarification_form && (
+                          <span className="px-1 py-0.2 rounded bg-blue-500/12 text-blue-400 text-[9px] shrink-0">
+                            表单
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFoldState((prev) => ({
+                            projId: curPid,
+                            expandAll: prev.projId === curPid ? prev.expandAll : false,
+                            expandedIds: {
+                              ...(prev.projId === curPid ? prev.expandedIds : {}),
+                              [msg.id]: true,
+                            },
+                          }))
+                        }
+                        className="inline-flex items-center gap-0.5 text-[10px] text-blue-400 hover:underline shrink-0"
+                      >
+                        <ChevronRight size={11} />
+                        <span>展开</span>
+                      </button>
+                    </div>
+                  );
+                }
+
+                const userUseMarkdown = msg.role === 'user' && shouldRenderUserMessageAsMarkdown(msg.content);
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col min-w-0 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      style={
                         msg.role === 'user'
-                          ? 'bg-white/15 border-white/25 text-white'
-                          : 'bg-blue-500/10 border-blue-500/30 text-blue-400'
+                          ? undefined
+                          : {
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-main)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className={`rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words min-w-0 ${
+                        msg.role === 'user'
+                          ? `max-w-[92%] rpa-user-bubble shadow-xs ${userUseMarkdown ? 'overflow-hidden' : 'whitespace-pre-wrap'}`
+                          : 'w-full max-w-[98%] border shadow-xs overflow-hidden'
                       }`}
                     >
-                      {att.is_image ? <ImageIcon size={10} /> : <FileText size={10} />}
-                      <span className="truncate max-w-[140px]">{att.name}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
+                      {isOld && !effectiveExpandAll && (
+                        <div className="flex justify-end mb-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFoldState((prev) => ({
+                                projId: curPid,
+                                expandAll: false,
+                                expandedIds: {
+                                  ...(prev.projId === curPid ? prev.expandedIds : {}),
+                                  [msg.id]: false,
+                                },
+                              }))
+                            }
+                            style={{ color: 'var(--text-muted)' }}
+                            className="inline-flex items-center gap-0.5 text-[10px] hover:text-blue-400"
+                          >
+                            <ChevronDown size={11} />
+                            <span>收起</span>
+                          </button>
+                        </div>
+                      )}
+                      {msg.meta?.selected_node_labels && msg.meta.selected_node_labels.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mb-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border ${
+                              msg.role === 'user'
+                                ? 'rpa-user-badge'
+                                : 'bg-violet-500/15 border-violet-500/30 text-violet-300'
+                            }`}
+                          >
+                            <Sparkles size={9} />
+                            <span>
+                              定向修改: {msg.meta.selected_node_labels.slice(0, 3).join('、')}
+                              {msg.meta.selected_node_labels.length > 3
+                                ? ` 等${msg.meta.selected_node_labels.length}项`
+                                : ''}
+                            </span>
+                          </span>
+                        </div>
+                      )}
 
-              {msg.role === 'assistant' ? (
-                <MarkdownMessage content={msg.content} />
-              ) : (
-                msg.content
-              )}
+                      {msg.meta?.attachments && msg.meta.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-1.5">
+                          {msg.meta.attachments.map((att, idx) => (
+                            <span
+                              key={`${att.name}_${idx}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] ${
+                                msg.role === 'user'
+                                  ? 'rpa-user-badge'
+                                  : 'bg-blue-500/10 border-blue-500/30 text-blue-400'
+                              }`}
+                            >
+                              {att.is_image ? <ImageIcon size={10} /> : <FileText size={10} />}
+                              <span className="truncate max-w-[140px]">{att.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {msg.role === 'assistant' ? (
+                        <MarkdownMessage content={msg.content} />
+                      ) : userUseMarkdown ? (
+                        <div className="max-h-72 overflow-y-auto pr-1">
+                          <MarkdownMessage content={msg.content} />
+                        </div>
+                      ) : (
+                        msg.content
+                      )}
+
+                      {msg.role === 'assistant' &&
+                        msg.meta?.clarification_form &&
+                        msg.meta.clarification_form.items &&
+                        msg.meta.clarification_form.items.length > 0 && (
+                          <ClarificationFormCard
+                            messageId={msg.id}
+                            form={msg.meta.clarification_form}
+                            disabled={isStreaming}
+                            onSubmit={async (formattedAnswer) => {
+                              const ok = await sendChat({
+                                message: formattedAnswer,
+                                confirmed: true,
+                                useFlowIrSchema,
+                              });
+                              if (ok) {
+                                window.requestAnimationFrame(() => handleScrollToBottom());
+                              }
+                            }}
+                          />
+                        )}
 
               {(msg.meta?.applied_summary ||
                 msg.meta?.model ||
@@ -1210,13 +1354,13 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                   {msg.meta?.sync_manifest?.has_changes && (
                     <SyncManifestCard messageId={msg.id} manifest={msg.meta.sync_manifest} />
                   )}
-                  {msg.meta?.quality_check && (
-                    msg.meta.quality_check.passed ? (
-                      <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-[10px]">
-                        <ShieldCheck size={11} />
-                        <span>语法 / 依赖 / 邮件门控 / 组件与连线完整性自检通过</span>
-                      </div>
-                    ) : (
+                      {msg.meta?.quality_check && (
+                        msg.meta.quality_check.passed ? (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 text-[10px]">
+                            <ShieldCheck size={11} />
+                            <span>预编译 / 语法 / 依赖 / 邮件门控 / 连线自检通过</span>
+                          </div>
+                        ) : (
                       <div
                         className={`rounded-lg border p-2 space-y-1.5 ${
                           msg.meta.quality_check.error_count > 0
@@ -1414,16 +1558,20 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
               )}
             </div>
           </div>
-        ))}
+                );
+              })}
+            </>
+          );
+        })()}
 
         {/* 流式临时气泡 */}
         {isStreaming && streamingUserMsg && (
           <div className="flex flex-col items-end">
-            <div className="max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap bg-blue-600 text-white shadow-xs">
+            <div className="max-w-[94%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap rpa-user-bubble shadow-xs">
               {streamingUserMsg.meta?.selected_node_labels &&
                 streamingUserMsg.meta.selected_node_labels.length > 0 && (
                   <div className="flex flex-wrap gap-1 mb-1.5">
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/30 border border-violet-300/40 text-[10px] text-white">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded rpa-user-badge text-[10px]">
                       <Sparkles size={9} />
                       <span>
                         定向修改: {streamingUserMsg.meta.selected_node_labels.slice(0, 3).join('、')}
@@ -1439,7 +1587,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                   {streamingUserMsg.meta.attachments.map((att, idx) => (
                     <span
                       key={`${att.name}_${idx}`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 border border-white/25 text-[10px] text-white"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md rpa-user-badge text-[10px]"
                     >
                       {att.is_image ? <ImageIcon size={10} /> : <FileText size={10} />}
                       <span className="truncate max-w-[140px]">{att.name}</span>

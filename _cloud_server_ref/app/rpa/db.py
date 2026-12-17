@@ -197,6 +197,7 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
             traceback_text TEXT NOT NULL DEFAULT '',
             screenshot_b64 TEXT NOT NULL DEFAULT '',
             evidence_files_json TEXT NOT NULL DEFAULT '[]',
+            main_py_excerpt TEXT NOT NULL DEFAULT '',
             duration_ms REAL NOT NULL DEFAULT 0,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
@@ -288,6 +289,7 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "ALTER TABLE rpa_subflows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_subflows ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE rpa_subflows ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE rpa_run_records ADD COLUMN main_py_excerpt TEXT NOT NULL DEFAULT ''",
     ):
         try:
             cursor.execute(alter_sql)

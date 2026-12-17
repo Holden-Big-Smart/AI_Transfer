@@ -20,7 +20,8 @@ STAGE_LABELS: Dict[str, str] = {
 _STAGE_GUIDANCE: Dict[str, str] = {
     "requirements": (
         "当前处于【需求对齐】阶段：请结合企业 RPA 预审清单，重点追问并确认输入源、输出归档路径、"
-        "锁屏/异常弹窗预案、幂等重跑规则以及 98_后置扩展钩子是否开启，输出结构化的需求确认要点。"
+        "锁屏/异常弹窗预案、幂等重跑规则以及 98_后置扩展钩子是否开启，输出结构化的需求确认要点；"
+        "当需要用户确认多个问题时，务必在回复末尾附带一个 ```clarification-form``` JSON 代码块以渲染交互式单选/多选/补充表单。"
     ),
     "env_probe": (
         "当前处于【环境探测】阶段：请结合客户机绿色代理上传的实机环境探测报告，逐项评估客户机操作系统、"
@@ -408,6 +409,24 @@ def build_rpa_chat_prompt(
         _STAGE_GUIDANCE[safe_stage],
         f"【配置与控制台双轨规范】所有常规配置统一存放于 conf/{cfg_fname}（严禁写死 config.ini）；初始化 00 层由全局变量 use_console_data (默认 False) 分流：False 走本地 conf/{cfg_fname}，True 才触发 cloud_download_file 下载同名配置文件并用 cloud_get_var 获取控制台敏感账号密码。",
     ]
+    if safe_stage == "requirements":
+        parts.append(
+            "【需求确认交互式表单协议（非常重要）】\n"
+            "当你在回复中列出需要用户确认的问题（如技术栈选型、发送模式、幂等策略、锁屏处理、阈值或范围）时，"
+            "除了正常 Markdown 梳理外，必须在回复末尾输出一个 ` ```clarification-form ` 代码块，前端会自动渲染为可点击的单选/多选+补充文本框表单：\n"
+            "```clarification-form\n"
+            '{"title":"待确认需求清单","description":"请点选确认，如有特殊要求可在每题下方文本框补充","items":['
+            '{"id":"C1","question":"问题标题（简明扼要）","type":"single","required":true,'
+            '"options":[{"value":"opt1","label":"选项1说明","recommended":true},{"value":"opt2","label":"选项2说明"}],'
+            '"note_placeholder":"可选：补充选项外的特殊要求..."},'
+            '{"id":"C2","question":"多选题标题","type":"multi","required":false,'
+            '"options":[{"value":"a","label":"项A"},{"value":"b","label":"项B"}],'
+            '"note_placeholder":"可选：补充其他项..."},'
+            '{"id":"C3","question":"开放填空题","type":"text","required":false,"note_placeholder":"请填写具体路径/阈值..."}'
+            "]}\n"
+            "```\n"
+            "要求：`type` 仅允许 `single`/`multi`/`text`；每题尽量给出明确选项并标记 `recommended: true` 推荐项。"
+        )
     if incremental:
         parts.append(
             "【增量续聊提示】沿用本会话既定艺赛旗 RPA 规范（Python 3.8 语法 + 预装库白名单、6 要素 docstring + start_task、"

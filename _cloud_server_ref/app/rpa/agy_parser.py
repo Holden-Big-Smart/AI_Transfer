@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_FENCED_CLARIFICATION_RE = re.compile(r"```clarification[-_]?form\s*([\s\S]*?)\s*```", re.IGNORECASE)
 _FENCED_PYTHON_RE = re.compile(r"```(?:python|py)\s*\r?\n([\s\S]*?)```", re.IGNORECASE)
 _MOD_PATH_RE = re.compile(r"\bmodules/([A-Za-z_][A-Za-z0-9_/]*?)(?:\.py)?\b", re.IGNORECASE)
 _COMMENT_PY_FILE_RE = re.compile(
@@ -165,6 +166,141 @@ def format_assistant_display_text(raw_response: str, flow_ir: Optional[Dict[str,
             return cleaned + "\n\n---\n\n" + reply_head
 
     return cleaned
+
+
+def _normalize_clarification_form(raw_obj: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw_obj, dict):
+        return None
+    inner = raw_obj.get("clarification_form") if isinstance(raw_obj.get("clarification_form"), dict) else raw_obj
+    if not isinstance(inner, dict):
+        return None
+    raw_items = inner.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+
+    norm_items: List[Dict[str, Any]] = []
+    for idx, it in enumerate(raw_items, start=1):
+        if not isinstance(it, dict):
+            continue
+        question = str(it.get("question") or it.get("title") or it.get("label") or "").strip()
+        if not question:
+            continue
+        q_id = str(it.get("id") or f"C{idx}").strip()[:32]
+        q_type = str(it.get("type") or "single").strip().lower()
+        if q_type not in ("single", "multi", "text"):
+            q_type = "single"
+
+        norm_opts: List[Dict[str, Any]] = []
+        raw_opts = it.get("options")
+        if isinstance(raw_opts, list):
+            for o_idx, opt in enumerate(raw_opts, start=1):
+                if isinstance(opt, str):
+                    lbl = opt.strip()
+                    if lbl:
+                        norm_opts.append({"value": lbl, "label": lbl, "recommended": False})
+                elif isinstance(opt, dict):
+                    lbl = str(opt.get("label") or opt.get("text") or opt.get("value") or "").strip()
+                    val = str(opt.get("value") or lbl or f"opt_{o_idx}").strip()
+                    if lbl:
+                        norm_opts.append(
+                            {
+                                "value": val,
+                                "label": lbl,
+                                "recommended": bool(opt.get("recommended")),
+                            }
+                        )
+        if q_type in ("single", "multi") and not norm_opts:
+            q_type = "text"
+
+        norm_items.append(
+            {
+                "id": q_id,
+                "question": question,
+                "type": q_type,
+                "required": bool(it.get("required", True)),
+                "options": norm_opts,
+                "note_placeholder": str(it.get("note_placeholder") or "可选：补充选项外的特殊要求...").strip()[:120],
+            }
+        )
+
+    if not norm_items:
+        return None
+    return {
+        "title": str(inner.get("title") or "待确认需求清单").strip()[:80],
+        "description": str(inner.get("description") or "请直接点选并在需要时补充额外说明，提交后将自动汇总发送给 AI").strip()[:200],
+        "items": norm_items,
+    }
+
+
+def extract_clarification_form_from_response(
+    raw_response: str,
+    parsed_json: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """从 AI 回复中提取 ```clarification-form``` 或包含 clarification_form/items 的 JSON 交互表单。"""
+    if isinstance(parsed_json, dict):
+        norm = _normalize_clarification_form(parsed_json)
+        if norm:
+            return norm
+
+    raw = (raw_response or "").strip()
+    if not raw:
+        return None
+
+    for match in _FENCED_CLARIFICATION_RE.finditer(raw):
+        body = match.group(1).strip()
+        if not body:
+            continue
+        try:
+            parsed = json.loads(body)
+            norm = _normalize_clarification_form(parsed)
+            if norm:
+                return norm
+        except Exception:
+            pass
+
+    for match in _FENCED_JSON_RE.finditer(raw):
+        body = match.group(1).strip()
+        if not body:
+            continue
+        try:
+            parsed = json.loads(body)
+            norm = _normalize_clarification_form(parsed)
+            if norm:
+                return norm
+        except Exception:
+            pass
+
+    return None
+
+
+def strip_clarification_form_blocks(text: str) -> str:
+    """从展示 Markdown 中移除已被解析为交互卡片的 clarification-form / clarification_form JSON 块。"""
+    raw = (text or "").strip()
+    if not raw:
+        return raw
+    cleaned = _FENCED_CLARIFICATION_RE.sub("", raw)
+
+    remove_spans: List[Tuple[int, int]] = []
+    for match in _FENCED_JSON_RE.finditer(cleaned):
+        body = match.group(1).strip()
+        if not body:
+            continue
+        try:
+            parsed = json.loads(body)
+            if _normalize_clarification_form(parsed) and not _is_flow_ir_dict(parsed):
+                remove_spans.append((match.start(), match.end()))
+        except Exception:
+            pass
+    if remove_spans:
+        parts: List[str] = []
+        cursor = 0
+        for s_idx, e_idx in remove_spans:
+            parts.append(cleaned[cursor:s_idx])
+            cursor = e_idx
+        parts.append(cleaned[cursor:])
+        cleaned = "".join(parts)
+
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def _canonical_module_path(raw_name: str) -> str:

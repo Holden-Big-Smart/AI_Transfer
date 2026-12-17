@@ -49,6 +49,7 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     lastProbeScreenshot,
     runRecords,
     isRunningOnAgent,
+    isStoppingAgentRun,
     isReactLoopRunning,
     reactLoopEvents,
     sitExecutions,
@@ -59,6 +60,7 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     syncCurrentProjectToAgent,
     fetchRunRecords,
     runCurrentProjectOnAgent,
+    stopCurrentAgentRun,
     startReactAutoFixLoop,
     stopReactAutoFixLoop,
     fetchSitExecutions,
@@ -265,6 +267,9 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       `- 入口流程: ${rec.entry_flow} | 状态: ${rec.status} | 退出码: ${rec.returncode} | 耗时: ${Math.round(rec.duration_ms)}ms`,
       `- 最后执行步骤: ${stepText}`,
       rec.traceback ? `\n### Traceback\n\`\`\`text\n${rec.traceback.slice(-3000)}\n\`\`\`` : '',
+      rec.main_py_excerpt
+        ? `\n### 客户机编译生成的 codes/Main.py 报错上下文\n\`\`\`python\n${rec.main_py_excerpt.slice(-4500)}\n\`\`\``
+        : '',
       rec.stderr ? `\n### stderr\n\`\`\`text\n${rec.stderr.slice(-1500)}\n\`\`\`` : '',
       rec.stdout ? `\n### stdout (末尾)\n\`\`\`text\n${rec.stdout.slice(-1500)}\n\`\`\`` : '',
     ]
@@ -757,6 +762,18 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                     {isRunningOnAgent ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                     <span>{isRunningOnAgent ? '试跑执行中...' : '单次实机试跑'}</span>
                   </button>
+                  {(isRunningOnAgent || isReactLoopRunning || isRunningSitSuite) && (
+                    <button
+                      type="button"
+                      disabled={isStoppingAgentRun}
+                      onClick={() => void stopCurrentAgentRun()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-semibold shadow-sm"
+                      title="立即向客户机发送强制停止指令（中断无头进程或设计器运行）"
+                    >
+                      <Square size={11} />
+                      <span>{isStoppingAgentRun ? '正在停止...' : '强制停止'}</span>
+                    </button>
+                  )}
                   {isReactLoopRunning ? (
                     <button
                       type="button"
@@ -1007,7 +1024,7 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           activeRunRecord.status === 'success'
                             ? 'bg-emerald-500/20 text-emerald-300'
-                            : activeRunRecord.status === 'blocked'
+                            : activeRunRecord.status === 'blocked' || activeRunRecord.status === 'cancelled'
                               ? 'bg-amber-500/20 text-amber-300'
                               : 'bg-rose-500/20 text-rose-300'
                         }`}
@@ -1072,6 +1089,17 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                         {activeRunRecord.traceback}
                       </pre>
                     </div>
+                  )}
+
+                  {activeRunRecord.main_py_excerpt && (
+                    <details className="text-[11px]">
+                      <summary className="cursor-pointer font-medium select-none text-cyan-300 hover:opacity-90">
+                        查看设计器编译生成的 codes/Main.py 报错上下文
+                      </summary>
+                      <pre className="mt-1.5 rounded bg-black/50 border border-cyan-500/30 p-2 text-[10.5px] font-mono text-cyan-100 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                        {activeRunRecord.main_py_excerpt}
+                      </pre>
+                    </details>
                   )}
 
                   {(activeRunRecord.stdout || activeRunRecord.stderr) && (

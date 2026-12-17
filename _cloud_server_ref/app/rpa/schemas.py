@@ -359,6 +359,11 @@ class FetchStudioLogRequest(BaseModel):
     capture_screenshot: bool = Field(default=True)
 
 
+class StopAgentRunRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    force_kill_executor: bool = Field(default=True)
+
+
 __all__ = [
     "CompileRequest",
     "DecompileRequest",
@@ -392,5 +397,6 @@ __all__ = [
     "RunSitSuiteRequest",
     "ImportRefDocRequest",
     "FetchStudioLogRequest",
+    "StopAgentRunRequest",
     "export_flow_ir_json_schema",
 ]

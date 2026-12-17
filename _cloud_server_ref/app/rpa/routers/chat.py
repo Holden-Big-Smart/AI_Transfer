@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.database import get_db
 from app.rpa.agy_parser import (
     export_flow_ir_json_schema,
+    extract_clarification_form_from_response,
     extract_python_modules_from_response,
     format_assistant_display_text,
+    strip_clarification_form_blocks,
 )
 from app.rpa.attachment_parser import process_attachments
 from app.rpa.kb_engine import (
@@ -748,8 +750,9 @@ async def rpa_project_chat(
                             "SELECT * FROM rpa_projects WHERE id = ?",
                             (project_id,),
                         ).fetchone()
+                        fresh_proj_dict = _row_to_project(fresh_proj_r) if fresh_proj_r else {}
                         fresh_mf = (
-                            _ensure_main_flow(_row_to_project(fresh_proj_r).get("main_flow"), fresh_sfs, auto_append_missing_subflows=False)
+                            _ensure_main_flow(fresh_proj_dict.get("main_flow"), fresh_sfs, auto_append_missing_subflows=False)
                             if fresh_proj_r
                             else None
                         )
@@ -760,6 +763,13 @@ async def rpa_project_chat(
                                 (project_id,),
                             ).fetchall()
                         ]
+                        fresh_configs = [
+                            _row_to_config(r)
+                            for r in db_conn.execute(
+                                "SELECT * FROM rpa_configs WHERE project_id = ?",
+                                (project_id,),
+                            ).fetchall()
+                        ]
                         quality_check = run_post_apply_quality_check(
                             subflow_ir=fresh_sf_ir,
                             modules=fresh_mods,
@@ -767,6 +777,9 @@ async def rpa_project_chat(
                             main_flow=fresh_mf,
                             subflows=fresh_sfs,
                             check_topology=True,
+                            project=fresh_proj_dict,
+                            configs=fresh_configs,
+                            run_precompile=True,
                         )
                 except Exception as apply_exc:
                     applied_summary = None
@@ -787,12 +800,22 @@ async def rpa_project_chat(
             else:
                 combined_text = asst_display_text or "(已完成)"
 
+            clarification_form = extract_clarification_form_from_response(
+                raw_for_ir or combined_text,
+                parsed_ir,
+            )
+            if clarification_form:
+                stripped = strip_clarification_form_blocks(combined_text)
+                if stripped:
+                    combined_text = stripped
+
             meta_payload: Dict[str, Any] = {
                 "has_flow_ir": bool(parsed_ir),
                 "applied_summary": applied_summary,
                 "sync_manifest": sync_manifest,
                 "before_snapshot_id": before_snapshot_id,
                 "quality_check": quality_check,
+                "clarification_form": clarification_form,
                 "usage": final_usage,
                 "model": used_model or "",
                 "execution_mode": exec_mode,
@@ -845,6 +868,7 @@ async def rpa_project_chat(
                 "sync_manifest": sync_manifest,
                 "before_snapshot_id": before_snapshot_id,
                 "quality_check": quality_check,
+                "clarification_form": clarification_form,
                 "awaiting_plan_approval": bool((extra_meta or {}).get("awaiting_plan_approval")),
                 "kb_matches": kb_match_summaries,
             }

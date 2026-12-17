@@ -22,6 +22,9 @@ import {
   Monitor,
   Package,
   FolderArchive,
+  Settings2,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { useRpaStore } from '../../store/useRpaStore';
 import { rpaApi } from '../../utils/rpaApi';
@@ -160,6 +163,15 @@ function RPAWorkbenchInner() {
   const [serviceLogOpen, setServiceLogOpen] = useState(false);
   const [modelProviderOpen, setModelProviderOpen] = useState(false);
   const [clientAgentOpen, setClientAgentOpen] = useState(false);
+  const [transferMenuOpen, setTransferMenuOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const [subflowBarCollapsed, setSubflowBarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rpa_subflow_bar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const importFileRef = useRef<HTMLInputElement>(null);
   const [promotePromptState, setPromotePromptState] = useState<{
     subflow: RpaSubflowItem;
@@ -262,10 +274,26 @@ function RPAWorkbenchInner() {
     }
   };
 
+  const toggleSubflowBarCollapsed = () => {
+    setSubflowBarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('rpa_subflow_bar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
   const bridgeOnline = Boolean(bridgeStatus?.online);
 
   return (
     <div
+      onClick={() => {
+        if (transferMenuOpen) setTransferMenuOpen(false);
+        if (settingsMenuOpen) setSettingsMenuOpen(false);
+      }}
       style={{ backgroundColor: 'var(--bg-base)', color: 'var(--text-primary)' }}
       className="flex flex-col h-full w-full overflow-hidden relative"
     >
@@ -283,15 +311,15 @@ function RPAWorkbenchInner() {
         </div>
       )}
 
-      {/* 顶部工作台工具栏 */}
+      {/* 极简单行顶部工作台工具栏 */}
       <header
         style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
-        className="px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap shrink-0"
+        className="px-3 py-1.5 border-b flex items-center justify-between gap-2 shrink-0 relative z-40"
       >
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="flex items-center gap-2 font-bold text-sm">
-            <Workflow size={18} className="text-blue-400" />
-            <span>RPA 自动化工作台</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 font-bold text-xs shrink-0">
+            <Workflow size={16} className="text-blue-400" />
+            <span className="hidden sm:inline">RPA 工作台</span>
           </div>
 
           <select
@@ -302,7 +330,7 @@ function RPAWorkbenchInner() {
               borderColor: 'var(--border-main)',
               color: 'var(--text-primary)',
             }}
-            className="rounded-lg border px-2.5 py-1.5 text-xs min-w-[180px] focus:outline-none focus:border-blue-500"
+            className="rounded-lg border px-2.5 py-1 text-xs min-w-[160px] max-w-[240px] focus:outline-none focus:border-blue-500"
           >
             {projects.length === 0 && <option value="">暂无 RPA 项目</option>}
             {projects.map((p) => (
@@ -312,14 +340,19 @@ function RPAWorkbenchInner() {
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={() => setCreateProjOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
-          >
-            <Plus size={13} />
-            <span>新建项目</span>
-          </button>
+          <div className="relative group/sw inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => setCreateProjOpen(true)}
+              aria-label="新建 RPA 项目"
+              className="theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer"
+            >
+              <Plus size={14} className="text-blue-400" />
+            </button>
+            <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full left-0 mt-1.5 px-2 py-1 rounded-lg text-[10.5px] font-medium whitespace-nowrap z-50">
+              新建 RPA 项目
+            </div>
+          </div>
 
           <input
             ref={importFileRef}
@@ -340,282 +373,373 @@ function RPAWorkbenchInner() {
               });
             }}
           />
-          <button
-            type="button"
-            onClick={() => importFileRef.current?.click()}
-            style={{
-              backgroundColor: 'var(--bg-panel)',
-              borderColor: 'var(--border-main)',
-              color: 'var(--text-primary)',
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:border-blue-500/60"
-            title="从导出的 .rpa-project.json 文件完整导入 RPA 工程"
-          >
-            <Upload size={13} />
-            <span>导入工程</span>
-          </button>
+        </div>
 
-          {detail && (
-            <>
-              <button
-                type="button"
-                onClick={() => void exportCurrentProjectBundle()}
+        {/* 右侧：笔记页同款紧凑开关风格图标组 + 聚合菜单 */}
+        <div
+          className="flex items-center gap-1.5 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* 客户机代理开关 */}
+          <div className="relative group/sw inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => setClientAgentOpen(true)}
+              aria-label="客户机代理与试跑中心"
+              className={`theme-switch-btn relative w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                clientAgents.length > 0 ? 'is-active' : 'opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Monitor size={14} className={clientAgents.length > 0 ? 'text-emerald-400' : ''} />
+              {clientAgents.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-mono leading-[14px] text-center">
+                  {clientAgents.length}
+                </span>
+              )}
+            </button>
+            <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+              {clientAgents.length > 0
+                ? `客户机 ${clientAgents.length} 在线 · 点击打开探测/试跑控制台`
+                : '客户机代理离线 · 点击下载或配置'}
+            </div>
+          </div>
+
+          {/* agy 桥接状态开关 */}
+          <div className="relative group/sw inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => void fetchBridgeStatus(true)}
+              aria-label="agy 桥接状态"
+              className={`theme-switch-btn relative w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                bridgeOnline ? 'is-active' : 'opacity-85 hover:opacity-100'
+              }`}
+            >
+              {bridgeOnline ? (
+                <Wifi size={14} className="text-emerald-400" />
+              ) : (
+                <WifiOff size={14} className="text-rose-400" />
+              )}
+            </button>
+            <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+              {bridgeOnline
+                ? `agy 在线 (${bridgeStatus?.bridge?.hostname || '笔记本'})${bridgeStatus?.busy ? ' · 推理中' : ''} · 点击刷新`
+                : 'agy 离线 · 点击刷新状态'}
+            </div>
+          </div>
+
+          {/* 导入 / 导出 / 交付聚合菜单 */}
+          <div className="relative group/sw inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsMenuOpen(false);
+                setTransferMenuOpen((v) => !v);
+              }}
+              aria-label="导入导出与交付"
+              className={`theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                transferMenuOpen ? 'is-active' : 'opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Package size={14} />
+            </button>
+            <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+              导入 / 导出 / 交付包 / 生成手册
+            </div>
+            {transferMenuOpen && (
+              <div
                 style={{
-                  backgroundColor: 'var(--bg-panel)',
+                  backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-main)',
                   color: 'var(--text-primary)',
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:border-blue-500/60"
-                title="一键导出完整工程（含 Main、全量子流程、模块源码与参数账本）"
+                className="absolute right-0 top-full mt-2 w-52 rounded-xl border shadow-2xl py-1.5 z-50 text-xs"
               >
-                <Download size={13} />
-                <span>导出工程</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void exportCurrentProjectIsearchZip()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-600/18 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-600/28 text-xs font-medium"
-                title="直接导出完整原生艺赛旗工程包（Project.pro + Main.seq + *.seq + codes/modules/*.py + conf/config.ini），解压后可用 RPAStudio 直接打开"
-              >
-                <FolderArchive size={13} />
-                <span>艺赛旗原生工程</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void exportCurrentProjectDeliveryZip()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/18 border border-blue-500/40 text-blue-300 hover:bg-blue-600/28 text-xs font-medium"
-                title="一键打包标准交付压缩包（含原生艺赛旗工程 + config.ini + modules/*.py + 4类手册/SIT报告 + README）"
-              >
-                <Package size={13} />
-                <span>交付包 (.zip)</span>
-              </button>
-              <div className="flex items-center gap-1 text-xs">
-                <span style={{ color: 'var(--text-muted)' }}>ProDir:</span>
-                <input
-                  value={proDirDraft}
-                  onChange={(e) =>
-                    setProDirEditing({ projId: detail.project.id, value: e.target.value })
-                  }
-                  onBlur={() => {
-                    if (proDirDraft.trim() && proDirDraft.trim() !== detail.project.pro_dir) {
-                      void updateProjectMeta({ pro_dir: proDirDraft.trim() });
-                    }
-                    setProDirEditing(null);
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferMenuOpen(false);
+                    importFileRef.current?.click();
                   }}
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-main)',
-                    color: 'var(--text-secondary)',
-                  }}
-                  className="rounded-lg border px-2 py-1 text-[11px] font-mono w-56 focus:outline-none focus:border-blue-500"
-                />
+                  className="w-full text-left px-3 py-1.5 hover:bg-blue-500/12 flex items-center gap-2"
+                >
+                  <Upload size={13} className="text-blue-400" />
+                  <span>导入工程 (.json)</span>
+                </button>
+                {detail && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferMenuOpen(false);
+                        void exportCurrentProjectBundle();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-blue-500/12 flex items-center gap-2"
+                    >
+                      <Download size={13} />
+                      <span>导出工程 (.json)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferMenuOpen(false);
+                        void exportCurrentProjectIsearchZip();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-cyan-500/12 text-cyan-400 flex items-center gap-2"
+                    >
+                      <FolderArchive size={13} />
+                      <span>导出艺赛旗原生工程</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferMenuOpen(false);
+                        void exportCurrentProjectDeliveryZip();
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-blue-500/12 text-blue-400 flex items-center gap-2"
+                    >
+                      <Package size={13} />
+                      <span>导出标准交付包 (.zip)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferMenuOpen(false);
+                        setExportManualOpen(true);
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-emerald-500/12 text-emerald-400 border-t border-gray-700/30 mt-1 pt-2 flex items-center gap-2"
+                    >
+                      <BookOpen size={13} />
+                      <span>Flow-to-Doc 生成手册</span>
+                    </button>
+                  </>
+                )}
               </div>
-
-              <button
-                type="button"
-                onClick={() => setExportManualOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-600/30 text-xs font-medium"
-                title="Flow-to-Doc：一键生成使用手册并同步云端笔记"
-              >
-                <BookOpen size={13} />
-                <span>生成手册</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setServiceLogOpen(true)}
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: 'var(--border-main)',
-                  color: 'var(--text-secondary)',
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border hover:border-blue-500/50 hover:text-blue-400 text-xs font-medium"
-                title="查看服务调用日志（默认保留 1 天自动删除）"
-              >
-                <Activity size={13} />
-                <span>服务日志</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setModelProviderOpen(true)}
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: modelProviders.length > 0 ? 'rgba(139, 92, 246, 0.45)' : 'var(--border-main)',
-                  color: modelProviders.length > 0 ? '#c4b5fd' : 'var(--text-secondary)',
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border hover:border-violet-500/60 hover:text-violet-300 text-xs font-medium"
-                title="配置并保存外部模型 API（DeepSeek / Qwen / Kimi / OpenRouter / Claude 等）"
-              >
-                <KeyRound size={13} />
-                <span>模型 API{modelProviders.length > 0 ? ` (${modelProviders.length})` : ''}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm(`确认删除 RPA 项目「${detail.project.name}」及其所有流程与模块？`)) {
-                    void deleteProject(detail.project.id);
-                  }
-                }}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-rose-400 hover:bg-rose-500/10"
-                title="删除当前项目"
-              >
-                <Trash2 size={14} />
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* 右侧：桥接在线指示灯 + 推理引擎切换 */}
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-1 text-xs">
-            <span style={{ color: 'var(--text-muted)' }}>引擎:</span>
-            <select
-              value={engineMode}
-              onChange={(e) => setEngineMode(e.target.value as RpaEngineMode)}
-              style={{
-                backgroundColor: 'var(--bg-input)',
-                borderColor: 'var(--border-main)',
-                color: 'var(--text-primary)',
-              }}
-              className="rounded-lg border px-2 py-1 text-xs focus:outline-none focus:border-blue-500"
-            >
-              <option value="auto">自动（优先 agy）</option>
-              <option value="agy">强制 agy 笔记本</option>
-              <option value="fallback">直连降级 API</option>
-            </select>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setClientAgentOpen(true)}
-            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition-colors ${
-              clientAgents.length > 0
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/25'
-                : 'bg-slate-500/12 text-slate-300 border-slate-500/35 hover:border-blue-500/50'
-            }`}
-            title={
-              clientAgents.length > 0
-                ? `在线客户机: ${clientAgents.map((a) => a.hostname || a.agent_id).join(', ')}（点击环境探测或直推原生工程）`
-                : '点击下载客户机免安装绿色代理、执行环境探测与直推原生工程'
-            }
-          >
-            <Monitor size={12} />
-            <span>
-              {clientAgents.length > 0 ? `客户机 ${clientAgents.length} 在线` : '客户机代理'}
-            </span>
-          </button>
+          {/* 工程设置与工具聚合菜单 */}
+          <div className="relative group/sw inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setTransferMenuOpen(false);
+                setSettingsMenuOpen((v) => !v);
+              }}
+              aria-label="工程设置与工具"
+              className={`theme-switch-btn w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                settingsMenuOpen ? 'is-active' : 'opacity-85 hover:opacity-100'
+              }`}
+            >
+              <Settings2 size={14} />
+            </button>
+            <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap z-50">
+              工程配置 · ProDir · 引擎 · 模型 API · 日志
+            </div>
+            {settingsMenuOpen && (
+              <div
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-primary)',
+                }}
+                className="absolute right-0 top-full mt-2 w-64 rounded-xl border shadow-2xl p-3 z-50 text-xs space-y-2.5"
+              >
+                {detail && (
+                  <div>
+                    <label style={{ color: 'var(--text-muted)' }} className="block text-[10.5px] mb-1">
+                      客户机工程目录 (ProDir)
+                    </label>
+                    <input
+                      value={proDirDraft}
+                      onChange={(e) =>
+                        setProDirEditing({ projId: detail.project.id, value: e.target.value })
+                      }
+                      onBlur={() => {
+                        if (proDirDraft.trim() && proDirDraft.trim() !== detail.project.pro_dir) {
+                          void updateProjectMeta({ pro_dir: proDirDraft.trim() });
+                        }
+                        setProDirEditing(null);
+                      }}
+                      style={{
+                        backgroundColor: 'var(--bg-input)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-primary)',
+                      }}
+                      className="w-full rounded-lg border px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={() => void fetchBridgeStatus(true)}
-            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${
-              bridgeOnline
-                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
-                : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
-            }`}
-            title={
-              bridgeOnline
-                ? `已连接 ${bridgeStatus?.bridge?.hostname || '笔记本'} (agy ${bridgeStatus?.bridge?.agy_version || ''}) · 排队 ${bridgeStatus?.queue_length || 0}`
-                : '随身笔记本 agy_bridge.py 未在线，点击刷新状态'
-            }
-          >
-            {bridgeOnline ? <Wifi size={12} /> : <WifiOff size={12} />}
-            <span>
-              {bridgeOnline
-                ? `agy 在线${bridgeStatus?.busy ? ' · 推理中' : ''}`
-                : 'agy 离线'}
-            </span>
-            <RefreshCw size={11} className="opacity-70" />
-          </button>
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[10.5px] mb-1">
+                    AI 推理引擎
+                  </label>
+                  <select
+                    value={engineMode}
+                    onChange={(e) => setEngineMode(e.target.value as RpaEngineMode)}
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-main)',
+                      color: 'var(--text-primary)',
+                    }}
+                    className="w-full rounded-lg border px-2 py-1 text-[11px] focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="auto">自动（优先 agy）</option>
+                    <option value="agy">强制 agy 笔记本</option>
+                    <option value="fallback">直连降级 API</option>
+                  </select>
+                </div>
+
+                <div className="pt-1 border-t border-gray-700/30 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      setModelProviderOpen(true);
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-violet-500/12 flex items-center justify-between"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <KeyRound size={13} className="text-violet-400" />
+                      <span>外部模型 API</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-violet-400">{modelProviders.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsMenuOpen(false);
+                      setServiceLogOpen(true);
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-blue-500/12 flex items-center gap-2"
+                  >
+                    <Activity size={13} className="text-blue-400" />
+                    <span>服务调用日志</span>
+                  </button>
+                  {detail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        if (window.confirm(`确认删除 RPA 项目「${detail.project.name}」及其所有流程与模块？`)) {
+                          void deleteProject(detail.project.id);
+                        }
+                      }}
+                      className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-rose-500/12 text-rose-400 flex items-center gap-2"
+                    >
+                      <Trash2 size={13} />
+                      <span>删除当前项目</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Main 主画布 + 5 层标准骨架子流程切换栏 */}
+      {/* Main 主画布 + 5 层标准骨架子流程切换栏（支持笔记页同款居中扁平拉手折叠） */}
       {detail && (
-        <div
-          style={{ backgroundColor: 'var(--bg-surface-alt)', borderColor: 'var(--border-subtle)' }}
-          className="px-4 py-1.5 border-b flex items-center gap-1.5 overflow-x-auto shrink-0"
-        >
-          <button
-            type="button"
-            onClick={enterMainCanvas}
-            style={
-              activeCanvasMode === 'main'
-                ? undefined
-                : { backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs shrink-0 transition-colors ${
-              activeCanvasMode === 'main'
-                ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-300 font-semibold'
-                : 'text-gray-400 hover:text-gray-200'
-            }`}
-            title="顶层 Main 主编排画布：查看与编排子流程之间的调用连线与参数传递"
-          >
-            <Layers size={12} />
-            <span>Main (主画布)</span>
-          </button>
-
-          <span style={{ color: 'var(--border-main)' }} className="text-xs px-0.5 select-none">
-            |
-          </span>
-
-          {detail.subflows.map((sf) => {
-            const active = activeCanvasMode === 'subflow' && sf.id === activeSubflowId;
-            return (
-              <div
-                key={sf.id}
+        <div className="shrink-0 flex flex-col">
+          {!subflowBarCollapsed && (
+            <div
+              style={{ backgroundColor: 'var(--bg-surface-alt)', borderColor: 'var(--border-subtle)' }}
+              className="px-3 py-1 border-b flex items-center gap-1.5 overflow-x-auto"
+            >
+              <button
+                type="button"
+                onClick={enterMainCanvas}
                 style={
-                  active
+                  activeCanvasMode === 'main'
                     ? undefined
                     : { backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }
                 }
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs shrink-0 transition-colors ${
-                  active
-                    ? 'bg-blue-600/20 border-blue-500/50 text-blue-400 font-semibold'
+                  activeCanvasMode === 'main'
+                    ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-300 font-semibold'
                     : 'text-gray-400 hover:text-gray-200'
                 }`}
+                title="顶层 Main 主编排画布：查看与编排子流程之间的调用连线与参数传递"
               >
-                <button
-                  type="button"
-                  onClick={() => enterSubflowCanvas(sf.id)}
-                  className="text-left inline-flex items-center gap-1.5"
-                >
-                  {autoDevRunning && autoDevProgress?.currentSubflowId === sf.id && (
-                    <span
-                      className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0"
-                      title="自动连续开发正在执行此子流程"
-                    />
-                  )}
-                  <span>{sf.name}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAcceptanceWithPromote(sf)}
-                  title={sf.acceptance_status === 'verified' ? '已验收通过（点击恢复草稿）' : '点击标记验收通过并可一键沉淀至知识库'}
-                  className={`p-0.5 rounded ${
-                    sf.acceptance_status === 'verified'
-                      ? 'text-emerald-400 bg-emerald-500/15'
-                      : 'text-gray-500 hover:text-emerald-400'
-                  }`}
-                >
-                  <Check size={11} />
-                </button>
-              </div>
-            );
-          })}
+                <Layers size={12} />
+                <span>Main (主画布)</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setNewSfOpen(true)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-blue-400 hover:bg-blue-500/10 shrink-0"
+              <span style={{ color: 'var(--border-main)' }} className="text-xs px-0.5 select-none">
+                |
+              </span>
+
+              {detail.subflows.map((sf) => {
+                const active = activeCanvasMode === 'subflow' && sf.id === activeSubflowId;
+                return (
+                  <div
+                    key={sf.id}
+                    style={
+                      active
+                        ? undefined
+                        : { backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs shrink-0 transition-colors ${
+                      active
+                        ? 'bg-blue-600/20 border-blue-500/50 text-blue-400 font-semibold'
+                        : 'text-gray-400 hover:text-gray-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => enterSubflowCanvas(sf.id)}
+                      className="text-left inline-flex items-center gap-1.5"
+                    >
+                      {autoDevRunning && autoDevProgress?.currentSubflowId === sf.id && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0"
+                          title="自动连续开发正在执行此子流程"
+                        />
+                      )}
+                      <span>{sf.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleAcceptanceWithPromote(sf)}
+                      title={sf.acceptance_status === 'verified' ? '已验收通过（点击恢复草稿）' : '点击标记验收通过并可一键沉淀至知识库'}
+                      className={`p-0.5 rounded ${
+                        sf.acceptance_status === 'verified'
+                          ? 'text-emerald-400 bg-emerald-500/15'
+                          : 'text-gray-500 hover:text-emerald-400'
+                      }`}
+                    >
+                      <Check size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setNewSfOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-blue-400 hover:bg-blue-500/10 shrink-0"
+              >
+                <Plus size={12} />
+                <span>新增子流程</span>
+              </button>
+            </div>
+          )}
+
+          <div
+            style={{ backgroundColor: 'var(--bg-base)', borderColor: 'var(--border-subtle)' }}
+            className="h-3.5 border-b flex items-center justify-center select-none"
           >
-            <Plus size={12} />
-            <span>新增子流程</span>
-          </button>
+            <button
+              type="button"
+              onClick={toggleSubflowBarCollapsed}
+              aria-label={subflowBarCollapsed ? '展开子流程页签栏' : '收起子流程页签栏'}
+              title={subflowBarCollapsed ? '展开 Main / 子流程页签栏' : '收起 Main / 子流程页签栏'}
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)', color: 'var(--text-muted)' }}
+              className="inline-flex items-center justify-center w-24 h-3 rounded-full border hover:border-blue-500/60 hover:text-blue-400 transition-colors cursor-pointer"
+            >
+              {subflowBarCollapsed ? <ChevronDown size={10} /> : <ChevronUp size={10} />}
+            </button>
+          </div>
         </div>
       )}
 

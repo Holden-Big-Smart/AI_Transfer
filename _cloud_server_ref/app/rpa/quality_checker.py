@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.rpa.component_registry import COMPONENT_SPECS
 from app.rpa.flow_decompiler import scan_hardcodes
+from app.rpa.isearch_project_io import precompile_and_validate_project
 from app.rpa.isearch_sdk_catalog import find_uninstalled_imports
 from app.rpa.kb_engine import parse_python_module_header
 
@@ -421,8 +422,11 @@ def run_post_apply_quality_check(
     main_flow: Optional[Dict[str, Any]] = None,
     subflows: Optional[List[Dict[str, Any]]] = None,
     check_topology: Optional[bool] = None,
+    project: Optional[Dict[str, Any]] = None,
+    configs: Optional[List[Dict[str, Any]]] = None,
+    run_precompile: bool = True,
 ) -> Dict[str, Any]:
-    """在 Flow IR 与 modules 落库后执行 Python 3.8 语法、依赖白名单、邮件门控、硬编码、图连通性与组件完整性自检。"""
+    """在 Flow IR 与 modules 落库后执行 Python 3.8 语法、依赖白名单、邮件门控、硬编码、图连通性与预编译自检。"""
     issues: List[Dict[str, str]] = []
     all_modules = [m for m in (modules or []) if isinstance(m, dict)]
 
@@ -601,6 +605,39 @@ def run_post_apply_quality_check(
             check_subflow_topology=should_check_topo,
         )
     )
+
+    # 6. 确定性预编译校验（校验画布节点表达式、原生 .seq/.pro 编译与 codes/Main.py Python 3.8 AST）
+    if run_precompile and (subflows is not None or main_flow is not None or isinstance(subflow_ir, dict)):
+        proj_for_compile = dict(project or {})
+        if main_flow is not None:
+            proj_for_compile["main_flow"] = main_flow
+        sfs_for_compile = list(subflows) if subflows is not None else (
+            [{"id": str(subflow_ir.get("subflow_id") or "sf_active"), "name": str(subflow_ir.get("name") or "sf_active"), "flow_ir": subflow_ir}]
+            if isinstance(subflow_ir, dict) and subflow_ir.get("nodes")
+            else []
+        )
+        try:
+            pre_res = precompile_and_validate_project(
+                project=proj_for_compile,
+                subflows=sfs_for_compile,
+                configs=list(configs or []),
+                modules=all_modules,
+            )
+            seen_keys = {(it.get("rule"), it.get("location"), it.get("message")) for it in issues}
+            for pre_iss in pre_res.get("issues") or []:
+                k = (pre_iss.get("rule"), pre_iss.get("location"), pre_iss.get("message"))
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    issues.append(pre_iss)
+        except Exception as exc:
+            issues.append(
+                {
+                    "severity": "warning",
+                    "rule": "precompile_check_skipped",
+                    "location": "预编译器",
+                    "message": f"预编译校验执行异常: {exc}",
+                }
+            )
 
     error_count = sum(1 for it in issues if it["severity"] == "error")
     warning_count = sum(1 for it in issues if it["severity"] == "warning")

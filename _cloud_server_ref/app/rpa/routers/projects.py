@@ -67,6 +67,7 @@ from app.rpa.schemas import (
     ReactAutoFixRequest,
     RunProjectOnAgentRequest,
     RunSitSuiteRequest,
+    StopAgentRunRequest,
     SyncProjectToAgentRequest,
     UpdateProjectRequest,
     UpdateSubflowRequest,
@@ -964,8 +965,14 @@ async def sync_project_native_to_client_agent(
     except RuntimeError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
-    studio_opened = False
-    if sync_res.get("ok") and req.open_studio_after and sync_res.get("project_pro_path"):
+    studio_opened = bool(sync_res.get("studio_reopened"))
+    if (
+        sync_res.get("ok")
+        and req.open_studio_after
+        and sync_res.get("project_pro_path")
+        and not sync_res.get("studio_reopened")
+        and not sync_res.get("studio_running")
+    ):
         try:
             open_res = await client_agent_hub.call_agent(
                 agent_id=agent_id,
@@ -973,7 +980,7 @@ async def sync_project_native_to_client_agent(
                 params={"project_pro_path": sync_res["project_pro_path"]},
                 timeout=30,
             )
-            studio_opened = bool(open_res.get("launched"))
+            studio_opened = bool(open_res.get("launched") or open_res.get("already_running"))
         except Exception:
             studio_opened = False
 
@@ -1829,6 +1836,8 @@ def _persist_run_record(
     ok = bool(run_res.get("ok")) and int(run_res.get("returncode", -1)) == 0
     if run_res.get("code") == "MAIL_SEND_MODE_BLOCKED":
         status = "blocked"
+    elif run_res.get("code") == "CANCELLED" or run_res.get("cancelled"):
+        status = "cancelled"
     elif ok:
         status = "success"
     elif run_res.get("timed_out"):
@@ -1844,9 +1853,9 @@ def _persist_run_record(
             INSERT INTO rpa_run_records (
                 id, project_id, agent_id, entry_flow, autonomy_mode, round_no,
                 status, returncode, last_step_json, stdout_text, stderr_text,
-                traceback_text, screenshot_b64, evidence_files_json, duration_ms
+                traceback_text, screenshot_b64, evidence_files_json, main_py_excerpt, duration_ms
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rec_id,
@@ -1863,6 +1872,7 @@ def _persist_run_record(
                 str(run_res.get("traceback") or "")[:12000],
                 str(run_res.get("screenshot_b64") or (run_res.get("screenshot") or {}).get("image_base64") or ""),
                 json.dumps(run_res.get("evidence_files") or [], ensure_ascii=False),
+                str(run_res.get("main_py_excerpt") or "")[:20000],
                 float(run_res.get("duration_ms") or 0.0),
             ),
         )
@@ -2087,6 +2097,66 @@ async def run_project_on_client_agent(
     )
 
 
+@projects_router.post("/projects/{project_id}/stop-agent-run")
+async def stop_project_client_agent_run(
+    project_id: str,
+    req: StopAgentRunRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """立即向在线客户机代理下发强制停止指令（终止无头子进程或向设计器发送 Ctrl+Shift+B / 清理 RPAExecutor）。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    agent_id = await _pick_target_agent_id(req.agent_id, str(proj_dict.get("target_agent_id") or ""))
+    try:
+        res = await client_agent_hub.call_agent(
+            agent_id=agent_id,
+            action="stop_run",
+            params={"force_kill_executor": bool(req.force_kill_executor)},
+            timeout=15,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    log_service_event(
+        service="client_agent_rpc",
+        action="stop_agent_run",
+        status="ok" if res.get("ok") else "warn",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"agent_id": agent_id, "actions": res.get("actions") or []},
+        project_id=project_id,
+        user_id=str(current_user.get("id") or ""),
+    )
+    return {"ok": bool(res.get("ok")), "agent_id": agent_id, **res}
+
+
+@projects_router.post("/projects/{project_id}/precompile-check")
+def precompile_check_rpa_project(
+    project_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """对当前工程执行 0-Token 确定性预编译与静态完整性检查（含 Main + 全量子流程 + modules/*.py + codes/Main.py）。"""
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    subflows = entities["subflows"]
+    modules = entities["modules"]
+    configs = entities["configs"]
+    q_report = run_post_apply_quality_check(
+        subflow_ir=None,
+        modules=modules,
+        updated_module_names=None,
+        main_flow=proj_dict.get("main_flow") or {},
+        subflows=subflows,
+        check_topology=True,
+        project=proj_dict,
+        configs=configs,
+        run_precompile=True,
+    )
+    return {"ok": bool(q_report.get("passed")), "quality_check": q_report}
+
+
 async def _resolve_react_model_target(
     model_ref: Optional[str],
     engine_pref: str,
@@ -2177,6 +2247,9 @@ def _build_react_diagnostic_prompt(
         f"### 标准错误输出 (stderr 末尾)\n```text\n{stderr_txt or '(空)'}\n```\n\n"
         f"### 标准输出 (stdout 末尾)\n```text\n{stdout_txt or '(空)'}\n```\n\n"
     )
+    main_py_excerpt = str(run_info.get("main_py_excerpt") or "").strip()
+    if main_py_excerpt:
+        diag_msg += f"### 设计器/客户机编译生成的 codes/Main.py 报错上下文\n```python\n{main_py_excerpt[:6000]}\n```\n\n"
     if sliced_block:
         diag_msg += f"### 异常节点上下文切片 (Debug Slicer)\n```json\n{sliced_block}\n```\n\n"
 
@@ -2983,6 +3056,7 @@ async def fetch_project_latest_studio_log(
                 "stderr": res.get("stderr") or "",
                 "traceback": res.get("traceback") or "",
                 "screenshot_b64": res.get("screenshot_b64") or "",
+                "main_py_excerpt": res.get("main_py_excerpt") or "",
                 "evidence_files": [],
                 "duration_ms": 0.0,
             },

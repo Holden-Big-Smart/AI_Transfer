@@ -36,6 +36,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -74,6 +75,21 @@ def _win_subprocess_kwargs() -> Dict[str, Any]:
     if sys.platform == "win32":
         return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
     return {}
+
+
+_RPC_EXEC_LOCK = threading.Lock()
+_ACTIVE_RUN_LOCK = threading.Lock()
+_ACTIVE_RUN_STATE: Dict[str, Any] = {
+    "active": False,
+    "cancel_event": threading.Event(),
+    "engine": "",
+    "proc": None,
+    "studio_hwnd": 0,
+    "target_dir": "",
+}
+_STUDIO_LAUNCH_LOCK = threading.Lock()
+_LAST_STUDIO_LAUNCH_MONO: float = 0.0
+_LAST_STUDIO_LAUNCH_PRO: str = ""
 
 
 def _sanitize_agent_id(raw: str) -> str:
@@ -234,6 +250,7 @@ def detect_isrpa_installation(custom_dir: str = "") -> Dict[str, Any]:
     procs = _list_running_processes()
     lower_names = {str(p.get("name") or "").lower() for p in procs}
     studio_running = "rpastudio.exe" in lower_names
+    studio_launching = "rpashortcut.exe" in lower_names
     player_running = (
         "rpaplayer.exe" in lower_names
         or "rpaexec.exe" in lower_names
@@ -255,6 +272,7 @@ def detect_isrpa_installation(custom_dir: str = "") -> Dict[str, Any]:
         "player_exe": player_exe,
         "python_exe": python_exe if python_exe else sys.executable,
         "studio_running": studio_running,
+        "studio_launching": studio_launching,
         "player_running": player_running,
         "packages": pkg_status,
     }
@@ -685,7 +703,14 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
     if reopen_after_sync and os.path.exists(pro_path):
         reopen_res = open_studio({"project_pro_path": pro_path}, custom_isrpa_dir=custom_isrpa_dir)
         studio_reopened = bool(reopen_res.get("ok"))
-        time.sleep(1.5)
+        if studio_reopened:
+            hint = os.path.basename(abs_target)
+            wait_end = time.monotonic() + 12.0
+            while time.monotonic() < wait_end:
+                cur_isrpa = detect_isrpa_installation(custom_isrpa_dir)
+                if cur_isrpa.get("studio_running") and _find_studio_hwnd(hint):
+                    break
+                time.sleep(0.4)
     return {
         "ok": True,
         "target_dir": abs_target,
@@ -721,73 +746,122 @@ def list_directory(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def open_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
-    """启动艺赛旗设计器；传入 Project.pro 时优先走 RPAShortcut.exe（与双击 .pro 等效，直跳过工程选择页）。"""
-    isrpa = detect_isrpa_installation(custom_isrpa_dir)
-    studio_exe = isrpa.get("studio_exe") or ""
-    shortcut_exe = isrpa.get("shortcut_exe") or ""
-    pro_path = str(params.get("project_pro_path") or "").strip()
-    has_pro = bool(pro_path and os.path.isfile(pro_path))
+    """启动艺赛旗设计器（单实例防双开锁 + 15s 冷启动冷却）；传入 Project.pro 时优先走 RPAShortcut.exe。"""
+    global _LAST_STUDIO_LAUNCH_MONO, _LAST_STUDIO_LAUNCH_PRO
 
-    if has_pro:
-        abs_pro = os.path.abspath(pro_path)
-        launcher_used = ""
-        launch_extra: Dict[str, Any] = {}
-        if shortcut_exe:
-            try:
-                subprocess.Popen([shortcut_exe, abs_pro], cwd=os.path.dirname(shortcut_exe))
-                launcher_used = "RPAShortcut.exe"
-            except Exception as exc:
-                return {"ok": False, "message": f"通过 RPAShortcut.exe 打开工程失败: {exc}"}
-        elif sys.platform == "win32" and hasattr(os, "startfile"):
-            try:
-                os.startfile(abs_pro)
-                launcher_used = "os.startfile"
-            except Exception:
-                launcher_used = ""
-        if not launcher_used and studio_exe:
-            try:
-                subprocess.Popen([studio_exe, abs_pro], cwd=os.path.dirname(studio_exe))
-                launcher_used = "RPAStudio.exe"
-            except Exception as exc:
-                return {"ok": False, "message": f"启动 RPAStudio.exe 打开工程失败: {exc}"}
-        if not launcher_used:
-            return {"ok": False, "message": "未找到 RPAShortcut.exe 或 Studio\\RPAStudio.exe"}
+    with _STUDIO_LAUNCH_LOCK:
+        isrpa = detect_isrpa_installation(custom_isrpa_dir)
+        studio_exe = isrpa.get("studio_exe") or ""
+        shortcut_exe = isrpa.get("shortcut_exe") or ""
+        pro_path = str(params.get("project_pro_path") or "").strip()
+        has_pro = bool(pro_path and os.path.isfile(pro_path))
+        abs_pro = os.path.abspath(pro_path) if has_pro else ""
+        hint = os.path.basename(os.path.dirname(abs_pro)) if abs_pro else ""
+        force_new = bool(params.get("force_new", False))
+        bring_to_front = bool(params.get("bring_to_front", True))
 
-        if bool(params.get("bring_to_front", True)):
-            hint = os.path.basename(os.path.dirname(abs_pro))
-            deadline = time.monotonic() + 8.0
-            while time.monotonic() < deadline:
-                hwnd = _find_studio_hwnd(hint)
-                if hwnd:
-                    _focus_hwnd(hwnd)
-                    launch_extra["window_focused"] = True
-                    break
-                time.sleep(0.4)
+        if not force_new:
+            if isrpa.get("studio_running"):
+                focused = False
+                if bring_to_front:
+                    hwnd = _find_studio_hwnd(hint)
+                    if hwnd:
+                        focused = _focus_hwnd(hwnd)
+                return {
+                    "ok": True,
+                    "launched": False,
+                    "already_running": True,
+                    "launcher": "existing_studio",
+                    "studio_exe": studio_exe,
+                    "shortcut_exe": shortcut_exe,
+                    "project_pro_path": abs_pro,
+                    "window_focused": focused,
+                }
 
-        return {
-            "ok": True,
-            "launched": True,
-            "launcher": launcher_used,
-            "studio_exe": studio_exe,
-            "shortcut_exe": shortcut_exe,
-            "project_pro_path": abs_pro,
-            **launch_extra,
-        }
+            since_last = time.monotonic() - _LAST_STUDIO_LAUNCH_MONO
+            if isrpa.get("studio_launching") or (_LAST_STUDIO_LAUNCH_MONO > 0.0 and since_last < 15.0):
+                focused = False
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    hwnd = _find_studio_hwnd(hint)
+                    if hwnd:
+                        if bring_to_front:
+                            focused = _focus_hwnd(hwnd)
+                        break
+                    time.sleep(0.4)
+                return {
+                    "ok": True,
+                    "launched": False,
+                    "already_launching": True,
+                    "launcher": "pending_launch",
+                    "studio_exe": studio_exe,
+                    "shortcut_exe": shortcut_exe,
+                    "project_pro_path": abs_pro,
+                    "window_focused": focused,
+                }
 
-    if not studio_exe:
-        return {"ok": False, "message": "未找到 Studio\\RPAStudio.exe 或 RPAStudio.exe"}
-    try:
-        subprocess.Popen([studio_exe], cwd=os.path.dirname(studio_exe))
-        return {
-            "ok": True,
-            "launched": True,
-            "launcher": "RPAStudio.exe",
-            "studio_exe": studio_exe,
-            "shortcut_exe": shortcut_exe,
-            "project_pro_path": "",
-        }
-    except Exception as exc:
-        return {"ok": False, "message": f"启动 RPAStudio.exe 失败: {exc}"}
+        if has_pro:
+            launcher_used = ""
+            launch_extra: Dict[str, Any] = {}
+            _LAST_STUDIO_LAUNCH_MONO = time.monotonic()
+            _LAST_STUDIO_LAUNCH_PRO = abs_pro
+            if shortcut_exe:
+                try:
+                    subprocess.Popen([shortcut_exe, abs_pro], cwd=os.path.dirname(shortcut_exe))
+                    launcher_used = "RPAShortcut.exe"
+                except Exception as exc:
+                    return {"ok": False, "message": f"通过 RPAShortcut.exe 打开工程失败: {exc}"}
+            elif sys.platform == "win32" and hasattr(os, "startfile"):
+                try:
+                    os.startfile(abs_pro)
+                    launcher_used = "os.startfile"
+                except Exception:
+                    launcher_used = ""
+            if not launcher_used and studio_exe:
+                try:
+                    subprocess.Popen([studio_exe, abs_pro], cwd=os.path.dirname(studio_exe))
+                    launcher_used = "RPAStudio.exe"
+                except Exception as exc:
+                    return {"ok": False, "message": f"启动 RPAStudio.exe 打开工程失败: {exc}"}
+            if not launcher_used:
+                return {"ok": False, "message": "未找到 RPAShortcut.exe 或 Studio\\RPAStudio.exe"}
+
+            if bring_to_front:
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    hwnd = _find_studio_hwnd(hint)
+                    if hwnd:
+                        _focus_hwnd(hwnd)
+                        launch_extra["window_focused"] = True
+                        break
+                    time.sleep(0.4)
+
+            return {
+                "ok": True,
+                "launched": True,
+                "launcher": launcher_used,
+                "studio_exe": studio_exe,
+                "shortcut_exe": shortcut_exe,
+                "project_pro_path": abs_pro,
+                **launch_extra,
+            }
+
+        if not studio_exe:
+            return {"ok": False, "message": "未找到 Studio\\RPAStudio.exe 或 RPAStudio.exe"}
+        try:
+            _LAST_STUDIO_LAUNCH_MONO = time.monotonic()
+            _LAST_STUDIO_LAUNCH_PRO = ""
+            subprocess.Popen([studio_exe], cwd=os.path.dirname(studio_exe))
+            return {
+                "ok": True,
+                "launched": True,
+                "launcher": "RPAStudio.exe",
+                "studio_exe": studio_exe,
+                "shortcut_exe": shortcut_exe,
+                "project_pro_path": "",
+            }
+        except Exception as exc:
+            return {"ok": False, "message": f"启动 RPAStudio.exe 失败: {exc}"}
 
 
 def run_python_snippet(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
@@ -1314,6 +1388,14 @@ def fetch_latest_studio_log(params: Dict[str, Any], custom_isrpa_dir: str = "") 
         if shot.get("ok"):
             shot_b64 = str(shot.get("image_base64") or "")
 
+    main_py_diag: Dict[str, Any] = {}
+    target_dir_p = str(params.get("target_dir") or "").strip()
+    if target_dir_p and (not bool(parsed["ok"]) or bool(params.get("include_main_py"))):
+        main_py_diag = _extract_main_py_diagnostic(
+            os.path.abspath(target_dir_p),
+            str(parsed.get("traceback") or ""),
+        )
+
     return {
         "ok": True,
         "run_ok": bool(parsed["ok"]),
@@ -1325,7 +1407,204 @@ def fetch_latest_studio_log(params: Dict[str, Any], custom_isrpa_dir: str = "") 
         "run_meta": latest_run_meta,
         "exit_meta": latest_exit_meta,
         "screenshot_b64": shot_b64,
+        "main_py_excerpt": str(main_py_diag.get("main_py_excerpt") or ""),
+        "main_py_info": main_py_diag.get("main_py_info") or {},
         **parsed,
+    }
+
+
+_MAIN_PY_LINE_RE = re.compile(r'Main\.py["\']?\s*,\s*line\s*(\d+)', re.IGNORECASE)
+
+
+def _extract_main_py_diagnostic(
+    abs_target: str,
+    traceback_text: str = "",
+    prev_mtime: float = 0.0,
+    max_full_chars: int = 32000,
+) -> Dict[str, Any]:
+    """提取 <ProDir>\\codes\\Main.py 源码及 Traceback 命中的行号上下文，用于编译/运行报错诊断。"""
+    main_py_path = os.path.join(abs_target, "codes", "Main.py")
+    info: Dict[str, Any] = {
+        "exists": os.path.isfile(main_py_path),
+        "path": main_py_path,
+        "mtime": 0.0,
+        "updated_during_run": False,
+        "line_count": 0,
+        "matched_lines": [],
+    }
+    if not info["exists"]:
+        return {"main_py_excerpt": "", "main_py_code": "", "main_py_info": info}
+
+    try:
+        mtime_val = float(os.path.getmtime(main_py_path))
+        info["mtime"] = mtime_val
+        if prev_mtime > 0.0:
+            info["updated_during_run"] = mtime_val > (prev_mtime + 0.01)
+    except Exception:
+        pass
+
+    try:
+        with open(main_py_path, "rb") as rf:
+            raw_bytes = rf.read(512 * 1024)
+        content = _decode_log_bytes(raw_bytes)
+    except Exception as exc:
+        info["read_error"] = str(exc)
+        return {"main_py_excerpt": "", "main_py_code": "", "main_py_info": info}
+
+    lines = content.splitlines()
+    info["line_count"] = len(lines)
+
+    matched_nums: List[int] = []
+    seen_nums: Set[int] = set()
+    for m in _MAIN_PY_LINE_RE.finditer(traceback_text or ""):
+        try:
+            ln = int(m.group(1))
+        except Exception:
+            continue
+        if 1 <= ln <= len(lines) and ln not in seen_nums:
+            seen_nums.add(ln)
+            matched_nums.append(ln)
+    info["matched_lines"] = matched_nums
+
+    excerpt_blocks: List[str] = []
+    if matched_nums:
+        for ln in matched_nums[:4]:
+            start_idx = max(0, ln - 21)
+            end_idx = min(len(lines), ln + 20)
+            block_lines = [f"# --- codes/Main.py L{start_idx + 1}~L{end_idx} (报错行 L{ln}) ---"]
+            for i in range(start_idx, end_idx):
+                prefix = ">>> " if (i + 1) == ln else "    "
+                block_lines.append(f"{prefix}{i + 1:4d}: {lines[i]}")
+            excerpt_blocks.append("\n".join(block_lines))
+    elif lines:
+        tail_start = max(0, len(lines) - 60)
+        block_lines = [f"# --- codes/Main.py 末尾片段 L{tail_start + 1}~L{len(lines)} ---"]
+        for i in range(tail_start, len(lines)):
+            block_lines.append(f"    {i + 1:4d}: {lines[i]}")
+        excerpt_blocks.append("\n".join(block_lines))
+
+    return {
+        "main_py_excerpt": "\n\n".join(excerpt_blocks)[:16000],
+        "main_py_code": content[:max_full_chars],
+        "main_py_info": info,
+    }
+
+
+def _capture_studio_dialog_texts() -> List[str]:
+    """抓取客户机桌面疑似 RPAStudio 编译/异常弹窗的标题与文本内容。"""
+    if sys.platform != "win32":
+        return []
+    hits: List[str] = []
+    keywords = ("编译", "错误", "异常", "syntax", "error", "提示", "警告")
+    try:
+        for w in inspect_visible_windows(limit=50):
+            pname = str(w.get("process_name") or "").lower()
+            title = str(w.get("title") or "").strip()
+            t_low = title.lower()
+            if not title:
+                continue
+            if pname in ("rpastudio.exe", "rpaexecutor.exe") or any(k in t_low for k in keywords):
+                if "is-rpa设计器 -" not in t_low:
+                    hits.append(f"[{w.get('process_name') or '?'}] {title}")
+    except Exception:
+        pass
+    try:
+        import uiautomation as auto  # type: ignore
+
+        root = auto.GetRootControl()
+        for win in root.GetChildren()[:25]:
+            try:
+                name = str(getattr(win, "Name", "") or "").strip()
+                cls_name = str(getattr(win, "ClassName", "") or "").strip()
+                if not name:
+                    continue
+                if "dialog" in cls_name.lower() or "#32770" in cls_name or any(k in name.lower() for k in keywords):
+                    texts: List[str] = []
+                    for child in win.GetChildren()[:15]:
+                        cname = str(getattr(child, "Name", "") or "").strip()
+                        if cname and cname not in texts:
+                            texts.append(cname)
+                    msg = f"{name}: {' | '.join(texts)}" if texts else name
+                    if msg not in hits:
+                        hits.append(msg[:400])
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return hits[:10]
+
+
+def stop_active_run(params: Optional[Dict[str, Any]] = None, custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """立即强制停止客户机当前正在执行的试跑进程或设计器执行任务。"""
+    p = params if isinstance(params, dict) else {}
+    force_kill_exec = bool(p.get("force_kill_executor", True))
+    actions: List[str] = []
+
+    with _ACTIVE_RUN_LOCK:
+        was_running = bool(_ACTIVE_RUN_STATE.get("active"))
+        cancel_evt = _ACTIVE_RUN_STATE.get("cancel_event")
+        if isinstance(cancel_evt, threading.Event):
+            cancel_evt.set()
+            actions.append("cancel_event_set")
+        proc = _ACTIVE_RUN_STATE.get("proc")
+        engine = str(_ACTIVE_RUN_STATE.get("engine") or "")
+        studio_hwnd = int(_ACTIVE_RUN_STATE.get("studio_hwnd") or 0)
+
+    if proc is not None:
+        try:
+            pid = getattr(proc, "pid", None)
+            if pid and sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid), "/T"],
+                    capture_output=True,
+                    timeout=5,
+                    **_win_subprocess_kwargs(),
+                )
+                actions.append(f"taskkill_pid:{pid}")
+            else:
+                proc.kill()
+                actions.append("proc_kill")
+        except Exception as exc:
+            actions.append(f"proc_kill_err:{exc}")
+
+    if engine == "studio" or force_kill_exec:
+        hwnd = studio_hwnd or _find_studio_hwnd()
+        if hwnd:
+            try:
+                _focus_hwnd(hwnd)
+                time.sleep(0.1)
+                if _send_vk_combo(["ctrl", "shift", "b"]):
+                    actions.append("hotkey:ctrl+shift+b")
+            except Exception:
+                pass
+        if sys.platform == "win32" and force_kill_exec:
+            time.sleep(0.8)
+            procs = _list_running_processes()
+            has_exec = any(
+                str(pr.get("name") or "").lower() in ("rpaexecutor.exe", "rpaexec.exe")
+                for pr in procs
+            )
+            if has_exec:
+                for exe_name in ("RPAExecutor.exe", "RPAExec.exe"):
+                    try:
+                        res = subprocess.run(
+                            ["taskkill", "/F", "/IM", exe_name, "/T"],
+                            capture_output=True,
+                            timeout=4,
+                            **_win_subprocess_kwargs(),
+                        )
+                        if res.returncode == 0:
+                            actions.append(f"taskkill:{exe_name}")
+                    except Exception:
+                        pass
+
+    return {
+        "ok": True,
+        "stopped": True,
+        "was_running": was_running,
+        "engine": engine or "unknown",
+        "actions": actions,
+        "message": "已向客户机下发强制停止指令" + (f"（动作: {', '.join(actions)}）" if actions else ""),
     }
 
 
@@ -1501,11 +1780,15 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
 
     project_hint = os.path.basename(abs_target)
     newly_opened = False
-    if not isrpa.get("studio_running"):
+    if (
+        not isrpa.get("studio_running")
+        and not isrpa.get("studio_launching")
+        and (time.monotonic() - _LAST_STUDIO_LAUNCH_MONO) >= 15.0
+    ):
         opened = open_studio({"project_pro_path": pro_path}, custom_isrpa_dir=custom_isrpa_dir)
         if not opened.get("ok"):
             return {"ok": False, "code": "STUDIO_LAUNCH_FAILED", "message": str(opened.get("message") or "启动设计器失败")}
-        newly_opened = True
+        newly_opened = bool(opened.get("launched"))
 
     hwnd = _find_studio_hwnd(project_hint)
     if newly_opened or not hwnd:
@@ -1529,96 +1812,128 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
     today_exec_log = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAExecutor.log") if logs_root else ""
     exec_offset = os.path.getsize(today_exec_log) if (today_exec_log and os.path.isfile(today_exec_log)) else 0
     pre_session_logs: Set[str] = set(_list_today_studio_session_logs(logs_root))
+    main_py_path = os.path.join(abs_target, "codes", "Main.py")
+    prev_main_py_mtime = float(os.path.getmtime(main_py_path)) if os.path.isfile(main_py_path) else 0.0
+
+    cancel_event = threading.Event()
+    with _ACTIVE_RUN_LOCK:
+        _ACTIVE_RUN_STATE.update(
+            {
+                "active": True,
+                "cancel_event": cancel_event,
+                "engine": "studio",
+                "proc": None,
+                "studio_hwnd": hwnd,
+                "target_dir": abs_target,
+            }
+        )
 
     t0 = time.monotonic()
     started_wall = time.time()
     trigger_methods: List[str] = []
-    _focus_hwnd(hwnd)
-    time.sleep(0.35)
-    if _send_vk_combo([hotkey.lower()]):
-        trigger_methods.append(f"hotkey:{hotkey}")
-
     run_started_meta: Optional[Dict[str, Any]] = None
     exit_meta: Optional[Dict[str, Any]] = None
     timed_out = False
+    cancelled = False
     retried_trigger = False
     exec_text_buf = ""
     exec_bytes_delta = 0
 
-    retry_deadline = time.monotonic() + 4.0
-    start_wait_deadline = time.monotonic() + 15.0
-    run_deadline = time.monotonic() + float(timeout_sec)
-
-    while time.monotonic() < run_deadline:
-        # 兼容跨午夜或当日 RPAExecutor.log 延迟创建
-        cur_exec_log = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAExecutor.log") if logs_root else ""
-        if cur_exec_log != today_exec_log and cur_exec_log and os.path.isfile(cur_exec_log):
-            today_exec_log = cur_exec_log
-            exec_offset = 0
-            exec_text_buf = ""
-
-        if today_exec_log and os.path.isfile(today_exec_log):
-            try:
-                with open(today_exec_log, "rb") as rf:
-                    rf.seek(exec_offset)
-                    delta = rf.read()
-                    exec_offset = rf.tell()
-                if delta:
-                    exec_bytes_delta += len(delta)
-                    exec_text_buf += _decode_log_bytes(delta)
-                    objs, exec_text_buf = _extract_executor_json_objects(exec_text_buf)
-                    for obj in objs:
-                        tt = str(obj.get("task_type") or "")
-                        if tt == "run" and not run_started_meta:
-                            run_started_meta = obj
-                        elif tt == "exit":
-                            if not run_started_meta or str(obj.get("sessionid") or "") == str(run_started_meta.get("sessionid") or ""):
-                                exit_meta = obj
-            except Exception:
-                pass
-
-        # 双通道监测：若 RPAStudio/<session>.log 已落盘新建，也视为设计器已启动
-        if run_started_meta is None and logs_root:
-            for cand_log in _list_today_studio_session_logs(logs_root):
-                if cand_log in pre_session_logs:
-                    continue
-                try:
-                    if os.path.getmtime(cand_log) >= started_wall - 1.5:
-                        stem = os.path.splitext(os.path.basename(cand_log))[0]
-                        run_started_meta = {
-                            "sessionid": stem,
-                            "log_path": cand_log,
-                            "task_type": "run",
-                            "_source": "studio_log_file",
-                        }
-                        break
-                except Exception:
-                    continue
-
-        if exit_meta is not None:
-            break
-        if run_started_meta is None and not retried_trigger and time.monotonic() > retry_deadline:
-            retried_trigger = True
-            hwnd_retry = _find_studio_hwnd(project_hint) or hwnd
-            _focus_hwnd(hwnd_retry)
-            time.sleep(0.35)
-            if _trigger_studio_run_uia(hwnd_retry, hotkey):
-                trigger_methods.append(f"uia:2032:{hotkey}")
-            else:
-                if _send_vk_combo([hotkey.lower()]):
-                    trigger_methods.append(f"hotkey_retry:{hotkey}")
-        if run_started_meta is None and time.monotonic() > start_wait_deadline:
-            break
+    try:
+        _focus_hwnd(hwnd)
         time.sleep(0.35)
+        if _send_vk_combo([hotkey.lower()]):
+            trigger_methods.append(f"hotkey:{hotkey}")
 
-    if run_started_meta is None and exit_meta is None:
+        retry_deadline = time.monotonic() + 4.0
+        start_wait_deadline = time.monotonic() + 15.0
+        run_deadline = time.monotonic() + float(timeout_sec)
+
+        while time.monotonic() < run_deadline:
+            if cancel_event.is_set():
+                cancelled = True
+                break
+
+            # 兼容跨午夜或当日 RPAExecutor.log 延迟创建
+            cur_exec_log = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAExecutor.log") if logs_root else ""
+            if cur_exec_log != today_exec_log and cur_exec_log and os.path.isfile(cur_exec_log):
+                today_exec_log = cur_exec_log
+                exec_offset = 0
+                exec_text_buf = ""
+
+            if today_exec_log and os.path.isfile(today_exec_log):
+                try:
+                    with open(today_exec_log, "rb") as rf:
+                        rf.seek(exec_offset)
+                        delta = rf.read()
+                        exec_offset = rf.tell()
+                    if delta:
+                        exec_bytes_delta += len(delta)
+                        exec_text_buf += _decode_log_bytes(delta)
+                        objs, exec_text_buf = _extract_executor_json_objects(exec_text_buf)
+                        for obj in objs:
+                            tt = str(obj.get("task_type") or "")
+                            if tt == "run" and not run_started_meta:
+                                run_started_meta = obj
+                            elif tt == "exit":
+                                if not run_started_meta or str(obj.get("sessionid") or "") == str(run_started_meta.get("sessionid") or ""):
+                                    exit_meta = obj
+                except Exception:
+                    pass
+
+            # 双通道监测：若 RPAStudio/<session>.log 已落盘新建，也视为设计器已启动
+            if run_started_meta is None and logs_root:
+                for cand_log in _list_today_studio_session_logs(logs_root):
+                    if cand_log in pre_session_logs:
+                        continue
+                    try:
+                        if os.path.getmtime(cand_log) >= started_wall - 1.5:
+                            stem = os.path.splitext(os.path.basename(cand_log))[0]
+                            run_started_meta = {
+                                "sessionid": stem,
+                                "log_path": cand_log,
+                                "task_type": "run",
+                                "_source": "studio_log_file",
+                            }
+                            break
+                    except Exception:
+                        continue
+
+            if exit_meta is not None:
+                break
+            if run_started_meta is None and not retried_trigger and time.monotonic() > retry_deadline:
+                retried_trigger = True
+                hwnd_retry = _find_studio_hwnd(project_hint) or hwnd
+                _focus_hwnd(hwnd_retry)
+                time.sleep(0.35)
+                if _trigger_studio_run_uia(hwnd_retry, hotkey):
+                    trigger_methods.append(f"uia:2032:{hotkey}")
+                else:
+                    if _send_vk_combo([hotkey.lower()]):
+                        trigger_methods.append(f"hotkey_retry:{hotkey}")
+            if run_started_meta is None and time.monotonic() > start_wait_deadline:
+                break
+            time.sleep(0.35)
+    finally:
+        with _ACTIVE_RUN_LOCK:
+            if _ACTIVE_RUN_STATE.get("cancel_event") is cancel_event:
+                _ACTIVE_RUN_STATE["active"] = False
+                _ACTIVE_RUN_STATE["studio_hwnd"] = 0
+                _ACTIVE_RUN_STATE["target_dir"] = ""
+
+    if run_started_meta is None and exit_meta is None and not cancelled:
         shot = capture_desktop_screenshot(max_width=1440, quality=75) if capture_on_failure else {}
         studio_title = _get_hwnd_title(hwnd)
         exec_log_exists = bool(today_exec_log and os.path.isfile(today_exec_log))
         methods_str = ", ".join(trigger_methods) if trigger_methods else hotkey
+        dialog_texts = _capture_studio_dialog_texts()
+        main_py_diag = _extract_main_py_diagnostic(abs_target, "", prev_mtime=prev_main_py_mtime)
+        is_compile_err = bool(dialog_texts)
+        err_code = "STUDIO_COMPILE_ERROR" if is_compile_err else "STUDIO_HOTKEY_NO_RESPONSE"
+        dialog_note = ("；检测到设计器弹窗: " + " | ".join(dialog_texts[:3])) if dialog_texts else ""
         return {
             "ok": False,
-            "code": "STUDIO_HOTKEY_NO_RESPONSE",
+            "code": err_code,
             "run_engine": "studio",
             "hotkey": hotkey,
             "entry_flow": entry_flow,
@@ -1628,17 +1943,19 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
             "exec_log_exists": exec_log_exists,
             "exec_bytes_delta": exec_bytes_delta,
             "trigger_methods": trigger_methods,
+            "dialog_texts": dialog_texts,
+            "main_py_excerpt": str(main_py_diag.get("main_py_excerpt") or ""),
+            "main_py_info": main_py_diag.get("main_py_info") or {},
             "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
             "message": (
                 f"已向设计器尝试触发 {hotkey}（方式: {methods_str}），但 15 秒内未在 RPAExecutor.log（增量 {exec_bytes_delta}B）"
-                "或会话日志目录检测到运行启动记录；请检查设计器是否处于保存弹窗/锁屏状态"
-                "（若 F6 仅针对当前激活页签，请先在设计器切换到对应子流程）。"
+                f"或会话日志目录检测到运行启动记录{dialog_note}；请检查设计器是否编译报错或处于保存弹窗/锁屏状态。"
             ),
             "screenshot_b64": str(shot.get("image_base64") or "") if shot.get("ok") else "",
             "visible_windows": inspect_visible_windows(limit=25),
         }
 
-    if exit_meta is None:
+    if exit_meta is None and not cancelled:
         timed_out = True
         _focus_hwnd(hwnd)
         time.sleep(0.15)
@@ -1660,7 +1977,7 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
 
     parsed = parse_rpa_studio_log(session_text, executor_exit=exit_meta)
     duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    ok_flag = bool(parsed["ok"]) and not timed_out
+    ok_flag = bool(parsed["ok"]) and not timed_out and not cancelled
 
     screenshot_obj: Optional[Dict[str, Any]] = None
     windows_snapshot: List[Dict[str, Any]] = []
@@ -1670,10 +1987,25 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
             screenshot_obj = shot
         windows_snapshot = inspect_visible_windows(limit=25)
 
+    main_py_diag: Dict[str, Any] = {}
+    if not ok_flag:
+        main_py_diag = _extract_main_py_diagnostic(
+            abs_target,
+            str(parsed.get("traceback") or ""),
+            prev_mtime=prev_main_py_mtime,
+        )
+
     evidence_files = _scan_recent_evidence(abs_target, started_wall - 1.5)
+    stderr_extra = ""
+    if cancelled:
+        stderr_extra = "\n[DCM_CANCELLED] 用户手动强制停止了设计器试跑"
+    elif timed_out:
+        stderr_extra = f"\n[DCM_TIMEOUT] 设计器试跑超时（>{timeout_sec}s）"
     return {
         "ok": ok_flag,
-        "code": "OK" if ok_flag else ("TIMEOUT" if timed_out else "RUNTIME_ERROR"),
+        "code": "OK" if ok_flag else ("CANCELLED" if cancelled else ("TIMEOUT" if timed_out else "RUNTIME_ERROR")),
+        "cancelled": cancelled,
+        "timed_out": timed_out,
         "run_engine": "studio",
         "hotkey": hotkey,
         "entry_flow": entry_flow,
@@ -1687,12 +2019,15 @@ def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[st
         "executed_steps": parsed["executed_steps"],
         "last_step": parsed["last_step"],
         "stdout": parsed["stdout"],
-        "stderr": (parsed["stderr"] + (f"\n[DCM_TIMEOUT] 设计器试跑超时（>{timeout_sec}s）" if timed_out else "")).strip(),
+        "stderr": (parsed["stderr"] + stderr_extra).strip(),
         "traceback": parsed["traceback"],
+        "main_py_excerpt": str(main_py_diag.get("main_py_excerpt") or ""),
+        "main_py_info": main_py_diag.get("main_py_info") or {},
         "screenshot": screenshot_obj,
         "screenshot_b64": str((screenshot_obj or {}).get("image_base64") or ""),
         "visible_windows": windows_snapshot,
         "evidence_files": evidence_files,
+        "message": "试跑已被用户强制停止" if cancelled else "",
     }
 
 
@@ -1752,27 +2087,112 @@ def run_project_on_client(params: Dict[str, Any], custom_isrpa_dir: str = "") ->
     stdout_txt = ""
     stderr_txt = ""
     timed_out = False
+    cancelled = False
+
+    cancel_event = threading.Event()
+    proc: Optional[subprocess.Popen] = None
+    out_chunks: List[bytes] = []
+    err_chunks: List[bytes] = []
+
+    def _drain_stream(stream: Any, bucket: List[bytes]) -> None:
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                bucket.append(chunk)
+        except Exception:
+            pass
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [py_exe, "-u", main_py, "--flow", entry_flow],
             cwd=abs_target,
             env=env,
-            capture_output=True,
-            timeout=timeout_sec,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             **_win_subprocess_kwargs(),
         )
-        returncode = int(proc.returncode)
-        stdout_txt = (proc.stdout or b"").decode("utf-8", errors="replace")[:24000]
-        stderr_txt = (proc.stderr or b"").decode("utf-8", errors="replace")[:12000]
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        returncode = -1
-        stdout_txt = (exc.stdout or b"").decode("utf-8", errors="replace")[:24000] if isinstance(exc.stdout, bytes) else ""
-        stderr_txt = ((exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else "") + f"\n[DCM_TIMEOUT] 实机试跑超时（>{timeout_sec}s）"
+        with _ACTIVE_RUN_LOCK:
+            _ACTIVE_RUN_STATE.update(
+                {
+                    "active": True,
+                    "cancel_event": cancel_event,
+                    "engine": "headless",
+                    "proc": proc,
+                    "studio_hwnd": 0,
+                    "target_dir": abs_target,
+                }
+            )
+        t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, out_chunks), daemon=True)
+        t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, err_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + float(timeout_sec)
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                returncode = int(rc)
+                break
+            if cancel_event.is_set():
+                cancelled = True
+                try:
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", str(proc.pid), "/T"],
+                            capture_output=True,
+                            timeout=5,
+                            **_win_subprocess_kwargs(),
+                        )
+                    else:
+                        proc.kill()
+                except Exception:
+                    pass
+                returncode = -1
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                try:
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", str(proc.pid), "/T"],
+                            capture_output=True,
+                            timeout=5,
+                            **_win_subprocess_kwargs(),
+                        )
+                    else:
+                        proc.kill()
+                except Exception:
+                    pass
+                returncode = -1
+                break
+            time.sleep(0.2)
+
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        stdout_txt = b"".join(out_chunks).decode("utf-8", errors="replace")[:24000]
+        stderr_txt = b"".join(err_chunks).decode("utf-8", errors="replace")[:12000]
+        if cancelled:
+            stderr_txt = (stderr_txt + "\n[DCM_CANCELLED] 用户手动强制停止了无头试跑").strip()
+        elif timed_out:
+            stderr_txt = (stderr_txt + f"\n[DCM_TIMEOUT] 实机试跑超时（>{timeout_sec}s）").strip()
     except Exception as exc:
         returncode = -1
         stderr_txt = f"拉起试跑进程异常: {exc}"
+    finally:
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+        with _ACTIVE_RUN_LOCK:
+            if _ACTIVE_RUN_STATE.get("cancel_event") is cancel_event:
+                _ACTIVE_RUN_STATE["active"] = False
+                _ACTIVE_RUN_STATE["proc"] = None
+                _ACTIVE_RUN_STATE["target_dir"] = ""
 
     duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
 
@@ -1792,19 +2212,24 @@ def run_project_on_client(params: Dict[str, Any], custom_isrpa_dir: str = "") ->
 
     screenshot_obj: Optional[Dict[str, Any]] = None
     windows_snapshot: List[Dict[str, Any]] = []
-    if returncode != 0 and capture_on_failure:
+    if returncode != 0 and not cancelled and capture_on_failure:
         shot = capture_desktop_screenshot(max_width=1440, quality=75)
         if shot.get("ok"):
             screenshot_obj = shot
         windows_snapshot = inspect_visible_windows(limit=25)
 
-    evidence_files = _scan_recent_evidence(abs_target, started_wall - 1.5)
+    ok_flag = returncode == 0 and not timed_out and not cancelled
+    main_py_diag: Dict[str, Any] = {}
+    if not ok_flag:
+        main_py_diag = _extract_main_py_diagnostic(abs_target, tb_text)
 
-    ok_flag = returncode == 0 and not timed_out
+    evidence_files = _scan_recent_evidence(abs_target, started_wall - 1.5)
     shot_b64 = str((screenshot_obj or {}).get("image_base64") or "")
     return {
         "ok": ok_flag,
-        "code": "OK" if ok_flag else ("TIMEOUT" if timed_out else "RUNTIME_ERROR"),
+        "code": "OK" if ok_flag else ("CANCELLED" if cancelled else ("TIMEOUT" if timed_out else "RUNTIME_ERROR")),
+        "cancelled": cancelled,
+        "timed_out": timed_out,
         "entry_flow": entry_flow,
         "target_dir": abs_target,
         "python_exe": py_exe,
@@ -1815,10 +2240,13 @@ def run_project_on_client(params: Dict[str, Any], custom_isrpa_dir: str = "") ->
         "stdout": stdout_txt,
         "stderr": stderr_txt,
         "traceback": tb_text,
+        "main_py_excerpt": str(main_py_diag.get("main_py_excerpt") or ""),
+        "main_py_info": main_py_diag.get("main_py_info") or {},
         "screenshot": screenshot_obj,
         "screenshot_b64": shot_b64,
         "visible_windows": windows_snapshot,
         "evidence_files": evidence_files,
+        "message": "试跑已被用户强制停止" if cancelled else "",
     }
 
 
@@ -2080,6 +2508,8 @@ def execute_rpc_action(
             return run_project_on_client(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "run_in_studio":
             return run_in_studio(p, custom_isrpa_dir=custom_isrpa_dir)
+        if act == "stop_run":
+            return stop_active_run(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "fetch_latest_studio_log":
             return fetch_latest_studio_log(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "collect_sit_evidence":
@@ -2174,6 +2604,7 @@ async def _serve_once(
                 "sync_project",
                 "run_project",
                 "run_in_studio",
+                "stop_run",
                 "fetch_latest_studio_log",
                 "collect_sit_evidence",
                 "list_dir",
@@ -2210,6 +2641,32 @@ async def _serve_once(
                     )
 
         hb_task = asyncio.ensure_future(_heartbeat_loop())
+        active_rpc_tasks: Set[asyncio.Task] = set()
+
+        def _execute_serialized(act: str, prm: Dict[str, Any]) -> Dict[str, Any]:
+            with _RPC_EXEC_LOCK:
+                return execute_rpc_action(act, prm, custom_isrpa_dir)
+
+        async def _dispatch_rpc(req_id_val: str, act_val: str, prm_val: Dict[str, Any]) -> None:
+            try:
+                res = await loop.run_in_executor(None, _execute_serialized, act_val, prm_val)
+            except Exception as exc:
+                res = {"ok": False, "message": f"执行 {act_val} 异常: {exc}"}
+            try:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "rpc_result",
+                            "req_id": req_id_val,
+                            "action": act_val,
+                            "result": res,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            except Exception:
+                pass
+
         try:
             async for raw_msg in ws:
                 try:
@@ -2222,27 +2679,30 @@ async def _serve_once(
                     req_id = str(msg.get("req_id") or "")
                     action = str(msg.get("action") or "")
                     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-                    res = await loop.run_in_executor(
-                        None,
-                        execute_rpc_action,
-                        action,
-                        params,
-                        custom_isrpa_dir,
-                    )
-                    await ws.send(
-                        json.dumps(
-                            {
-                                "type": "rpc_result",
-                                "req_id": req_id,
-                                "action": action,
-                                "result": res,
-                            },
-                            ensure_ascii=False,
+                    if action.strip().lower() == "stop_run":
+                        stop_res = await loop.run_in_executor(
+                            None, stop_active_run, params, custom_isrpa_dir
                         )
-                    )
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "type": "rpc_result",
+                                    "req_id": req_id,
+                                    "action": action,
+                                    "result": stop_res,
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                        continue
+                    t_rpc = asyncio.ensure_future(_dispatch_rpc(req_id, action, params))
+                    active_rpc_tasks.add(t_rpc)
+                    t_rpc.add_done_callback(active_rpc_tasks.discard)
         finally:
             stop_evt.set()
             hb_task.cancel()
+            for t_rpc in list(active_rpc_tasks):
+                t_rpc.cancel()
             try:
                 await hb_task
             except BaseException:

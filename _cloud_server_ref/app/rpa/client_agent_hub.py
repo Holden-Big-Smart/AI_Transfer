@@ -26,6 +26,7 @@ ALLOWED_RPC_ACTIONS = {
     "sync_project",
     "run_project",
     "run_in_studio",
+    "stop_run",
     "fetch_latest_studio_log",
     "collect_sit_evidence",
     "list_dir",

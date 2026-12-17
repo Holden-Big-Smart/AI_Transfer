@@ -42,6 +42,14 @@
   --tok-builtin: #22d3ee;
   --tok-func: #60a5fa;
   --tok-num: #fb923c;
+
+  /* RPA 对话用户消息气泡语义变量 */
+  --chat-user-bg: rgba(37, 99, 235, 0.22);
+  --chat-user-border: rgba(96, 165, 250, 0.38);
+  --chat-user-text: #f3f4f6;
+  --chat-user-badge-bg: rgba(139, 92, 246, 0.28);
+  --chat-user-badge-border: rgba(196, 181, 253, 0.4);
+  --chat-user-badge-text: #ede9fe;
 }
 
 [data-theme="light"] {
@@ -77,6 +85,14 @@
   --tok-builtin: #0e7490;
   --tok-func: #1d4ed8;
   --tok-num: #c2410c;
+
+  /* RPA 对话用户消息气泡语义变量 */
+  --chat-user-bg: #eaf2ff;
+  --chat-user-border: #bfdbfe;
+  --chat-user-text: #1e293b;
+  --chat-user-badge-bg: rgba(79, 70, 229, 0.12);
+  --chat-user-badge-border: rgba(99, 102, 241, 0.35);
+  --chat-user-badge-text: #3730a3;
 }
 
 [data-theme="eyecare"] {
@@ -112,6 +128,14 @@
   --tok-builtin: #0f766e;
   --tok-func: #0369a1;
   --tok-num: #b45309;
+
+  /* RPA 对话用户消息气泡语义变量 */
+  --chat-user-bg: #e5dec9;
+  --chat-user-border: #c5baa0;
+  --chat-user-text: #2c2820;
+  --chat-user-badge-bg: rgba(109, 40, 217, 0.12);
+  --chat-user-badge-border: rgba(124, 58, 237, 0.32);
+  --chat-user-badge-text: #5b21b6;
 }
 
 /* ============================================================================
@@ -1091,4 +1115,28 @@ html, body, #root {
 
 .react-flow__attribution {
   display: none;
+}
+
+/* ============================================================================
+   11. RPA 工作台用户消息气泡多主题高对比适配（避开 div.text-white 全局规则冲突）
+   ============================================================================ */
+[data-theme="custom"] {
+  --chat-user-bg: color-mix(in srgb, var(--bg-surface) 82%, #3b82f6 18%);
+  --chat-user-border: color-mix(in srgb, var(--border-main) 60%, #60a5fa 40%);
+  --chat-user-text: var(--text-primary);
+  --chat-user-badge-bg: color-mix(in srgb, var(--bg-surface) 76%, #8b5cf6 24%);
+  --chat-user-badge-border: color-mix(in srgb, var(--border-main) 55%, #a78bfa 45%);
+  --chat-user-badge-text: var(--text-primary);
+}
+
+.rpa-user-bubble {
+  background-color: var(--chat-user-bg);
+  border: 1px solid var(--chat-user-border);
+  color: var(--chat-user-text);
+}
+
+.rpa-user-badge {
+  background-color: var(--chat-user-badge-bg);
+  border: 1px solid var(--chat-user-badge-border);
+  color: var(--chat-user-badge-text);
 }

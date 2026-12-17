@@ -173,6 +173,7 @@ export interface RpaFetchStudioLogResponse {
     stdout?: string;
     stderr?: string;
     screenshot_b64?: string;
+    main_py_excerpt?: string;
     message?: string;
   };
   record?: RpaRunRecord | null;
@@ -191,13 +192,14 @@ export interface RpaRunRecord {
   entry_flow: string;
   autonomy_mode: RpaAutonomyMode | string;
   round_no: number;
-  status: 'success' | 'error' | 'timeout' | 'blocked';
+  status: 'success' | 'error' | 'timeout' | 'blocked' | 'cancelled';
   returncode: number;
   last_step?: RpaRunLastStep | null;
   stdout: string;
   stderr: string;
   traceback: string;
   screenshot_b64: string;
+  main_py_excerpt?: string;
   evidence_files: Array<{ name?: string; path?: string; size?: number }>;
   duration_ms: number;
   created_at: string;
@@ -486,6 +488,27 @@ export interface RpaQualityCheckResult {
   fix_prompt?: string;
 }
 
+export interface RpaClarificationOption {
+  value: string;
+  label: string;
+  recommended?: boolean;
+}
+
+export interface RpaClarificationItem {
+  id: string;
+  question: string;
+  type: 'single' | 'multi' | 'text';
+  required?: boolean;
+  options?: RpaClarificationOption[];
+  note_placeholder?: string;
+}
+
+export interface RpaClarificationForm {
+  title: string;
+  description?: string;
+  items: RpaClarificationItem[];
+}
+
 export interface RpaSyncModuleChange {
   filename: string;
   bare_name: string;
@@ -563,6 +586,7 @@ export interface RpaChatMessage {
     sync_manifest?: RpaSyncManifest | null;
     before_snapshot_id?: string | null;
     quality_check?: RpaQualityCheckResult | null;
+    clarification_form?: RpaClarificationForm | null;
     error?: string;
     interrupted?: boolean;
     mode?: 'normal' | 'regenerate' | 'continue';
@@ -947,6 +971,7 @@ export interface RpaSseEvent {
     configs?: string[];
   } | null;
   quality_check?: RpaQualityCheckResult | null;
+  clarification_form?: RpaClarificationForm | null;
   awaiting_plan_approval?: boolean;
   kb_matches?: RpaKbMatchSummary[];
   message?: string;

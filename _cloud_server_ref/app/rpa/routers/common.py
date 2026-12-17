@@ -112,6 +112,9 @@ def _row_to_run_record(row: sqlite3.Row) -> Dict[str, Any]:
         "traceback": row["traceback_text"],
         "screenshot_b64": row["screenshot_b64"],
         "evidence_files": evidence_files if isinstance(evidence_files, list) else [],
+        "main_py_excerpt": (
+            str(row["main_py_excerpt"] or "") if "main_py_excerpt" in row.keys() else ""
+        ),
         "duration_ms": float(row["duration_ms"] or 0.0),
         "created_at": row["created_at"],
     }

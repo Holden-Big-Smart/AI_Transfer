@@ -27,6 +27,7 @@ import {
   type RpaProjectDetail,
   type RpaProjectSnapshotSummary,
   type RpaProjectSummary,
+  type RpaQualityCheckResult,
   type RpaReactLoopEvent,
   type RpaRefDocItem,
   type RpaRequirementsLedger,
@@ -92,6 +93,10 @@ interface RpaStoreState {
   lastProbeScreenshot: string;
   runRecords: RpaRunRecord[];
   isRunningOnAgent: boolean;
+  runAbortController: AbortController | null;
+  isStoppingAgentRun: boolean;
+  isPrecompiling: boolean;
+  lastPrecompileReport: RpaQualityCheckResult | null;
   isReactLoopRunning: boolean;
   reactLoopEvents: RpaReactLoopEvent[];
   reactAbortController: AbortController | null;
@@ -172,6 +177,9 @@ interface RpaStoreState {
     studioRunMode?: RpaStudioRunMode;
   }) => Promise<void>;
   stopReactAutoFixLoop: () => void;
+  stopCurrentAgentRun: () => Promise<void>;
+  runPrecompileCheck: () => Promise<RpaQualityCheckResult | null>;
+  clearPrecompileReport: () => void;
   fetchSitExecutions: (projectId?: string) => Promise<void>;
   runCurrentProjectSitSuite: (options?: {
     agentId?: string;
@@ -514,6 +522,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   lastProbeScreenshot: '',
   runRecords: [],
   isRunningOnAgent: false,
+  runAbortController: null,
+  isStoppingAgentRun: false,
+  isPrecompiling: false,
+  lastPrecompileReport: null,
   isReactLoopRunning: false,
   reactLoopEvents: [],
   reactAbortController: null,
@@ -686,22 +698,28 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     const detail = get().detail;
     if (!detail) return null;
     const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
-    set({ isRunningOnAgent: true });
+    const controller = new AbortController();
+    set({ isRunningOnAgent: true, runAbortController: controller });
     try {
-      const res = await rpaApi.runProjectOnAgent(detail.project.id, {
-        agent_id: agentId,
-        target_dir: options?.targetDir,
-        entry_flow: options?.entryFlow || 'Main',
-        timeout_seconds: options?.timeoutSeconds ?? 120,
-        preserve_config: options?.preserveConfig ?? true,
-        force_when_studio_running: options?.forceWhenStudioRunning ?? false,
-        auto_reload_studio: options?.autoReloadStudio,
-        require_draft_mail: options?.requireDraftMail ?? true,
-        run_engine: options?.runEngine,
-        studio_run_mode: options?.studioRunMode || 'auto',
-      });
+      const res = await rpaApi.runProjectOnAgent(
+        detail.project.id,
+        {
+          agent_id: agentId,
+          target_dir: options?.targetDir,
+          entry_flow: options?.entryFlow || 'Main',
+          timeout_seconds: options?.timeoutSeconds ?? 120,
+          preserve_config: options?.preserveConfig ?? true,
+          force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+          auto_reload_studio: options?.autoReloadStudio,
+          require_draft_mail: options?.requireDraftMail ?? true,
+          run_engine: options?.runEngine,
+          studio_run_mode: options?.studioRunMode || 'auto',
+        },
+        controller.signal
+      );
       set((s) => ({
         isRunningOnAgent: false,
+        runAbortController: null,
         runRecords: res.record ? [res.record, ...s.runRecords.filter((r) => r.id !== res.record?.id)].slice(0, 30) : s.runRecords,
       }));
       if (res.ok) {
@@ -711,8 +729,14 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       }
       return res;
     } catch (err) {
-      set({ isRunningOnAgent: false });
-      get().showToast('err', err instanceof Error ? err.message : '实机试跑调用失败');
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      set({ isRunningOnAgent: false, runAbortController: null });
+      if (aborted) {
+        get().showToast('ok', '已停止本次实机试跑');
+        void get().fetchRunRecords(detail.project.id);
+      } else {
+        get().showToast('err', err instanceof Error ? err.message : '实机试跑调用失败');
+      }
       return null;
     }
   },
@@ -795,8 +819,67 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     if (ctrl) {
       ctrl.abort();
     }
+    const detail = get().detail;
+    if (detail) {
+      const agentId = get().selectedAgentId || detail.project.target_agent_id || undefined;
+      void rpaApi.stopProjectAgentRun(detail.project.id, { agent_id: agentId, force_kill_executor: true }).catch(() => undefined);
+    }
     set({ isReactLoopRunning: false, reactAbortController: null });
   },
+
+  stopCurrentAgentRun: async () => {
+    const detail = get().detail;
+    if (!detail) return;
+    const agentId = get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({ isStoppingAgentRun: true });
+    try {
+      await rpaApi.stopProjectAgentRun(detail.project.id, {
+        agent_id: agentId,
+        force_kill_executor: true,
+      });
+    } catch {
+      // ignore if agent already finished or offline; still abort local HTTP streams
+    } finally {
+      const runCtrl = get().runAbortController;
+      if (runCtrl) runCtrl.abort();
+      const reactCtrl = get().reactAbortController;
+      if (reactCtrl) reactCtrl.abort();
+      set({
+        isRunningOnAgent: false,
+        runAbortController: null,
+        isReactLoopRunning: false,
+        reactAbortController: null,
+        isStoppingAgentRun: false,
+      });
+      get().showToast('ok', '已下发强制停止指令并终止当前试跑');
+      void get().fetchRunRecords(detail.project.id);
+    }
+  },
+
+  runPrecompileCheck: async () => {
+    const detail = get().detail;
+    if (!detail) return null;
+    set({ isPrecompiling: true });
+    try {
+      const res = await rpaApi.precompileCheckProject(detail.project.id);
+      set({ isPrecompiling: false, lastPrecompileReport: res.quality_check });
+      if (res.quality_check.passed) {
+        get().showToast('ok', '预编译与全量图/Python 3.8 语法检查通过');
+      } else {
+        get().showToast(
+          'err',
+          `预编译发现 ${res.quality_check.error_count} 个错误 / ${res.quality_check.warning_count} 个告警`
+        );
+      }
+      return res.quality_check;
+    } catch (err) {
+      set({ isPrecompiling: false });
+      get().showToast('err', err instanceof Error ? err.message : '预编译检查失败');
+      return null;
+    }
+  },
+
+  clearPrecompileReport: () => set({ lastPrecompileReport: null }),
 
   fetchSitExecutions: async (projectId) => {
     const pid = projectId || get().detail?.project.id || get().activeProjectId;

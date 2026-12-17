@@ -1504,6 +1504,264 @@ def compile_project_to_main_py(
     return compiled_src
 
 
+def _check_node_py38_syntax(
+    node: Dict[str, Any],
+    flow_label: str,
+    issues: List[Dict[str, str]],
+) -> None:
+    """对画布单个节点的内嵌 Python 代码、条件表达式、循环/变量赋值做 Python 3.8 AST 校验。"""
+    nid = str(node.get("id") or "")
+    ir_type = str(node.get("type") or "").strip().lower()
+    if ir_type == "start" or str(node.get("node_kind") or "").lower() == "subflow":
+        return
+    title = str(node.get("title") or nid or ir_type)
+    loc = f"{flow_label}.{title}({nid})" if nid else f"{flow_label}.{title}"
+    params = node.get("params") if isinstance(node.get("params"), dict) else {}
+
+    def _check_py39_features(tree: ast.AST, ctx_label: str) -> None:
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name):
+                if sub.value.id in ("list", "dict", "set", "tuple"):
+                    issues.append(
+                        {
+                            "severity": "error",
+                            "rule": "precompile_py38_syntax",
+                            "location": ctx_label,
+                            "message": f"第 {getattr(sub, 'lineno', 1)} 行使用了 Python 3.9+ 内置泛型 `{sub.value.id}[...]`，客户机 Python 3.8 无法运行",
+                        }
+                    )
+                    return
+
+    if ir_type in ("code", "module_call"):
+        code_src = str(params.get("code") or "").strip()
+        if not code_src and ir_type == "module_call":
+            mod_name = _norm_module_stem(str(params.get("module_name") or ""))
+            if mod_name:
+                code_src = _build_default_module_call_code(params)
+        if code_src:
+            try:
+                tree = ast.parse(code_src, filename=loc, feature_version=(3, 8))
+                _check_py39_features(tree, loc)
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_node_syntax",
+                        "location": loc,
+                        "message": f"节点 Python 代码语法错误 (L{exc.lineno or 1}): {exc.msg}",
+                    }
+                )
+    elif ir_type == "if":
+        conds = _normalize_conditions(params)
+        for idx, c in enumerate(conds, start=1):
+            expr = str((c or {}).get("value") or "").strip()
+            if not expr:
+                continue
+            try:
+                ast.parse(f"bool({expr})", mode="eval", feature_version=(3, 8))
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_expr_syntax",
+                        "location": loc,
+                        "message": f"IF 条件 #{idx} `{expr}` 不是合法 Python 3.8 表达式: {exc.msg}",
+                    }
+                )
+    elif ir_type == "while":
+        expr = str(params.get("condition") or "").strip()
+        if expr:
+            try:
+                ast.parse(f"bool({expr})", mode="eval", feature_version=(3, 8))
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_expr_syntax",
+                        "location": loc,
+                        "message": f"While 条件 `{expr}` 不是合法 Python 3.8 表达式: {exc.msg}",
+                    }
+                )
+    elif ir_type == "for":
+        arr_expr = str(params.get("array_item") or "").strip()
+        item_var = str(params.get("item") or "item").strip()
+        if item_var and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item_var):
+            issues.append(
+                {
+                    "severity": "error",
+                    "rule": "precompile_expr_syntax",
+                    "location": loc,
+                    "message": f"For 循环变量名 `{item_var}` 不是合法 Python 标识符",
+                }
+            )
+        if arr_expr:
+            try:
+                ast.parse(arr_expr, mode="eval", feature_version=(3, 8))
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_expr_syntax",
+                        "location": loc,
+                        "message": f"For 遍历对象 `{arr_expr}` 不是合法 Python 3.8 表达式: {exc.msg}",
+                    }
+                )
+    elif ir_type == "log":
+        for idx, item in enumerate(_normalize_log_outputs(params), start=1):
+            raw_v = str((item or {}).get("value") or "").strip()
+            if not raw_v:
+                continue
+            expr = ensure_python_expr_or_literal(raw_v)
+            try:
+                ast.parse(expr, mode="eval", feature_version=(3, 8))
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_expr_syntax",
+                        "location": loc,
+                        "message": f"日志输出 #{idx} 表达式语法错误: {exc.msg}",
+                    }
+                )
+    elif ir_type == "var_set":
+        vname = str(params.get("var_name") or "").strip()
+        vval = str(params.get("var_value") or "").strip()
+        if vname and not re.fullmatch(r"(?:self\.)?[A-Za-z_][A-Za-z0-9_]*", vname):
+            issues.append(
+                {
+                    "severity": "error",
+                    "rule": "precompile_expr_syntax",
+                    "location": loc,
+                    "message": f"赋值变量名 `{vname}` 不是合法 Python 标识符",
+                }
+            )
+        if vval:
+            try:
+                ast.parse(vval, mode="eval", feature_version=(3, 8))
+            except SyntaxError as exc:
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "precompile_expr_syntax",
+                        "location": loc,
+                        "message": f"赋值表达式 `{vval}` 语法错误: {exc.msg}",
+                    }
+                )
+
+
+def _locate_compiled_line_owner(compiled_lines: List[str], err_lineno: int) -> str:
+    """根据编译后 codes/Main.py 的报错行号向上回溯最近的 [DCM_STEP] 或 def 方法名。"""
+    if err_lineno <= 0 or not compiled_lines:
+        return "codes/Main.py"
+    idx = min(len(compiled_lines) - 1, max(0, err_lineno - 1))
+    step_re = re.compile(r"\[DCM_STEP\]\s*Flow:([^,\s'\"]+),\s*Node:([^,\s'\"]+),\s*Title:([^'\"]+)")
+    def_re = re.compile(r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(self")
+    for cur in range(idx, max(-1, idx - 60), -1):
+        line = compiled_lines[cur]
+        m_step = step_re.search(line)
+        if m_step:
+            return f"{m_step.group(1)}.{m_step.group(3).strip()}({m_step.group(2)})"
+        m_def = def_re.match(line)
+        if m_def:
+            return f"codes/Main.py:{m_def.group(1)}()"
+    return f"codes/Main.py:L{err_lineno}"
+
+
+def precompile_and_validate_project(
+    project: Dict[str, Any],
+    subflows: List[Dict[str, Any]],
+    configs: List[Dict[str, Any]],
+    modules: List[Dict[str, Any]],
+    ui_elements: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """画布渲染/落库后确定性预编译：校验全量节点表达式、原生工程打包与 codes/Main.py Python 3.8 AST 合法性。"""
+    issues: List[Dict[str, str]] = []
+
+    # 1. 节点级表达式与内嵌代码 Python 3.8 校验
+    mf = project.get("main_flow") if isinstance(project.get("main_flow"), dict) else {}
+    for mn in mf.get("nodes") or []:
+        if isinstance(mn, dict):
+            _check_node_py38_syntax(mn, "Main", issues)
+
+    for sf in subflows or []:
+        if not isinstance(sf, dict):
+            continue
+        sf_name = str(sf.get("name") or sf.get("id") or "subflow")
+        ir = sf.get("flow_ir") if isinstance(sf.get("flow_ir"), dict) else {}
+        for sn in ir.get("nodes") or []:
+            if isinstance(sn, dict):
+                _check_node_py38_syntax(sn, sf_name, issues)
+
+    # 2. 尝试完整原生工程文件编译（.seq / Project.pro / conf）
+    try:
+        build_native_isearch_project_files(
+            project=project,
+            subflows=subflows,
+            configs=configs,
+            modules=modules,
+            ui_elements=ui_elements,
+        )
+    except Exception as exc:
+        issues.append(
+            {
+                "severity": "error",
+                "rule": "precompile_seq_error",
+                "location": "原生工程编译器",
+                "message": f"艺赛旗原生 .seq/.pro 编译失败: {exc}",
+            }
+        )
+
+    # 3. 编译生成 codes/Main.py 并做严格 Python 3.8 AST 校验
+    compiled_src = ""
+    try:
+        compiled_src = compile_project_to_main_py(
+            project=project,
+            subflows=subflows,
+            configs=configs,
+            modules=modules,
+        )
+        ast.parse(compiled_src, filename="codes/Main.py", feature_version=(3, 8))
+    except SyntaxError as exc:
+        err_ln = int(exc.lineno or 1)
+        lines = compiled_src.splitlines()
+        owner_loc = _locate_compiled_line_owner(lines, err_ln)
+        ctx_start = max(0, err_ln - 3)
+        ctx_end = min(len(lines), err_ln + 2)
+        snippet = " | ".join(
+            f"L{i + 1}: {lines[i].strip()}" for i in range(ctx_start, ctx_end)
+        )
+        issues.append(
+            {
+                "severity": "error",
+                "rule": "precompile_main_py_syntax",
+                "location": owner_loc,
+                "message": (
+                    f"预编译 codes/Main.py 第 {err_ln} 行存在 Python 3.8 语法错误: {exc.msg}"
+                    + (f"（附近代码: {snippet[:240]}）" if snippet else "")
+                ),
+            }
+        )
+    except Exception as exc:
+        issues.append(
+            {
+                "severity": "error",
+                "rule": "precompile_main_py_error",
+                "location": "codes/Main.py",
+                "message": f"预编译 codes/Main.py 失败: {exc}",
+            }
+        )
+
+    error_count = sum(1 for it in issues if it.get("severity") == "error")
+    warning_count = sum(1 for it in issues if it.get("severity") == "warning")
+    return {
+        "passed": error_count == 0,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "issues": issues,
+        "compiled_lines": len(compiled_src.splitlines()) if compiled_src else 0,
+    }
+
+
 def build_native_isearch_project_zip_bytes(
     project: Dict[str, Any],
     subflows: List[Dict[str, Any]],
