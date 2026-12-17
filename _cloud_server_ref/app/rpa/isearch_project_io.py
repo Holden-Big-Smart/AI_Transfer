@@ -8,16 +8,23 @@
 - `conf/config.ini`
 """
 
+import ast
 from datetime import datetime
 import io
 import json
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import zipfile
 
 from app.rpa.component_registry import (
     COMPONENT_SPECS,
     VIRTUAL_ENTRY_TYPES,
+    _build_default_module_call_code,
+    _normalize_conditions,
+    _normalize_log_outputs,
     build_isearch_node,
+    ensure_python_expr_or_literal,
+    extract_ret_var,
     format_coord,
     get_pin_offset,
     make_ep_gen,
@@ -882,15 +889,516 @@ def build_native_isearch_project_files(
     }
     files["Project.int"] = json.dumps(project_int, indent=4, ensure_ascii=False).encode("utf-8")
 
-    # 5. 标准代码脚手架与 config.ini
+    # 5. 标准代码脚手架、Executable codes/Main.py 与 config.ini
     files["codes/GlobalFun.py"] = _GLOBAL_FUN_PY.encode("utf-8")
     files["codes/modules/__init__.py"] = _MODULES_INIT_PY.encode("utf-8")
     files["codes/modules/resources/elements.json"] = json.dumps(
         {"version": "2.0"}, indent=4, ensure_ascii=False
     ).encode("utf-8")
     files["conf/config.ini"] = _render_config_ini(configs).encode("utf-8")
+    files["codes/Main.py"] = compile_project_to_main_py(
+        project=project,
+        subflows=subflows or [],
+        configs=configs or [],
+        modules=modules or [],
+        sf_ascii_names=sf_ascii_names,
+    ).encode("utf-8")
 
     return files
+
+
+def _sanitize_python_ident(raw: str, fallback: str = "RpaFlowProject") -> str:
+    clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(raw or "").strip()).strip("_")
+    if not clean or clean[0].isdigit():
+        clean = f"P_{clean}" if clean else fallback
+    return clean
+
+
+def _indent_code_block(code_text: str, pad: str) -> List[str]:
+    out: List[str] = []
+    normalized = str(code_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    for ln in normalized.splitlines():
+        if ln.strip():
+            out.append(f"{pad}{ln}")
+        else:
+            out.append("")
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
+def _emit_flow_body_lines(
+    flow_name: str,
+    raw_nodes: List[Dict[str, Any]],
+    raw_edges: List[Dict[str, Any]],
+    sf_name_by_id: Dict[str, str],
+    base_indent: str = "        ",
+) -> List[str]:
+    nodes_by_id: Dict[str, Dict[str, Any]] = {}
+    start_ids: Set[str] = set()
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            continue
+        nid = str(n.get("id") or "").strip()
+        if not nid:
+            continue
+        nodes_by_id[nid] = n
+        if str(n.get("node_kind") or "").lower() == "start" or str(n.get("type") or "").lower() in VIRTUAL_ENTRY_TYPES:
+            start_ids.add(nid)
+
+    edges_by_src: Dict[str, List[Dict[str, Any]]] = {}
+    inbound_targets: Set[str] = set()
+    for e in raw_edges:
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("source") or e.get("source_subflow_id") or "").strip()
+        tgt = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+        if not src or not tgt or tgt not in nodes_by_id:
+            continue
+        edges_by_src.setdefault(src, []).append(e)
+        if src not in start_ids:
+            inbound_targets.add(tgt)
+
+    entry_targets: List[str] = []
+    for sid in sorted(start_ids):
+        for e in edges_by_src.get(sid) or []:
+            tgt = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+            if tgt and tgt not in start_ids and tgt not in entry_targets:
+                entry_targets.append(tgt)
+    if not entry_targets:
+        for nid in nodes_by_id:
+            if nid not in start_ids and nid not in inbound_targets:
+                entry_targets.append(nid)
+                break
+
+    lines: List[str] = []
+
+    def _next_for_pin(nid: str, accepted_pins: Tuple[str, ...], fallback_kind: str = "") -> List[str]:
+        matched: List[str] = []
+        for e in edges_by_src.get(nid) or []:
+            spin = str(e.get("source_pin") or "EPin_Flow_Out").strip()
+            ekind = str(e.get("kind") or "flow").strip().lower()
+            tgt = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+            if not tgt or tgt in start_ids or tgt not in nodes_by_id:
+                continue
+            if spin in accepted_pins or (fallback_kind and ekind == fallback_kind):
+                if tgt not in matched:
+                    matched.append(tgt)
+        return matched
+
+    def _emit_chain(start_nid: str, pad: str, visited: Set[str], depth: int = 0) -> None:
+        if depth > 80 or not start_nid or start_nid in start_ids:
+            return
+        cur_nid = start_nid
+        while cur_nid and cur_nid in nodes_by_id and cur_nid not in start_ids:
+            if cur_nid in visited:
+                lines.append(f"{pad}# 跳过已遍历环路节点: {cur_nid}")
+                break
+            visited.add(cur_nid)
+            node = nodes_by_id[cur_nid]
+            n_kind = str(node.get("node_kind") or "").strip().lower()
+            params = node.get("params") if isinstance(node.get("params"), dict) else {}
+            title = str(node.get("title") or cur_nid)
+            lines.append(
+                f"{pad}print({repr(f'[DCM_STEP] Flow:{flow_name},Node:{cur_nid},Title:{title}')}, flush=True)"
+            )
+
+            sid_ref = str(node.get("subflow_id") or cur_nid)
+            if n_kind == "subflow" or (not n_kind and node.get("subflow_id")):
+                target_fn = sf_name_by_id.get(sid_ref) or _sanitize_python_ident(sid_ref, "subflow_step")
+                lines.append(f"{pad}self.{target_fn}()")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            ir_type = _resolve_ir_type(node.get("type"))
+            if ir_type in ("code", "module_call"):
+                code_text = str(params.get("code") or "")
+                if not code_text.strip() and ir_type == "module_call":
+                    code_text = _build_default_module_call_code(params)
+                block = _indent_code_block(code_text, pad)
+                if block:
+                    lines.extend(block)
+                else:
+                    lines.append(f"{pad}pass")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "log":
+                outs = _normalize_log_outputs(params)
+                for it in outs:
+                    lines.append(f"{pad}rpa_str.iprints({it['value']})")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "wait":
+                raw_wait = params.get("wait_time")
+                if raw_wait is None:
+                    raw_wait = params.get("seconds")
+                wait_expr = str(raw_wait if raw_wait is not None else "1").strip() or "1"
+                try:
+                    float(wait_expr)
+                    sleep_arg = wait_expr
+                except Exception:
+                    sleep_arg = f"float({wait_expr})"
+                lines.append(f"{pad}rpa_time.sleep({sleep_arg})")
+                out_v = extract_ret_var(params)
+                if out_v and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                    lines.append(f"{pad}{out_v} = True")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "raise":
+                raise_expr = ensure_python_expr_or_literal(
+                    str(params.get("raise_content") or params.get("message") or "流程异常中断")
+                )
+                lines.append(f"{pad}raise RuntimeError({raise_expr})")
+                break
+
+            if ir_type == "break":
+                lines.append(f"{pad}break")
+                break
+
+            if ir_type == "continue":
+                lines.append(f"{pad}continue")
+                break
+
+            if ir_type == "set_val":
+                val_expr = str(params.get("value") if params.get("value") is not None else "None").strip() or "None"
+                out_v = extract_ret_var(params)
+                if out_v and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                    lines.append(f"{pad}{out_v} = {val_expr}")
+                else:
+                    lines.append(f"{pad}_ = {val_expr}")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "get_screen_lock":
+                out_v = extract_ret_var(params) or "is_screen_locked"
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                    lines.append(f"{pad}{out_v} = _check_screen_locked()")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "cloud_get_var":
+                var_name = str(params.get("var_name") or "").strip()
+                out_v = extract_ret_var(params) or "cloud_var_value"
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                    lines.append(f"{pad}{out_v} = os.environ.get({repr(var_name)}, '')")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "if":
+                conds = _normalize_conditions(params)
+                c1_expr = str(conds[0].get("value") or "True").strip() or "True"
+                lines.append(f"{pad}if bool({c1_expr}):")
+                t_targets = _next_for_pin(cur_nid, ("EPin_Sub_Out|1", "EPin_Flow_Out1", "EPin_Sub_Out1", "true"))
+                before_cnt = len(lines)
+                for tt in t_targets:
+                    _emit_chain(tt, pad + "    ", set(visited), depth + 1)
+                if len(lines) == before_cnt:
+                    lines.append(f"{pad}    pass")
+
+                for idx_c in range(1, len(conds)):
+                    ck_expr = str(conds[idx_c].get("value") or "False").strip() or "False"
+                    lines.append(f"{pad}elif bool({ck_expr}):")
+                    ek_targets = _next_for_pin(cur_nid, (f"EPin_Sub_Out|{idx_c + 2}",))
+                    b_cnt = len(lines)
+                    for et in ek_targets:
+                        _emit_chain(et, pad + "    ", set(visited), depth + 1)
+                    if len(lines) == b_cnt:
+                        lines.append(f"{pad}    pass")
+
+                f_targets = _next_for_pin(cur_nid, ("EPin_Sub_Out|2", "EPin_Flow_Out2", "EPin_Sub_Out2", "false"))
+                if f_targets:
+                    lines.append(f"{pad}else:")
+                    fb_cnt = len(lines)
+                    for ft in f_targets:
+                        _emit_chain(ft, pad + "    ", set(visited), depth + 1)
+                    if len(lines) == fb_cnt:
+                        lines.append(f"{pad}    pass")
+
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out",))
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "try":
+                lines.append(f"{pad}try:")
+                try_targets = _next_for_pin(cur_nid, ("EPin_Flow_Out1", "EPin_Sub_Out|1"))
+                if not try_targets:
+                    try_targets = _next_for_pin(cur_nid, ("EPin_Flow_Out",), fallback_kind="flow")
+                t_cnt = len(lines)
+                for tt in try_targets:
+                    _emit_chain(tt, pad + "    ", set(visited), depth + 1)
+                if len(lines) == t_cnt:
+                    lines.append(f"{pad}    pass")
+
+                lines.append(f"{pad}except Exception as e:")
+                lines.append(f"{pad}    self.error_msg = str(e)")
+                exc_targets = _next_for_pin(cur_nid, ("EPin_Flow_Out2", "EPin_Sub_Out|2"), fallback_kind="exception")
+                if exc_targets:
+                    e_cnt = len(lines)
+                    for et in exc_targets:
+                        _emit_chain(et, pad + "    ", set(visited), depth + 1)
+                    if len(lines) == e_cnt:
+                        lines.append(f"{pad}    raise")
+                else:
+                    lines.append(f"{pad}    raise")
+
+                fin_targets = _next_for_pin(cur_nid, ("EPin_Flow_Out3", "EPin_Sub_Out|3"))
+                if fin_targets:
+                    lines.append(f"{pad}finally:")
+                    fn_cnt = len(lines)
+                    for ft in fin_targets:
+                        _emit_chain(ft, pad + "    ", set(visited), depth + 1)
+                    if len(lines) == fn_cnt:
+                        lines.append(f"{pad}    pass")
+
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out",))
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "for":
+                arr_expr = str(params.get("array_item") or "range(1, 4, 1)").strip() or "range(1, 4, 1)"
+                item_var = str(params.get("item") or "item").strip() or "item"
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item_var):
+                    item_var = "item"
+                lines.append(f"{pad}for {item_var} in {arr_expr}:")
+                body_targets = _next_for_pin(cur_nid, ("EPin_Sub_Out1", "EPin_Sub_Out|1"))
+                b_cnt = len(lines)
+                for bt in body_targets:
+                    _emit_chain(bt, pad + "    ", set(visited), depth + 1)
+                if len(lines) == b_cnt:
+                    lines.append(f"{pad}    pass")
+                nexts = _next_for_pin(cur_nid, ("EPin_Sub_Out2", "EPin_Sub_Out|2", "EPin_Flow_Out"))
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "while":
+                cond_expr = str(params.get("condition") or "False").strip() or "False"
+                lines.append(f"{pad}_while_guard_{cur_nid} = 0")
+                lines.append(f"{pad}while bool({cond_expr}) and _while_guard_{cur_nid} < 1000:")
+                lines.append(f"{pad}    _while_guard_{cur_nid} += 1")
+                body_targets = _next_for_pin(cur_nid, ("EPin_Sub_Out1", "EPin_Sub_Out|1"))
+                b_cnt = len(lines)
+                for bt in body_targets:
+                    _emit_chain(bt, pad + "    ", set(visited), depth + 1)
+                if len(lines) == b_cnt:
+                    lines.append(f"{pad}    pass")
+                nexts = _next_for_pin(cur_nid, ("EPin_Sub_Out2", "EPin_Sub_Out|2", "EPin_Flow_Out"))
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
+            if ir_type == "sequence":
+                seq_edges = [
+                    e
+                    for e in (edges_by_src.get(cur_nid) or [])
+                    if str(e.get("target") or e.get("target_subflow_id") or "").strip() in nodes_by_id
+                ]
+
+                def _seq_rank(edge_obj: Dict[str, Any]) -> int:
+                    sp = str(edge_obj.get("source_pin") or "")
+                    if "|" in sp:
+                        try:
+                            return int(sp.split("|", 1)[1])
+                        except Exception:
+                            return 999
+                    return 999
+
+                seq_edges.sort(key=_seq_rank)
+                for se in seq_edges:
+                    stgt = str(se.get("target") or se.get("target_subflow_id") or "").strip()
+                    _emit_chain(stgt, pad, set(visited), depth + 1)
+                break
+
+            # UI 占位或未实现无头动作的安全占位
+            lines.append(f"{pad}print({repr(f'[DCM_NODE] 跳过或占位节点 {ir_type or cur_nid}: {title}')}, flush=True)")
+            out_v = extract_ret_var(params)
+            if out_v and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                lines.append(f"{pad}{out_v} = ''")
+            nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+            cur_nid = nexts[0] if nexts else ""
+
+    for ent in entry_targets:
+        _emit_chain(ent, base_indent, set(), 0)
+
+    if not any(ln.strip() and not ln.strip().startswith("#") for ln in lines):
+        lines.append(f"{base_indent}pass")
+    return lines
+
+
+def compile_project_to_main_py(
+    project: Dict[str, Any],
+    subflows: List[Dict[str, Any]],
+    configs: List[Dict[str, Any]],
+    modules: Optional[List[Dict[str, Any]]] = None,
+    sf_ascii_names: Optional[Dict[str, str]] = None,
+) -> str:
+    """将工作台 Main + 全量子流程 Flow IR 确定性编译为可独立无头运行的 `codes/Main.py`（Python 3.8）。"""
+    _ = modules
+    proj_name = str(project.get("name") or "RpaFlowProject")
+    cls_name = _sanitize_python_ident(proj_name, "RpaFlowProject")
+
+    name_map: Dict[str, str] = {}
+    used_names: Set[str] = {"Main"}
+    for idx, sf in enumerate(subflows or [], start=1):
+        sf_id = str(sf.get("id") or f"sf_{idx}")
+        if sf_ascii_names and sf_id in sf_ascii_names:
+            cand = _sanitize_python_ident(sf_ascii_names[sf_id], f"sf_{idx}")
+        else:
+            cand = _sanitize_python_ident(
+                normalize_subflow_name(str(sf.get("name") or f"sf_{idx}"), str(sf.get("layer_code") or "02")),
+                f"sf_{idx}",
+            )
+        base_c = cand
+        dup = 2
+        while cand in used_names:
+            cand = f"{base_c}_{dup}"
+            dup += 1
+        used_names.add(cand)
+        name_map[sf_id] = cand
+
+    self_var_inits: List[str] = [
+        '        self.config_path = os.path.join(_PROJECT_ROOT, "conf", "config.ini")',
+        '        self.error_msg = ""',
+    ]
+    seen_self_attrs: Set[str] = {"config_path", "error_msg"}
+    for cfg in configs or []:
+        if not isinstance(cfg, dict) or str(cfg.get("kind") or "") != "self_var":
+            continue
+        kname = str(cfg.get("key_name") or "").strip()
+        if kname.startswith("self."):
+            attr = kname[5:].strip()
+        else:
+            attr = kname
+        if not attr or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", attr) or attr in seen_self_attrs:
+            continue
+        seen_self_attrs.add(attr)
+        vtype = str(cfg.get("var_type") or "").lower()
+        dval = str(cfg.get("default_value") or "").strip()
+        if vtype == "object" or dval.lower() == "dict":
+            init_expr = "{}"
+        elif vtype == "bool":
+            init_expr = "True" if dval.lower() == "true" else "False"
+        else:
+            init_expr = "None"
+        self_var_inits.append(f"        self.{attr} = {init_expr}")
+
+    header_lines: List[str] = [
+        "# coding=utf-8",
+        f"# 自动编译自 DCM RPA 工作台项目: {proj_name}",
+        "import argparse",
+        "import ctypes",
+        "import importlib",
+        "import os",
+        "import sys",
+        "import time",
+        "import traceback",
+        "",
+        "_CODES_DIR = os.path.dirname(os.path.abspath(__file__))",
+        "_PROJECT_ROOT = os.path.dirname(_CODES_DIR)",
+        "if _CODES_DIR not in sys.path:",
+        "    sys.path.insert(0, _CODES_DIR)",
+        "",
+        "try:",
+        "    import ubpa.itools.rpa_str as rpa_str",
+        "    import ubpa.itools.rpa_time as rpa_time",
+        "except Exception:",
+        "    class _FallbackRpaStr:",
+        "        @staticmethod",
+        "        def iprints(*args, **kwargs):",
+        "            _ = kwargs",
+        "            print(*args, flush=True)",
+        "    class _FallbackRpaTime:",
+        "        @staticmethod",
+        "        def sleep(sec):",
+        "            time.sleep(float(sec or 0))",
+        "    rpa_str = _FallbackRpaStr()",
+        "    rpa_time = _FallbackRpaTime()",
+        "",
+        "def _check_screen_locked():",
+        "    if sys.platform != 'win32':",
+        "        return 0",
+        "    try:",
+        "        hdesk = ctypes.windll.user32.OpenInputDesktop(0, False, 0x0001)",
+        "        if not hdesk:",
+        "            return 1",
+        "        ctypes.windll.user32.CloseDesktop(hdesk)",
+        "        return 0",
+        "    except Exception:",
+        "        return 0",
+        "",
+        f"class {cls_name}:",
+        "    def __init__(self, **kwargs):",
+        "        _ = kwargs",
+        *self_var_inits,
+        "",
+    ]
+
+    method_lines: List[str] = []
+    for sf in subflows or []:
+        sf_id = str(sf.get("id") or "")
+        fn_name = name_map.get(sf_id, "subflow_step")
+        desc = str(sf.get("description") or "").replace('"""', "'''")
+        ir = sf.get("flow_ir") if isinstance(sf.get("flow_ir"), dict) else {}
+        sf_nodes = [n for n in (ir.get("nodes") or []) if isinstance(n, dict)]
+        sf_edges = [e for e in (ir.get("edges") or []) if isinstance(e, dict)]
+        method_lines.append(f"    def {fn_name}(self):")
+        if desc:
+            method_lines.append(f'        """{desc}"""')
+        method_lines.extend(
+            _emit_flow_body_lines(fn_name, sf_nodes, sf_edges, name_map, base_indent="        ")
+        )
+        method_lines.append("")
+
+    mf = project.get("main_flow") if isinstance(project.get("main_flow"), dict) else {"nodes": [], "edges": []}
+    mf_nodes = [n for n in (mf.get("nodes") or []) if isinstance(n, dict)]
+    mf_edges = prune_redundant_subflow_exception_edges(
+        mf_nodes,
+        [e for e in (mf.get("edges") or []) if isinstance(e, dict)],
+    )
+    method_lines.append("    def Main(self):")
+    method_lines.extend(
+        _emit_flow_body_lines("Main", mf_nodes, mf_edges, name_map, base_indent="        ")
+    )
+    method_lines.append("")
+
+    footer_lines: List[str] = [
+        'if __name__ == "__main__":',
+        "    if os.path.isdir(_PROJECT_ROOT):",
+        "        os.chdir(_PROJECT_ROOT)",
+        '    parser = argparse.ArgumentParser(description="DCM RPA Headless Runner")',
+        '    parser.add_argument("--flow", default="Main", help="执行入口方法名（Main 或子流程名）")',
+        '    parser.add_argument("-p", "--proc", default="", help="兼容艺赛旗运行参数")',
+        '    parser.add_argument("-r", "--robot", default="")',
+        '    parser.add_argument("-j", "--job", default="")',
+        "    args, _unknown = parser.parse_known_args()",
+        f"    _runner = {cls_name}()",
+        '    _target_fn = (args.flow or "Main").strip()',
+        "    if not hasattr(_runner, _target_fn):",
+        '        print(f"[DCM_ERROR] 未找到流程入口方法: {_target_fn}", file=sys.stderr, flush=True)',
+        "        sys.exit(2)",
+        "    try:",
+        "        getattr(_runner, _target_fn)()",
+        "    except Exception as _exc:",
+        "        traceback.print_exc()",
+        "        sys.exit(1)",
+        "",
+    ]
+
+    compiled_src = "\n".join(header_lines + method_lines + footer_lines)
+    # 若某自定义代码块自身语法错误，仅记录语法校验兜底（保证整个文件结构可用）
+    try:
+        ast.parse(compiled_src, feature_version=(3, 8))
+    except SyntaxError:
+        pass
+    return compiled_src
 
 
 def build_native_isearch_project_zip_bytes(

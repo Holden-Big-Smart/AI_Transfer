@@ -6,6 +6,7 @@ import {
   type CompileResult,
   type DecompileResult,
   type HardcodeWarning,
+  type RpaAutonomyMode,
   type RpaBridgeStatus,
   type RpaChatAttachmentInput,
   type RpaChatMessage,
@@ -24,7 +25,11 @@ import {
   type RpaProjectDetail,
   type RpaProjectSnapshotSummary,
   type RpaProjectSummary,
+  type RpaReactLoopEvent,
   type RpaRequirementsLedger,
+  type RpaRunOnAgentResponse,
+  type RpaRunRecord,
+  type RpaSitExecutionRecord,
   type RpaStage,
   type RpaSubflowIr,
   type RpaSubflowItem,
@@ -79,6 +84,13 @@ interface RpaStoreState {
   isProbingEnv: boolean;
   isSyncingToAgent: boolean;
   lastProbeScreenshot: string;
+  runRecords: RpaRunRecord[];
+  isRunningOnAgent: boolean;
+  isReactLoopRunning: boolean;
+  reactLoopEvents: RpaReactLoopEvent[];
+  reactAbortController: AbortController | null;
+  sitExecutions: RpaSitExecutionRecord[];
+  isRunningSitSuite: boolean;
   engineMode: RpaEngineMode;
   selectedModel: string;
   executionMode: RpaExecutionMode;
@@ -124,6 +136,38 @@ interface RpaStoreState {
     forceWhenStudioRunning?: boolean;
     openStudioAfter?: boolean;
   }) => Promise<RpaSyncToAgentResponse | null>;
+  fetchRunRecords: (projectId?: string) => Promise<void>;
+  runCurrentProjectOnAgent: (options?: {
+    agentId?: string;
+    targetDir?: string;
+    entryFlow?: string;
+    timeoutSeconds?: number;
+    preserveConfig?: boolean;
+    forceWhenStudioRunning?: boolean;
+    requireDraftMail?: boolean;
+  }) => Promise<RpaRunOnAgentResponse | null>;
+  startReactAutoFixLoop: (options?: {
+    agentId?: string;
+    targetDir?: string;
+    entryFlow?: string;
+    maxRounds?: number;
+    timeoutSeconds?: number;
+    forceWhenStudioRunning?: boolean;
+    requireDraftMail?: boolean;
+  }) => Promise<void>;
+  stopReactAutoFixLoop: () => void;
+  fetchSitExecutions: (projectId?: string) => Promise<void>;
+  runCurrentProjectSitSuite: (options?: {
+    agentId?: string;
+    targetDir?: string;
+    caseScope?: 'all_subflows' | 'main_only';
+    timeoutSeconds?: number;
+    requireDraftMail?: boolean;
+    collectOutlookDrafts?: boolean;
+    captureFinalScreenshot?: boolean;
+    forceWhenStudioRunning?: boolean;
+  }) => Promise<RpaSitExecutionRecord | null>;
+  downloadBackfilledSitXlsx: () => Promise<void>;
   downloadClientAgentPackage: () => Promise<void>;
   fetchProjects: (autoSelectFirst?: boolean) => Promise<void>;
   selectProject: (projectId: string, options?: { silent?: boolean; forceFresh?: boolean }) => Promise<void>;
@@ -139,6 +183,7 @@ interface RpaStoreState {
     requirements_ledger?: RpaRequirementsLedger;
     main_flow?: RpaMainFlow;
     target_agent_id?: string;
+    autonomy_mode?: RpaAutonomyMode;
     reset_conversation?: boolean;
   }) => Promise<void>;
 
@@ -429,6 +474,13 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   isProbingEnv: false,
   isSyncingToAgent: false,
   lastProbeScreenshot: '',
+  runRecords: [],
+  isRunningOnAgent: false,
+  isReactLoopRunning: false,
+  reactLoopEvents: [],
+  reactAbortController: null,
+  sitExecutions: [],
+  isRunningSitSuite: false,
   engineMode: 'auto',
   selectedModel: localStorage.getItem(SELECTED_MODEL_KEY) || '',
   executionMode: readInitialExecutionMode(),
@@ -574,6 +626,205 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       set({ isSyncingToAgent: false });
       get().showToast('err', err instanceof Error ? err.message : '直推工程至客户机失败');
       return null;
+    }
+  },
+
+  fetchRunRecords: async (projectId) => {
+    const pid = projectId || get().detail?.project.id || get().activeProjectId;
+    if (!pid) return;
+    try {
+      const res = await rpaApi.listRunRecords(pid, 20);
+      set({ runRecords: Array.isArray(res.records) ? res.records : [] });
+    } catch {
+      // ignore initial load error
+    }
+  },
+
+  runCurrentProjectOnAgent: async (options) => {
+    const detail = get().detail;
+    if (!detail) return null;
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({ isRunningOnAgent: true });
+    try {
+      const res = await rpaApi.runProjectOnAgent(detail.project.id, {
+        agent_id: agentId,
+        target_dir: options?.targetDir,
+        entry_flow: options?.entryFlow || 'Main',
+        timeout_seconds: options?.timeoutSeconds ?? 120,
+        preserve_config: options?.preserveConfig ?? true,
+        force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+        require_draft_mail: options?.requireDraftMail ?? true,
+      });
+      set((s) => ({
+        isRunningOnAgent: false,
+        runRecords: res.record ? [res.record, ...s.runRecords.filter((r) => r.id !== res.record?.id)].slice(0, 30) : s.runRecords,
+      }));
+      if (res.ok) {
+        get().showToast('ok', `实机试跑通过（入口: ${options?.entryFlow || 'Main'}）`);
+      } else {
+        get().showToast('err', res.message || '实机试跑失败，请查看运行日志与 Traceback');
+      }
+      return res;
+    } catch (err) {
+      set({ isRunningOnAgent: false });
+      get().showToast('err', err instanceof Error ? err.message : '实机试跑调用失败');
+      return null;
+    }
+  },
+
+  startReactAutoFixLoop: async (options) => {
+    const detail = get().detail;
+    if (!detail || get().isReactLoopRunning) return;
+    const controller = new AbortController();
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({
+      isReactLoopRunning: true,
+      reactLoopEvents: [],
+      reactAbortController: controller,
+    });
+    try {
+      await rpaApi.streamProjectReactLoop(
+        detail.project.id,
+        {
+          agent_id: agentId,
+          target_dir: options?.targetDir,
+          entry_flow: options?.entryFlow || 'Main',
+          max_rounds: options?.maxRounds ?? 3,
+          timeout_seconds: options?.timeoutSeconds ?? 120,
+          force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+          require_draft_mail: options?.requireDraftMail ?? true,
+          engine: get().engineMode,
+          model: get().selectedModel || undefined,
+        },
+        (evt) => {
+          set((s) => {
+            // 将连续 ai_delta 合并到上一条 ai_delta 项中避免列表爆炸
+            const prev = s.reactLoopEvents;
+            if (evt.type === 'ai_delta' && prev.length > 0 && prev[prev.length - 1].type === 'ai_delta' && prev[prev.length - 1].round_no === evt.round_no) {
+              const last = prev[prev.length - 1];
+              const merged: RpaReactLoopEvent = {
+                ...last,
+                content: `${last.content || ''}${evt.content || ''}`,
+              };
+              return { reactLoopEvents: [...prev.slice(0, -1), merged] };
+            }
+            const nextRecords =
+              evt.type === 'run_result' && evt.record
+                ? [evt.record, ...s.runRecords.filter((r) => r.id !== evt.record?.id)].slice(0, 30)
+                : s.runRecords;
+            return {
+              reactLoopEvents: [...prev, evt],
+              runRecords: nextRecords,
+            };
+          });
+          if (evt.type === 'patched') {
+            void get().selectProject(detail.project.id, { silent: true, forceFresh: true });
+            void get().fetchProjectSnapshots(detail.project.id);
+          } else if (evt.type === 'react_done') {
+            get().showToast(evt.status === 'SUCCESS' ? 'ok' : 'err', evt.message || 'ReAct 闭环结束');
+          } else if (evt.type === 'react_blocked' || evt.type === 'react_error') {
+            get().showToast('err', evt.message || 'ReAct 闭环中断');
+          }
+        },
+        controller.signal
+      );
+      set({ isReactLoopRunning: false, reactAbortController: null });
+      await get().selectProject(detail.project.id, { silent: true, forceFresh: true });
+      void get().fetchRunRecords(detail.project.id);
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      set({ isReactLoopRunning: false, reactAbortController: null });
+      if (aborted) {
+        get().showToast('ok', '已手动停止 ReAct 自动修复循环');
+      } else {
+        get().showToast('err', err instanceof Error ? err.message : 'ReAct 自动修复循环异常');
+      }
+    }
+  },
+
+  stopReactAutoFixLoop: () => {
+    const ctrl = get().reactAbortController;
+    if (ctrl) {
+      ctrl.abort();
+    }
+    set({ isReactLoopRunning: false, reactAbortController: null });
+  },
+
+  fetchSitExecutions: async (projectId) => {
+    const pid = projectId || get().detail?.project.id || get().activeProjectId;
+    if (!pid) return;
+    try {
+      const res = await rpaApi.listSitExecutions(pid, 10);
+      set({ sitExecutions: Array.isArray(res.executions) ? res.executions : [] });
+    } catch {
+      // ignore load error
+    }
+  },
+
+  runCurrentProjectSitSuite: async (options) => {
+    const detail = get().detail;
+    if (!detail) return null;
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    set({ isRunningSitSuite: true });
+    try {
+      const res = await rpaApi.runProjectSitSuite(detail.project.id, {
+        agent_id: agentId,
+        target_dir: options?.targetDir,
+        case_scope: options?.caseScope || 'all_subflows',
+        timeout_seconds: options?.timeoutSeconds ?? 120,
+        require_draft_mail: options?.requireDraftMail ?? true,
+        collect_outlook_drafts: options?.collectOutlookDrafts ?? true,
+        capture_final_screenshot: options?.captureFinalScreenshot ?? true,
+        force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+      });
+      const execObj = res.execution || null;
+      set((s) => ({
+        isRunningSitSuite: false,
+        sitExecutions: execObj
+          ? [execObj, ...s.sitExecutions.filter((x) => x.id !== execObj.id)].slice(0, 15)
+          : s.sitExecutions,
+      }));
+      void get().fetchRunRecords(detail.project.id);
+      if (res.ok) {
+        get().showToast('ok', res.message || 'SIT 自动化测试与实机取证全部通过');
+      } else {
+        get().showToast('err', res.message || 'SIT 测试存在失败或阻断项');
+      }
+      return execObj;
+    } catch (err) {
+      set({ isRunningSitSuite: false });
+      get().showToast('err', err instanceof Error ? err.message : 'SIT 自动化测试调度失败');
+      return null;
+    }
+  },
+
+  downloadBackfilledSitXlsx: async () => {
+    const detail = get().detail;
+    if (!detail) return;
+    try {
+      const res = await rpaApi.exportProjectManual(detail.project.id, {
+        manual_type: 'sit',
+        save_to_notes: false,
+        include_module_code_pages: false,
+        include_docx: false,
+        include_xlsx: true,
+      });
+      if (!res.xlsx_base64) {
+        get().showToast('err', '未生成 SIT Excel 文件');
+        return;
+      }
+      const binStr = atob(res.xlsx_base64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      triggerBlobDownload(blob, res.xlsx_filename || `${detail.project.name}_SIT测试报告.xlsx`);
+      get().showToast('ok', `已下载自动回填的 SIT 测试报告 ${res.xlsx_filename || ''}`);
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '导出 SIT 报告失败');
     }
   },
 

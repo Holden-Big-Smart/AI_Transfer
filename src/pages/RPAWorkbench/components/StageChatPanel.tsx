@@ -177,7 +177,13 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
     bridgeStatus,
     clientAgents,
     isProbingEnv,
+    isRunningOnAgent,
+    isReactLoopRunning,
+    sitExecutions,
+    isRunningSitSuite,
     runProjectEnvProbe,
+    runCurrentProjectOnAgent,
+    exportCurrentProjectDeliveryZip,
     snapshots,
     isRestoringSnapshot,
     fetchProjectSnapshots,
@@ -747,6 +753,81 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                 className="px-2 py-1 rounded border hover:border-blue-500 font-medium"
               >
                 代理中心
+              </button>
+            </div>
+          </div>
+        )}
+
+        {currentStage === 'debugging' && (
+          <div className="rounded-lg border border-violet-500/35 bg-violet-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
+            <div className="min-w-0">
+              <div className="font-semibold text-violet-300 truncate">
+                {clientAgents.length > 0
+                  ? `客户机在线 (${clientAgents.length}) · 自主模式: ${
+                      project?.autonomy_mode === 'full_auto' ? '全自动闭环' : '分段验证'
+                    }`
+                  : '未检测到在线客户机代理 · 可打开代理中心启动绿色脚本'}
+              </div>
+              <div style={{ color: 'var(--text-muted)' }} className="truncate">
+                支持一键直推原生工程、pythons.exe 试跑与 AI ReAct 自动诊断修复
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {clientAgents.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isRunningOnAgent || isReactLoopRunning}
+                  onClick={() =>
+                    void runCurrentProjectOnAgent({
+                      entryFlow: activeSubflow?.name || 'Main',
+                      requireDraftMail: true,
+                    })
+                  }
+                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-medium"
+                >
+                  {isRunningOnAgent ? '试跑中...' : '实机试跑'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenClientAgent?.()}
+                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                className="px-2 py-1 rounded border hover:border-violet-500 font-medium"
+              >
+                试跑 / ReAct 控制台
+              </button>
+            </div>
+          </div>
+        )}
+
+        {currentStage === 'delivery' && (
+          <div className="rounded-lg border border-sky-500/35 bg-sky-500/8 px-2.5 py-2 flex items-center justify-between gap-2 text-[10px]">
+            <div className="min-w-0">
+              <div className="font-semibold text-sky-300 truncate">
+                {sitExecutions[0]
+                  ? `最近 SIT：Pass ${sitExecutions[0].passed_cases}/${sitExecutions[0].total_cases} (${sitExecutions[0].status})`
+                  : '交付前可一键运行 SIT 自动测试并自动回填报告与证据包'}
+              </div>
+              <div style={{ color: 'var(--text-muted)' }} className="truncate">
+                支持采集截图/日志/Outlook草稿并自动填入 SIT .xlsx 与交付 .zip
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={isRunningSitSuite}
+                onClick={() => onOpenClientAgent?.()}
+                className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-medium"
+              >
+                {isRunningSitSuite ? 'SIT 中...' : 'SIT 测试与取证'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportCurrentProjectDeliveryZip()}
+                style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                className="px-2 py-1 rounded border hover:border-emerald-500 font-medium"
+              >
+                导出交付包
               </button>
             </div>
           </div>

@@ -4,6 +4,7 @@
 严格兼容 Python 3.8（仅使用 typing 泛型，纯标准库，零额外三方包）。
 """
 
+import base64
 import datetime
 import html
 import io
@@ -656,6 +657,7 @@ def _build_sit_report_data(
     configs: List[Dict[str, Any]],
     facts: Dict[str, Any],
     kb_pitfalls: Optional[List[Dict[str, Any]]] = None,
+    sit_execution: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """构建对标《SIT_测试报告_v2.0.xlsx》7 张工作表的结构化数据。"""
     proj_name = str(project.get("name") or "未命名 RPA 项目")
@@ -859,6 +861,86 @@ def _build_sit_report_data(
             "待拾取",
         ])
 
+    # 若存在最近一次实机 SIT 执行结果，则自动回填 Sheet 2 / Sheet 4 / Sheet 5
+    if isinstance(sit_execution, dict) and isinstance(sit_execution.get("results"), list):
+        probe_rep = project.get("env_probe_report") if isinstance(project.get("env_probe_report"), dict) else {}
+        if probe_rep.get("probed_at") and preconditions:
+            host_info = probe_rep.get("host") if isinstance(probe_rep.get("host"), dict) else {}
+            pro_chk = probe_rep.get("pro_dir_check") if isinstance(probe_rep.get("pro_dir_check"), dict) else {}
+            preconditions[0][2] = "是" if pro_chk.get("writable", True) else "否"
+            preconditions[0][3] = (
+                f"实机探针 {host_info.get('hostname') or '-'} ({probe_rep.get('probed_at')})："
+                f"writable={pro_chk.get('writable')}"
+            )
+
+        res_list = [r for r in sit_execution["results"] if isinstance(r, dict)]
+        by_spec: Dict[str, Dict[str, Any]] = {}
+        by_flow: Dict[str, Dict[str, Any]] = {}
+        for r in res_list:
+            s_ref = str(r.get("spec_ref") or "").strip().lower()
+            f_nm = str(r.get("flow_name") or "").strip().lower()
+            if s_ref:
+                by_spec[s_ref] = r
+            if f_nm and f_nm not in by_flow:
+                by_flow[f_nm] = r
+
+        auto_defects: List[List[str]] = []
+        bug_seq = 1
+        exec_date_fallback = str(sit_execution.get("created_at") or now_str)[:10]
+        agent_label = str(sit_execution.get("agent_id") or "")
+        executor_default = f"AI-Agent({agent_label})" if agent_label else "AI-Agent"
+
+        for tc in test_cases:
+            # tc: [0:序號, 1:流程編號, 2:流程名稱, 3:步驟, 4:預期, 5:規格依據, 6:優先級, 7:實際結果, 8:Pass/Fail, 9:測試人, 10:測試日期, 11:缺陷編號, 12:備註]
+            spec_k = str(tc[5] or "").strip().lower()
+            flow_k = str(tc[2] or "").strip().lower()
+            matched: Optional[Dict[str, Any]] = by_spec.get(spec_k) or by_flow.get(flow_k)
+            # 主干用例匹配（如 "<sf_name> 主干流程"）
+            if not matched and flow_k and f"{flow_k} 主干流程" == spec_k:
+                matched = by_flow.get(flow_k)
+            if not matched:
+                continue
+
+            verdict_raw = str(matched.get("status") or "").strip().lower()
+            if verdict_raw in ("pass", "passed", "success", "ok"):
+                verdict = "Pass"
+            elif verdict_raw in ("blocked", "block"):
+                verdict = "Blocked"
+            elif verdict_raw in ("fail", "failed", "error", "timeout"):
+                verdict = "Fail"
+            else:
+                verdict = ""
+
+            tc[7] = str(matched.get("actual_result") or "")[:350]
+            tc[8] = verdict
+            tc[9] = str(matched.get("executor") or executor_default)[:40]
+            tc[10] = str(matched.get("executed_at") or exec_date_fallback)[:10]
+            ev_names = [str(x) for x in (matched.get("evidence_names") or []) if x]
+            if ev_names:
+                tc[12] = f"实机证据: {', '.join(ev_names[:6])}"
+            if verdict in ("Fail", "Blocked"):
+                bug_id = f"BUG-{bug_seq:02d}"
+                bug_seq += 1
+                tc[11] = bug_id
+                auto_defects.append(
+                    [
+                        bug_id,
+                        str(tc[1] or tc[0]),
+                        f"[{tc[2]}] {tc[7] or '实机试跑失败'}",
+                        "高" if tc[6] == "高" else "中",
+                        tc[9],
+                        "待修复" if verdict == "Fail" else "阻塞",
+                        "待复测",
+                        str(matched.get("error_summary") or tc[12] or "")[:200],
+                    ]
+                )
+
+        if auto_defects:
+            padded: List[List[str]] = list(auto_defects)
+            for extra_i in range(len(padded) + 1, 7):
+                padded.append([f"BUG-{extra_i:02d}", "", "", "", "", "", "", ""])
+            defects = padded
+
     return {
         "meta": meta,
         "preconditions": preconditions,
@@ -921,8 +1003,14 @@ def _build_sit_report_md(sit_data: Dict[str, Any]) -> str:
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ])
     for code, fname in sit_data["summary_flows"]:
-        cnt = sum(1 for tc in sit_data["test_cases"] if tc[1] == code)
-        lines.append(f"| `{code}` | {_md_cell(fname)} | {cnt} | 0 | 0 | 0 | {cnt} | 0.0% |")
+        matched_rows = [tc for tc in sit_data["test_cases"] if tc[1] == code]
+        cnt = len(matched_rows)
+        p_cnt = sum(1 for tc in matched_rows if tc[8] == "Pass")
+        f_cnt = sum(1 for tc in matched_rows if tc[8] == "Fail")
+        b_cnt = sum(1 for tc in matched_rows if tc[8] == "Blocked")
+        u_cnt = max(0, cnt - p_cnt - f_cnt - b_cnt)
+        rate = (float(p_cnt) / float(cnt) * 100.0) if cnt > 0 else 0.0
+        lines.append(f"| `{code}` | {_md_cell(fname)} | {cnt} | {p_cnt} | {f_cnt} | {b_cnt} | {u_cnt} | {rate:.1f}% |")
     lines.append("")
 
     if sit_data["open_questions"]:
@@ -1219,6 +1307,7 @@ def generate_project_manual(
     include_module_code_pages: bool = True,
     custom_title: Optional[str] = None,
     manual_type: str = "user",
+    sit_execution: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """根据项目真实 IR / 模块 / 参数账本生成分受众（用户 / 测试 / 运维 / SIT 报告）交付物。"""
     mtype = (manual_type or "user").strip().lower()
@@ -1243,7 +1332,14 @@ def generate_project_manual(
         manual_markdown = _build_ops_manual_md(manual_title, now_str, project, subflows, configs, facts, kb_pitfalls=kb_pitfalls)
     else:
         sit_data = _build_sit_report_data(
-            manual_title, now_str, project, subflows, configs, facts, kb_pitfalls=kb_pitfalls
+            manual_title,
+            now_str,
+            project,
+            subflows,
+            configs,
+            facts,
+            kb_pitfalls=kb_pitfalls,
+            sit_execution=sit_execution,
         )
         manual_markdown = _build_sit_report_md(sit_data)
 
@@ -1801,6 +1897,7 @@ def build_delivery_zip_bytes(
     modules: List[Dict[str, Any]],
     ui_elements: Optional[List[Dict[str, Any]]] = None,
     kb_pitfalls: Optional[List[Dict[str, Any]]] = None,
+    sit_execution: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """将完整交付件打包为标准 UTF-8 .zip（config.ini + modules/*.py + flows/*.flow_copy.json + 4类手册/SIT报告 + README）。"""
     from app.rpa.flow_builder import compile_flow_ir
@@ -1852,6 +1949,7 @@ def build_delivery_zip_bytes(
         kb_pitfalls=kb_pitfalls,
         include_module_code_pages=False,
         manual_type="sit",
+        sit_execution=sit_execution,
     )
 
     user_docx = build_minimal_docx_bytes(user_bundle["title"], user_bundle["manual_markdown"])
@@ -1960,6 +2058,66 @@ def build_delivery_zip_bytes(
         for rel_path, content in native_files.items():
             zf.writestr(f"isearch_project/{safe_proj}/{rel_path}", content)
 
+        # 2.4c sit_evidence/* 实机自动化测试取证包（若已运行 M4 SIT 套件）
+        sit_readme_lines: List[str] = []
+        if isinstance(sit_execution, dict):
+            ev_obj = sit_execution.get("evidence") if isinstance(sit_execution.get("evidence"), dict) else {}
+            manifest_payload = {
+                "execution_id": sit_execution.get("id"),
+                "agent_id": sit_execution.get("agent_id"),
+                "status": sit_execution.get("status"),
+                "created_at": sit_execution.get("created_at"),
+                "summary": {
+                    "total_cases": sit_execution.get("total_cases"),
+                    "passed_cases": sit_execution.get("passed_cases"),
+                    "failed_cases": sit_execution.get("failed_cases"),
+                    "blocked_cases": sit_execution.get("blocked_cases"),
+                },
+                "results": sit_execution.get("results") or [],
+                "evidence_summary": ev_obj.get("summary") or {},
+                "outlook_drafts_note": ev_obj.get("outlook_drafts_note") or "",
+                "outlook_drafts": ev_obj.get("outlook_drafts") or [],
+            }
+            zf.writestr(
+                "sit_evidence/SIT_EVIDENCE_MANIFEST.json",
+                json.dumps(manifest_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+            final_shot_b64 = str(ev_obj.get("final_screenshot_b64") or "").strip()
+            if final_shot_b64:
+                try:
+                    zf.writestr("sit_evidence/sit_desktop_final.jpg", base64.b64decode(final_shot_b64))
+                except Exception:
+                    pass
+            written_ev_paths: set = {"sit_evidence/SIT_EVIDENCE_MANIFEST.json", "sit_evidence/sit_desktop_final.jpg"}
+            for ev_item in ev_obj.get("items") or []:
+                if not isinstance(ev_item, dict):
+                    continue
+                ev_name = _safe_zip_stem(str(ev_item.get("name") or "evidence"), "evidence")
+                b64_prev = str(ev_item.get("preview_b64") or "").strip()
+                excerpt_txt = str(ev_item.get("excerpt") or "")
+                if b64_prev:
+                    arc_img = f"sit_evidence/{ev_name}"
+                    if arc_img not in written_ev_paths:
+                        written_ev_paths.add(arc_img)
+                        try:
+                            zf.writestr(arc_img, base64.b64decode(b64_prev))
+                        except Exception:
+                            pass
+                elif excerpt_txt:
+                    arc_txt = f"sit_evidence/{ev_name}.excerpt.txt"
+                    if arc_txt not in written_ev_paths:
+                        written_ev_paths.add(arc_txt)
+                        zf.writestr(arc_txt, excerpt_txt.encode("utf-8"))
+
+            sit_readme_lines = [
+                "",
+                "四、最近一次实机 SIT 自动测试归档摘要",
+                f"  - 执行批次: {sit_execution.get('id') or '-'} ({sit_execution.get('created_at') or '-'})",
+                f"  - 执行客户机: {sit_execution.get('agent_id') or '-'} | 状态: {sit_execution.get('status')}",
+                f"  - 用例统计: Pass={sit_execution.get('passed_cases', 0)}, Fail={sit_execution.get('failed_cases', 0)}, Blocked={sit_execution.get('blocked_cases', 0)} / Total={sit_execution.get('total_cases', 0)}",
+                "  - 实测结论与截图/日志摘录已自动回填至 docs/*_SIT测试报告.xlsx 及 sit_evidence/ 目录。",
+            ]
+
         # 2.5 README_DELIVERY.txt
         cloud_vars = [
             f"  - {c.get('key_name')} ({c.get('description') or '云端凭据/变量'})"
@@ -1991,6 +2149,7 @@ def build_delivery_zip_bytes(
             "  1. 本交付包已对所有云端资产变量 (cloud_var) 做脱敏留空处理；",
             "  2. 正式运行前请在艺赛旗控制台补齐以下云端变量：",
             *(cloud_vars or ["  (当前项目未登记云端变量)"]),
+            *sit_readme_lines,
             "",
         ]
         zf.writestr("README_DELIVERY.txt", "\n".join(readme_lines).encode("utf-8"))

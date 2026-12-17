@@ -4,6 +4,7 @@ import type {
   CompileResult,
   DecompileResult,
   RpaActiveTaskState,
+  RpaAutonomyMode,
   RpaBridgeStatus,
   RpaClientAgentInfo,
   RpaConfigItem,
@@ -30,8 +31,12 @@ import type {
   RpaProjectEnvProbeResponse,
   RpaProjectSnapshotSummary,
   RpaProjectSummary,
+  RpaReactLoopEvent,
   RpaRequirementsLedger,
+  RpaRunOnAgentResponse,
+  RpaRunRecord,
   RpaServiceLogsResponse,
+  RpaSitExecutionRecord,
   RpaSseEvent,
   RpaStage,
   RpaSubflowIr,
@@ -70,9 +75,9 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return res.json();
 }
 
-async function consumeSseResponse(
+async function consumeSseResponse<T = RpaSseEvent>(
   res: Response,
-  onEvent: (evt: RpaSseEvent) => void
+  onEvent: (evt: T) => void
 ): Promise<void> {
   if (!res.body) {
     throw new Error('SSE 响应流为空');
@@ -97,7 +102,7 @@ async function consumeSseResponse(
         const jsonStr = line.slice(5).trim();
         if (!jsonStr) continue;
         try {
-          const evt = JSON.parse(jsonStr) as RpaSseEvent;
+          const evt = JSON.parse(jsonStr) as T;
           onEvent(evt);
         } catch {
           // ignore malformed chunk
@@ -209,6 +214,7 @@ export const rpaApi = {
       main_flow?: RpaMainFlow;
       sync_subflows?: boolean;
       target_agent_id?: string;
+      autonomy_mode?: RpaAutonomyMode;
       reset_conversation?: boolean;
     }
   ): Promise<{ project: RpaProjectSummary; subflows?: RpaSubflowItem[] }> =>
@@ -973,4 +979,102 @@ export const rpaApi = {
       headers: getAuthHeaders(),
       body: JSON.stringify(payload),
     }).then((res) => parseJsonResponse<RpaSyncToAgentResponse>(res)),
+
+  // ---------- M3 客户机实机试跑与 AI ReAct 自动修复 ----------
+
+  listRunRecords: (
+    projectId: string,
+    limit = 20
+  ): Promise<{ records: RpaRunRecord[] }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-records?limit=${limit}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ records: RpaRunRecord[] }>(res)),
+
+  runProjectOnAgent: (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      target_dir?: string;
+      entry_flow?: string;
+      timeout_seconds?: number;
+      preserve_config?: boolean;
+      force_when_studio_running?: boolean;
+      require_draft_mail?: boolean;
+    }
+  ): Promise<RpaRunOnAgentResponse> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-on-agent`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<RpaRunOnAgentResponse>(res)),
+
+  streamProjectReactLoop: async (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      target_dir?: string;
+      entry_flow?: string;
+      max_rounds?: number;
+      timeout_seconds?: number;
+      force_when_studio_running?: boolean;
+      require_draft_mail?: boolean;
+      engine?: RpaEngineMode;
+      model?: string;
+    },
+    onEvent: (evt: RpaReactLoopEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const res = await fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/react-loop`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+        signal,
+      }
+    );
+    if (!res.ok) {
+      await parseJsonResponse(res);
+    }
+    await consumeSseResponse<RpaReactLoopEvent>(res, onEvent);
+  },
+
+  // ---------- M4 SIT 自动化测试与实机取证 ----------
+
+  listSitExecutions: (
+    projectId: string,
+    limit = 10
+  ): Promise<{ executions: RpaSitExecutionRecord[] }> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/sit-executions?limit=${limit}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<{ executions: RpaSitExecutionRecord[] }>(res)),
+
+  runProjectSitSuite: (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      target_dir?: string;
+      case_scope?: 'all_subflows' | 'main_only';
+      timeout_seconds?: number;
+      require_draft_mail?: boolean;
+      collect_outlook_drafts?: boolean;
+      capture_final_screenshot?: boolean;
+      force_when_studio_running?: boolean;
+    }
+  ): Promise<{ ok: boolean; code?: string; message?: string; execution?: RpaSitExecutionRecord | null }> =>
+    fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-sit-suite`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) =>
+      parseJsonResponse<{ ok: boolean; code?: string; message?: string; execution?: RpaSitExecutionRecord | null }>(res)
+    ),
 };

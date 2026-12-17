@@ -78,7 +78,13 @@ from typing import Any, Dict
 
 class TaskProcessor:
     def execute(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        cfg_path = Path(str(params.get("config_path") or "config.ini"))
+        raw_cfg = str(params.get("config_path") or "config.ini")
+        cfg_path = Path(raw_cfg)
+        if not cfg_path.exists() and not cfg_path.is_absolute():
+            for alt in (Path("conf") / cfg_path.name, Path(__file__).resolve().parents[2] / "conf" / cfg_path.name):
+                if alt.exists():
+                    cfg_path = alt
+                    break
         if not cfg_path.exists():
             return {
                 "status": False,

@@ -2,19 +2,27 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
+  Bug,
   Camera,
   CheckCircle2,
   Download,
   FolderSync,
+  History,
+  Loader2,
   Monitor,
   Play,
   Radar,
   RefreshCw,
   Send,
+  ShieldCheck,
+  Square,
   Terminal,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
+import type { RpaAutonomyMode, RpaRunRecord, RpaSitExecutionRecord } from '../../../types/rpa';
 
 interface ClientAgentModalProps {
   open: boolean;
@@ -29,10 +37,25 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     isProbingEnv,
     isSyncingToAgent,
     lastProbeScreenshot,
+    runRecords,
+    isRunningOnAgent,
+    isReactLoopRunning,
+    reactLoopEvents,
+    sitExecutions,
+    isRunningSitSuite,
     fetchClientAgents,
     setSelectedAgentId,
     runProjectEnvProbe,
     syncCurrentProjectToAgent,
+    fetchRunRecords,
+    runCurrentProjectOnAgent,
+    startReactAutoFixLoop,
+    stopReactAutoFixLoop,
+    fetchSitExecutions,
+    runCurrentProjectSitSuite,
+    downloadBackfilledSitXlsx,
+    exportCurrentProjectDeliveryZip,
+    updateProjectMeta,
     downloadClientAgentPackage,
     sendChat,
   } = useRpaStore();
@@ -45,12 +68,25 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
   const [openStudioAfter, setOpenStudioAfter] = useState(false);
   const [showCliHelp, setShowCliHelp] = useState(false);
   const [lastSyncError, setLastSyncError] = useState<{ code?: string; message?: string } | null>(null);
+  const [entryFlowOverride, setEntryFlowOverride] = useState<{ projId: string; value: string } | null>(null);
+  const [maxReactRounds, setMaxReactRounds] = useState(3);
+  const [requireDraftMail, setRequireDraftMail] = useState(true);
+  const [selectedRecordId, setSelectedRecordId] = useState('');
+  const [sitScope, setSitScope] = useState<'all_subflows' | 'main_only'>('all_subflows');
+  const [collectOutlookDrafts, setCollectOutlookDrafts] = useState(true);
+  const [captureSitFinalShot, setCaptureSitFinalShot] = useState(true);
+
+  const projectId = detail?.project.id || '';
 
   useEffect(() => {
     if (open) {
       void fetchClientAgents();
+      if (projectId) {
+        void fetchRunRecords(projectId);
+        void fetchSitExecutions(projectId);
+      }
     }
-  }, [open, fetchClientAgents]);
+  }, [open, projectId, fetchClientAgents, fetchRunRecords, fetchSitExecutions]);
 
   if (!open) return null;
 
@@ -62,6 +98,29 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     syncDirOverride && syncDirOverride.projId === detail?.project.id
       ? syncDirOverride.value
       : detail?.project.pro_dir || '';
+  const entryFlow =
+    entryFlowOverride && entryFlowOverride.projId === detail?.project.id
+      ? entryFlowOverride.value
+      : 'Main';
+  const autonomyMode: RpaAutonomyMode =
+    detail?.project.autonomy_mode === 'full_auto' ? 'full_auto' : 'segmented';
+  const activeRunRecord: RpaRunRecord | null =
+    runRecords.find((r) => r.id === selectedRecordId) || runRecords[0] || null;
+  const latestSitExec: RpaSitExecutionRecord | null = sitExecutions[0] || null;
+
+  const handleRunSitSuite = async () => {
+    setLastSyncError(null);
+    await runCurrentProjectSitSuite({
+      agentId: activeAgent?.agent_id,
+      targetDir: syncTargetDir.trim() || detail?.project.pro_dir,
+      caseScope: sitScope,
+      timeoutSeconds: 120,
+      requireDraftMail,
+      collectOutlookDrafts,
+      captureFinalScreenshot: captureSitFinalShot,
+      forceWhenStudioRunning: false,
+    });
+  };
 
   const handleRunProbe = async () => {
     const apps = targetAppsInput
@@ -92,6 +151,60 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     if (res && !res.ok) {
       setLastSyncError({ code: res.code, message: res.message });
     }
+  };
+
+  const handleRunOnce = async () => {
+    setLastSyncError(null);
+    const res = await runCurrentProjectOnAgent({
+      agentId: activeAgent?.agent_id,
+      targetDir: syncTargetDir.trim() || detail?.project.pro_dir,
+      entryFlow,
+      timeoutSeconds: 120,
+      preserveConfig,
+      forceWhenStudioRunning: false,
+      requireDraftMail,
+    });
+    if (res?.record?.id) {
+      setSelectedRecordId(res.record.id);
+    }
+    if (res && !res.ok && res.phase === 'sync') {
+      setLastSyncError({ code: res.code, message: res.message });
+    }
+  };
+
+  const handleStartReactLoop = async () => {
+    setLastSyncError(null);
+    await startReactAutoFixLoop({
+      agentId: activeAgent?.agent_id,
+      targetDir: syncTargetDir.trim() || detail?.project.pro_dir,
+      entryFlow,
+      maxRounds: maxReactRounds,
+      timeoutSeconds: 120,
+      forceWhenStudioRunning: false,
+      requireDraftMail,
+    });
+  };
+
+  const handleSendRunErrorToAi = (rec: RpaRunRecord) => {
+    const stepText = rec.last_step
+      ? `${rec.last_step.flow || rec.entry_flow} / ${rec.last_step.node_id || '-'} (${rec.last_step.title || '-'})`
+      : '未捕获到具体节点';
+    const msg = [
+      `请分析以下【客户机 pythons.exe 实机试跑报错】并给出修复方案与补丁：`,
+      `- 入口流程: ${rec.entry_flow} | 状态: ${rec.status} | 退出码: ${rec.returncode} | 耗时: ${Math.round(rec.duration_ms)}ms`,
+      `- 最后执行步骤: ${stepText}`,
+      rec.traceback ? `\n### Traceback\n\`\`\`text\n${rec.traceback.slice(-3000)}\n\`\`\`` : '',
+      rec.stderr ? `\n### stderr\n\`\`\`text\n${rec.stderr.slice(-1500)}\n\`\`\`` : '',
+      rec.stdout ? `\n### stdout (末尾)\n\`\`\`text\n${rec.stdout.slice(-1500)}\n\`\`\`` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    onClose();
+    void sendChat({
+      message: msg,
+      confirmed: true,
+      overrideStage: 'debugging',
+    });
   };
 
   const handleSendProbeToAi = () => {
@@ -130,9 +243,9 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
           <div className="flex items-center gap-2.5 min-w-0">
             <Monitor size={18} className="text-emerald-400 shrink-0" />
             <div className="min-w-0">
-              <h3 className="text-sm font-bold truncate">客户机免安装绿色代理 & 实机环境探测中心 (M2)</h3>
+              <h3 className="text-sm font-bold truncate">客户机免安装代理 · 环境探测 · 实机试跑与 ReAct 自动修复中心 (M2/M3)</h3>
               <p style={{ color: 'var(--text-muted)' }} className="text-[11px] truncate">
-                直接基于艺赛旗自带 ISRPA\Python\pythons.exe 运行 · 零额外软件审批 · 支持实时环境探测与原生工程直推
+                直接基于艺赛旗自带 ISRPA\Python\pythons.exe 运行 · 支持原生工程直推、无头试跑取证与 AI 自动诊断修复闭环
               </p>
             </div>
           </div>
@@ -468,6 +581,543 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                       ? '检测到客户机 RPAStudio.exe 正在运行：请先在客户机保存当前流程并关闭设计器，再点「一键同步工程到客户机」。'
                       : lastSyncError.message}
                   </span>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 4. 实机试跑 & AI 自主 ReAct 自动诊断修复闭环 (M3) */}
+          {detail && (
+            <section
+              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+              className="rounded-xl border p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 font-semibold text-xs">
+                  <Bot size={14} className="text-violet-400" />
+                  <span>4. 实机试跑 &amp; AI 自主 ReAct 迭代修复闭环 (M3)</span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={!activeAgent || isRunningOnAgent || isReactLoopRunning}
+                    onClick={() => void handleRunOnce()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                  >
+                    {isRunningOnAgent ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                    <span>{isRunningOnAgent ? '试跑执行中...' : '单次实机试跑'}</span>
+                  </button>
+                  {isReactLoopRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => stopReactAutoFixLoop()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium"
+                    >
+                      <Square size={11} />
+                      <span>停止 ReAct 循环</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!activeAgent || isRunningOnAgent}
+                      onClick={() => void handleStartReactLoop()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                    >
+                      <Wrench size={12} />
+                      <span>启动 ReAct 自动修复</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void fetchRunRecords(detail.project.id)}
+                    style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] hover:border-violet-500"
+                  >
+                    <History size={11} />
+                    <span>刷新记录</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 自主程度与运行参数配置 */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+                    AI 开发自主程度开关
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void updateProjectMeta({ autonomy_mode: 'segmented' })}
+                      style={
+                        autonomyMode === 'segmented'
+                          ? undefined
+                          : { backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }
+                      }
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        autonomyMode === 'segmented'
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'hover:border-blue-500'
+                      }`}
+                    >
+                      分段验证 (complex)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void updateProjectMeta({ autonomy_mode: 'full_auto' })}
+                      style={
+                        autonomyMode === 'full_auto'
+                          ? undefined
+                          : { backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }
+                      }
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        autonomyMode === 'full_auto'
+                          ? 'bg-violet-600 border-violet-500 text-white'
+                          : 'hover:border-violet-500'
+                      }`}
+                    >
+                      全自动闭环 (simple)
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+                    试跑入口流程（支持单子流程分段验证）
+                  </label>
+                  <select
+                    value={entryFlow}
+                    onChange={(e) =>
+                      setEntryFlowOverride({ projId: detail.project.id, value: e.target.value })
+                    }
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-main)',
+                      color: 'var(--text-primary)',
+                    }}
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none focus:border-violet-500"
+                  >
+                    <option value="Main">Main（完整主干编排）</option>
+                    {detail.subflows.map((sf) => (
+                      <option key={sf.id} value={sf.name}>
+                        {sf.name}（[{sf.layer_code}] 单独试跑）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+                    ReAct 最大自愈轮次 (1~5)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={maxReactRounds}
+                      onChange={(e) => setMaxReactRounds(Number(e.target.value) || 3)}
+                      style={{
+                        backgroundColor: 'var(--bg-input)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-primary)',
+                      }}
+                      className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          最多 {n} 轮
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={requireDraftMail}
+                        onChange={(e) => setRequireDraftMail(e.target.checked)}
+                        className="rounded"
+                      />
+                      <ShieldCheck size={12} className="text-emerald-400 shrink-0" />
+                      <span>强制邮件草稿门控</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* 实时 ReAct 事件流 */}
+              {reactLoopEvents.length > 0 && (
+                <div
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                  className="rounded-lg border p-2.5 space-y-1.5 max-h-48 overflow-y-auto"
+                >
+                  <div className="text-[11px] font-semibold text-violet-300 flex items-center justify-between">
+                    <span>ReAct 自动修复实时时间轴</span>
+                    {isReactLoopRunning && (
+                      <span className="inline-flex items-center gap-1 text-emerald-400 text-[10px]">
+                        <Loader2 size={10} className="animate-spin" />
+                        闭环执行中...
+                      </span>
+                    )}
+                  </div>
+                  {reactLoopEvents.map((ev, idx) => (
+                    <div
+                      key={`${ev.type}_${ev.round_no || 0}_${idx}`}
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      className="border-l-2 pl-2 py-0.5 text-[11px]"
+                    >
+                      <div className="font-medium flex items-center gap-1.5">
+                        <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
+                          {ev.round_no ? `R${ev.round_no}` : 'INIT'} · {ev.type}
+                        </span>
+                        <span className="truncate">
+                          {ev.status_text || ev.message || (ev.type === 'ai_delta' ? 'AI 修复输出：' : '')}
+                        </span>
+                      </div>
+                      {ev.type === 'ai_delta' && ev.content && (
+                        <pre className="mt-1 whitespace-pre-wrap text-[10px] font-mono opacity-80 max-h-24 overflow-y-auto">
+                          {ev.content.slice(-800)}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* 历史试跑记录选择器与详情 */}
+              {runRecords.length > 0 && activeRunRecord && (
+                <div
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                  className="rounded-lg border p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          activeRunRecord.status === 'success'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : activeRunRecord.status === 'blocked'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        {activeRunRecord.status.toUpperCase()} · rc={activeRunRecord.returncode}
+                      </span>
+                      <select
+                        value={activeRunRecord.id}
+                        onChange={(e) => setSelectedRecordId(e.target.value)}
+                        style={{
+                          backgroundColor: 'var(--bg-input)',
+                          borderColor: 'var(--border-main)',
+                          color: 'var(--text-primary)',
+                        }}
+                        className="rounded border px-2 py-0.5 text-[11px] font-mono"
+                      >
+                        {runRecords.map((rec) => (
+                          <option key={rec.id} value={rec.id}>
+                            [{rec.status}] R{rec.round_no} {rec.entry_flow} ({Math.round(rec.duration_ms)}ms) ·{' '}
+                            {rec.created_at}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {activeRunRecord.status !== 'success' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSendRunErrorToAi(activeRunRecord)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium"
+                      >
+                        <Bug size={11} />
+                        <span>将本次报错发往对话排错</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {activeRunRecord.last_step && (activeRunRecord.last_step.node_id || activeRunRecord.last_step.flow) && (
+                    <div
+                      style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                      className="rounded border px-2.5 py-1.5 text-[11px] flex items-center gap-2 flex-wrap"
+                    >
+                      <span className="font-semibold text-cyan-300">最后到达步骤 [DCM_STEP]：</span>
+                      <span className="font-mono">
+                        {activeRunRecord.last_step.flow || '-'} / {activeRunRecord.last_step.node_id || '-'}
+                      </span>
+                      {activeRunRecord.last_step.title && (
+                        <span style={{ color: 'var(--text-muted)' }}>({activeRunRecord.last_step.title})</span>
+                      )}
+                    </div>
+                  )}
+
+                  {activeRunRecord.traceback && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-rose-300">异常堆栈 (Traceback)：</div>
+                      <pre className="rounded bg-black/50 border border-rose-500/35 p-2 text-[10.5px] font-mono text-rose-200 whitespace-pre-wrap max-h-40 overflow-y-auto">
+                        {activeRunRecord.traceback}
+                      </pre>
+                    </div>
+                  )}
+
+                  {(activeRunRecord.stdout || activeRunRecord.stderr) && (
+                    <details className="text-[11px]">
+                      <summary className="cursor-pointer font-medium select-none opacity-85 hover:opacity-100">
+                        查看 stdout / stderr 执行输出日志
+                      </summary>
+                      <div className="mt-1.5 space-y-1.5">
+                        {activeRunRecord.stdout && (
+                          <pre className="rounded bg-black/45 p-2 text-[10px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto">
+                            {activeRunRecord.stdout}
+                          </pre>
+                        )}
+                        {activeRunRecord.stderr && (
+                          <pre className="rounded bg-black/45 p-2 text-[10px] font-mono text-amber-200 whitespace-pre-wrap max-h-32 overflow-y-auto">
+                            {activeRunRecord.stderr}
+                          </pre>
+                        )}
+                      </div>
+                    </details>
+                  )}
+
+                  {activeRunRecord.evidence_files && activeRunRecord.evidence_files.length > 0 && (
+                    <div className="text-[11px] space-y-1">
+                      <div style={{ color: 'var(--text-muted)' }} className="font-medium">
+                        本次扫描到工作/证据文件 ({activeRunRecord.evidence_files.length})：
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeRunRecord.evidence_files.slice(0, 12).map((ef, i) => (
+                          <span
+                            key={`${ef.path || ef.name}_${i}`}
+                            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                            className="px-2 py-0.5 rounded border font-mono text-[10px]"
+                          >
+                            {ef.path || ef.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {activeRunRecord.screenshot_b64 && (
+                    <div className="space-y-1">
+                      <div style={{ color: 'var(--text-muted)' }} className="text-[11px] font-medium">
+                        失败现场客户机桌面截图：
+                      </div>
+                      <img
+                        src={`data:image/jpeg;base64,${activeRunRecord.screenshot_b64}`}
+                        alt="失败现场桌面截图"
+                        className="rounded-xl border border-rose-500/40 max-h-56 w-auto object-contain shadow-md"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 5. M4 SIT 自动化测试、实机取证与报告自动回填 */}
+          {detail && (
+            <section
+              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+              className="rounded-xl border p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 font-semibold text-xs">
+                  <CheckCircle2 size={14} className="text-sky-400" />
+                  <span>5. SIT 自动化测试、实机取证与报告自动回填 (M4)</span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={!activeAgent || isRunningSitSuite || isRunningOnAgent || isReactLoopRunning}
+                    onClick={() => void handleRunSitSuite()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                  >
+                    {isRunningSitSuite ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                    <span>{isRunningSitSuite ? '正在执行 SIT 与取证...' : '一键执行 SIT 测试 & 取证'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadBackfilledSitXlsx()}
+                    style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium hover:border-sky-500"
+                  >
+                    <Download size={12} />
+                    <span>下载 SIT 报告 (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void exportCurrentProjectDeliveryZip()}
+                    style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium hover:border-emerald-500"
+                  >
+                    <Download size={12} />
+                    <span>导出含证据交付包 (.zip)</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 flex-wrap text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span style={{ color: 'var(--text-muted)' }}>测试范围：</span>
+                  <select
+                    value={sitScope}
+                    onChange={(e) => setSitScope(e.target.value as 'all_subflows' | 'main_only')}
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-main)',
+                      color: 'var(--text-primary)',
+                    }}
+                    className="rounded-lg border px-2 py-1 text-[11px]"
+                  >
+                    <option value="all_subflows">逐子流程 + Main 全链路 + 安全合规</option>
+                    <option value="main_only">仅 Main 全链路 + 安全合规</option>
+                  </select>
+                </div>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={collectOutlookDrafts}
+                    onChange={(e) => setCollectOutlookDrafts(e.target.checked)}
+                    className="rounded"
+                  />
+                  <span>采集 Outlook 草稿箱验证留痕</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={captureSitFinalShot}
+                    onChange={(e) => setCaptureSitFinalShot(e.target.checked)}
+                    className="rounded"
+                  />
+                  <span>保留收尾桌面截图</span>
+                </label>
+              </div>
+
+              {latestSitExec && (
+                <div
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+                  className="rounded-lg border p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          latestSitExec.status === 'passed'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : latestSitExec.status === 'blocked'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                        }`}
+                      >
+                        SIT {latestSitExec.status.toUpperCase()}
+                      </span>
+                      <span className="text-[11px] font-medium">
+                        Pass {latestSitExec.passed_cases} / Fail {latestSitExec.failed_cases} / Blocked{' '}
+                        {latestSitExec.blocked_cases}（共 {latestSitExec.total_cases} 项 · 通过率{' '}
+                        {latestSitExec.total_cases > 0
+                          ? ((latestSitExec.passed_cases / latestSitExec.total_cases) * 100).toFixed(1)
+                          : '0.0'}
+                        %）
+                      </span>
+                    </div>
+                    <span style={{ color: 'var(--text-muted)' }} className="text-[10px] font-mono">
+                      {latestSitExec.agent_id} · {latestSitExec.created_at}
+                    </span>
+                  </div>
+
+                  {/* 逐条 SIT 用例实测结果 */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px] border-collapse">
+                      <thead>
+                        <tr style={{ color: 'var(--text-muted)', borderColor: 'var(--border-subtle)' }} className="border-b">
+                          <th className="py-1 pr-2">编号</th>
+                          <th className="py-1 pr-2">流程 / 规范项</th>
+                          <th className="py-1 pr-2">结论</th>
+                          <th className="py-1">实测结果说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {latestSitExec.results.map((r) => (
+                          <tr key={r.case_no} style={{ borderColor: 'var(--border-subtle)' }} className="border-b last:border-b-0">
+                            <td className="py-1 pr-2 font-mono text-[10px] whitespace-nowrap">{r.case_no}</td>
+                            <td className="py-1 pr-2 font-medium whitespace-nowrap">{r.flow_name}</td>
+                            <td className="py-1 pr-2 whitespace-nowrap">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  r.status === 'Pass'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : r.status === 'Blocked'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                            <td className="py-1 opacity-90">{r.actual_result}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* 实机取证详情（Outlook 草稿 + 文件摘录 + 截图） */}
+                  {latestSitExec.evidence && (
+                    <div className="space-y-2 pt-1">
+                      {latestSitExec.evidence.outlook_drafts_note && (
+                        <div style={{ color: 'var(--text-muted)' }} className="text-[11px]">
+                          Outlook 草稿验证：{latestSitExec.evidence.outlook_drafts_note}
+                        </div>
+                      )}
+                      {latestSitExec.evidence.outlook_drafts && latestSitExec.evidence.outlook_drafts.length > 0 && (
+                        <div className="space-y-1">
+                          {latestSitExec.evidence.outlook_drafts.slice(0, 5).map((d, idx) => (
+                            <div
+                              key={`${d.subject}_${idx}`}
+                              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                              className="rounded border px-2.5 py-1 text-[10.5px]"
+                            >
+                              <span className="font-semibold text-sky-300">{d.subject || '(无主题)'}</span>
+                              <span style={{ color: 'var(--text-muted)' }}> · 收件人: {d.to || '-'}</span>
+                              {d.saved_msg_rel_path && (
+                                <span className="ml-2 font-mono text-[10px] text-emerald-400">[{d.saved_msg_rel_path}]</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {latestSitExec.evidence.items && latestSitExec.evidence.items.length > 0 && (
+                        <details className="text-[11px]">
+                          <summary className="cursor-pointer font-medium select-none opacity-85 hover:opacity-100">
+                            查看采集证据文件 ({latestSitExec.evidence.items.length} 项：截图 / 日志 / CSV / 邮件)
+                          </summary>
+                          <div className="mt-2 space-y-2">
+                            {latestSitExec.evidence.items.map((it, idx) => (
+                              <div
+                                key={`${it.rel_path}_${idx}`}
+                                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                                className="rounded border p-2 space-y-1"
+                              >
+                                <div className="flex items-center justify-between text-[10.5px] font-mono">
+                                  <span>
+                                    [{it.kind}] {it.rel_path}
+                                  </span>
+                                  <span style={{ color: 'var(--text-muted)' }}>{it.size} B</span>
+                                </div>
+                                {it.preview_b64 && (
+                                  <img
+                                    src={`data:${it.mime_type || 'image/jpeg'};base64,${it.preview_b64}`}
+                                    alt={it.name}
+                                    className="rounded border border-gray-700/60 max-h-44 w-auto object-contain"
+                                  />
+                                )}
+                                {it.excerpt && (
+                                  <pre className="rounded bg-black/45 p-1.5 text-[10px] whitespace-pre-wrap max-h-32 overflow-y-auto">
+                                    {it.excerpt}
+                                  </pre>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </section>

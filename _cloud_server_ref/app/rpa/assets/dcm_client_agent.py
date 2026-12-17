@@ -18,6 +18,7 @@
 import argparse
 import asyncio
 import base64
+import configparser
 import ctypes
 from datetime import datetime
 import getpass
@@ -711,6 +712,417 @@ def run_python_snippet(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Di
                 pass
 
 
+_STEP_LINE_RE = re.compile(r"\[DCM_STEP\]\s*Flow:([^,\r\n]+),Node:([^,\r\n]+),Title:(.*)")
+
+
+def _check_mail_draft_safety(project_dir: str) -> Optional[str]:
+    """核验 [mail] send_mode 是否为 draft（若为 send 或其它非 draft 值，返回阻断说明）。"""
+    for cand in (
+        os.path.join(project_dir, "conf", "config.ini"),
+        os.path.join(project_dir, "config.ini"),
+    ):
+        if not os.path.isfile(cand):
+            continue
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(cand, encoding="utf-8")
+        except Exception:
+            try:
+                parser.read(cand, encoding="gbk")
+            except Exception:
+                continue
+        if parser.has_option("mail", "send_mode"):
+            mode_val = str(parser.get("mail", "send_mode") or "").strip().lower()
+            if mode_val and mode_val != "draft":
+                return (
+                    f"检测到 {os.path.basename(cand)} 中 [mail] send_mode={mode_val}（非 draft），"
+                    "为防止自动化试跑误发真实客户邮件已被安全门控拦截。如需试跑请保持 send_mode = draft 或关闭草稿强制门控。"
+                )
+    return None
+
+
+def _extract_traceback(text: str) -> str:
+    marker = "Traceback (most recent call last):"
+    idx = (text or "").rfind(marker)
+    if idx == -1:
+        return ""
+    return (text[idx:] or "").strip()[:8000]
+
+
+def run_project_on_client(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """使用 ISRPA pythons.exe 无头试跑 codes/Main.py（支持全流程 Main 或单个子流程，含步骤定位、失败截图与取证扫描）。"""
+    target_dir = str(params.get("target_dir") or "").strip()
+    entry_flow = str(params.get("entry_flow") or "Main").strip() or "Main"
+    timeout_sec = max(5, min(int(params.get("timeout_seconds") or 120), 300))
+    enforce_mail_draft = bool(
+        params.get("require_draft_mail")
+        if "require_draft_mail" in params
+        else params.get("enforce_mail_draft", True)
+    )
+    capture_on_failure = bool(
+        params.get("capture_screenshot_on_fail")
+        if "capture_screenshot_on_fail" in params
+        else params.get("capture_on_failure", True)
+    )
+
+    if not target_dir:
+        return {"ok": False, "code": "MISSING_TARGET_DIR", "message": "缺少 target_dir 目标工程路径"}
+    abs_target = os.path.abspath(target_dir)
+    main_py = os.path.join(abs_target, "codes", "Main.py")
+    if not os.path.isfile(main_py):
+        return {
+            "ok": False,
+            "code": "MISSING_MAIN_PY",
+            "message": f"未找到可执行入口 {main_py}，请先点击「同步工程到客户机」",
+        }
+
+    if enforce_mail_draft:
+        block_msg = _check_mail_draft_safety(abs_target)
+        if block_msg:
+            return {"ok": False, "code": "MAIL_SEND_MODE_BLOCKED", "message": block_msg}
+
+    isrpa = detect_isrpa_installation(custom_isrpa_dir)
+    py_exe = isrpa.get("python_exe") or sys.executable
+    codes_dir = os.path.join(abs_target, "codes")
+
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    prev_pp = env.get("PYTHONPATH") or ""
+    env["PYTHONPATH"] = codes_dir + (os.pathsep + prev_pp if prev_pp else "")
+
+    started_wall = time.time()
+    t0 = time.monotonic()
+    returncode = -1
+    stdout_txt = ""
+    stderr_txt = ""
+    timed_out = False
+
+    try:
+        proc = subprocess.run(
+            [py_exe, "-u", main_py, "--flow", entry_flow],
+            cwd=abs_target,
+            env=env,
+            capture_output=True,
+            timeout=timeout_sec,
+            **_win_subprocess_kwargs(),
+        )
+        returncode = int(proc.returncode)
+        stdout_txt = (proc.stdout or b"").decode("utf-8", errors="replace")[:24000]
+        stderr_txt = (proc.stderr or b"").decode("utf-8", errors="replace")[:12000]
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        returncode = -1
+        stdout_txt = (exc.stdout or b"").decode("utf-8", errors="replace")[:24000] if isinstance(exc.stdout, bytes) else ""
+        stderr_txt = ((exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else "") + f"\n[DCM_TIMEOUT] 实机试跑超时（>{timeout_sec}s）"
+    except Exception as exc:
+        returncode = -1
+        stderr_txt = f"拉起试跑进程异常: {exc}"
+
+    duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
+
+    executed_steps: List[Dict[str, str]] = []
+    for ln in stdout_txt.splitlines():
+        m = _STEP_LINE_RE.search(ln)
+        if m:
+            executed_steps.append(
+                {
+                    "flow": m.group(1).strip(),
+                    "node_id": m.group(2).strip(),
+                    "title": m.group(3).strip(),
+                }
+            )
+    last_step = executed_steps[-1] if executed_steps else None
+    tb_text = _extract_traceback(stderr_txt) or _extract_traceback(stdout_txt)
+
+    screenshot_obj: Optional[Dict[str, Any]] = None
+    windows_snapshot: List[Dict[str, Any]] = []
+    if returncode != 0 and capture_on_failure:
+        shot = capture_desktop_screenshot(max_width=1440, quality=75)
+        if shot.get("ok"):
+            screenshot_obj = shot
+        windows_snapshot = inspect_visible_windows(limit=25)
+
+    evidence_files: List[Dict[str, Any]] = []
+    for sub_rel in ("sit_evidence", "work_data", "screenshots"):
+        scan_dir = os.path.join(abs_target, sub_rel)
+        if not os.path.isdir(scan_dir):
+            continue
+        for root_walk, _dirs, files in os.walk(scan_dir):
+            for fn in files:
+                fp = os.path.join(root_walk, fn)
+                try:
+                    st = os.stat(fp)
+                    if st.st_mtime >= started_wall - 1.5:
+                        rel_p = os.path.relpath(fp, abs_target).replace("\\", "/")
+                        evidence_files.append(
+                            {
+                                "name": fn,
+                                "path": rel_p,
+                                "rel_path": rel_p,
+                                "kind": _classify_evidence_kind(fn),
+                                "size": int(st.st_size),
+                                "mtime": int(st.st_mtime),
+                            }
+                        )
+                except Exception:
+                    continue
+                if len(evidence_files) >= 40:
+                    break
+            if len(evidence_files) >= 40:
+                break
+
+    ok_flag = returncode == 0 and not timed_out
+    shot_b64 = str((screenshot_obj or {}).get("image_base64") or "")
+    return {
+        "ok": ok_flag,
+        "code": "OK" if ok_flag else ("TIMEOUT" if timed_out else "RUNTIME_ERROR"),
+        "entry_flow": entry_flow,
+        "target_dir": abs_target,
+        "python_exe": py_exe,
+        "returncode": returncode,
+        "duration_ms": duration_ms,
+        "executed_steps": executed_steps[-60:],
+        "last_step": last_step,
+        "stdout": stdout_txt,
+        "stderr": stderr_txt,
+        "traceback": tb_text,
+        "screenshot": screenshot_obj,
+        "screenshot_b64": shot_b64,
+        "visible_windows": windows_snapshot,
+        "evidence_files": evidence_files,
+    }
+
+
+def _classify_evidence_kind(filename: str) -> str:
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+        return "screenshot"
+    if ext in (".log", ".txt"):
+        return "log"
+    if ext in (".msg", ".eml"):
+        return "mail_msg"
+    if ext in (".csv", ".json", ".xlsx", ".xls"):
+        return "data"
+    return "other"
+
+
+def _encode_image_preview_b64(file_path: str, max_width: int = 1280, max_bytes: int = 350 * 1024) -> Tuple[str, str]:
+    """将证据图片压缩编码为 <=350KB JPEG Base64（无 PIL 时小图原样降级）。"""
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(file_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            if max_width > 0 and w > max_width:
+                ratio = float(max_width) / float(w)
+                rgb = rgb.resize((max_width, max(1, int(h * ratio))))
+            for qual in (75, 55, 40):
+                out_buf = io.BytesIO()
+                rgb.save(out_buf, format="JPEG", quality=qual, optimize=True)
+                raw = out_buf.getvalue()
+                if len(raw) <= max_bytes or qual == 40:
+                    return base64.b64encode(raw).decode("ascii"), "image/jpeg"
+    except Exception:
+        pass
+    try:
+        with open(file_path, "rb") as rf:
+            raw = rf.read(max_bytes + 1)
+        if len(raw) <= max_bytes:
+            mime = "image/png" if ext == ".png" else ("image/bmp" if ext == ".bmp" else "image/jpeg")
+            return base64.b64encode(raw).decode("ascii"), mime
+    except Exception:
+        pass
+    return "", ""
+
+
+def _read_text_excerpt(file_path: str, tail_mode: bool = False, limit: int = 4000) -> str:
+    data = b""
+    try:
+        with open(file_path, "rb") as rf:
+            if tail_mode:
+                rf.seek(0, os.SEEK_END)
+                sz = rf.tell()
+                rf.seek(max(0, sz - limit * 3), os.SEEK_SET)
+            data = rf.read(limit * 3)
+    except Exception:
+        return ""
+    for enc in ("utf-8", "gbk", "latin-1"):
+        try:
+            txt = data.decode(enc)
+            return txt[-limit:] if tail_mode else txt[:limit]
+        except Exception:
+            continue
+    return data.decode("utf-8", errors="replace")[:limit]
+
+
+def _collect_outlook_drafts_readonly(abs_target: str, limit: int = 10) -> Tuple[List[Dict[str, Any]], str]:
+    """仅只读探查已打开 Outlook 实例的草稿箱（olFolderDrafts=16），避免弹窗阻塞。"""
+    if not sys.platform.startswith("win"):
+        return [], "非 Windows 环境跳过 Outlook 草稿采集"
+    try:
+        import win32com.client  # type: ignore
+    except Exception:
+        return [], "未安装 win32com，跳过 Outlook 草稿采集"
+
+    try:
+        app = win32com.client.GetActiveObject("Outlook.Application")
+    except Exception:
+        return [], "未检测到运行中的 OUTLOOK.EXE 实例，跳过草稿箱采集"
+
+    drafts_list: List[Dict[str, Any]] = []
+    saved_dir = os.path.join(abs_target, "sit_evidence", "outlook_drafts")
+    try:
+        ns = app.GetNamespace("MAPI")
+        folder = ns.GetDefaultFolder(16)  # olFolderDrafts
+        items = folder.Items
+        try:
+            items.Sort("[CreationTime]", True)
+        except Exception:
+            pass
+        cnt = int(getattr(items, "Count", 0) or 0)
+        for idx in range(1, min(cnt, limit) + 1):
+            try:
+                it = items.Item(idx)
+                subj = str(getattr(it, "Subject", "") or "")
+                to_addr = str(getattr(it, "To", "") or "")
+                cc_addr = str(getattr(it, "CC", "") or "")
+                ctime = str(getattr(it, "CreationTime", "") or "")
+                body_prev = str(getattr(it, "Body", "") or "").strip()[:300]
+                msg_rel = ""
+                if idx <= 3:
+                    try:
+                        os.makedirs(saved_dir, exist_ok=True)
+                        msg_name = f"draft_{idx:02d}.msg"
+                        msg_abs = os.path.join(saved_dir, msg_name)
+                        it.SaveAs(msg_abs, 3)  # olMSG
+                        msg_rel = os.path.relpath(msg_abs, abs_target).replace("\\", "/")
+                    except Exception:
+                        msg_rel = ""
+                drafts_list.append(
+                    {
+                        "subject": subj,
+                        "to": to_addr,
+                        "cc": cc_addr,
+                        "created_at": ctime,
+                        "body_preview": body_prev,
+                        "saved_msg_rel_path": msg_rel,
+                    }
+                )
+            except Exception:
+                continue
+        return drafts_list, f"已从草稿箱采集 {len(drafts_list)} 封邮件草稿"
+    except Exception as exc:
+        return drafts_list, f"读取 Outlook 草稿箱异常: {exc}"
+
+
+def collect_sit_evidence(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """在客户机采集 SIT 实机证据（截图/日志/CSV或JSON摘录/.msg或.eml邮件/Outlook草稿/桌面收尾截图）。"""
+    _ = custom_isrpa_dir
+    target_dir = str(params.get("target_dir") or "").strip()
+    if not target_dir:
+        return {"ok": False, "code": "MISSING_TARGET_DIR", "message": "缺少 target_dir 目标工程路径"}
+    abs_target = os.path.abspath(target_dir)
+    if not os.path.isdir(abs_target):
+        return {"ok": False, "code": "DIR_NOT_FOUND", "message": f"工程目录不存在: {abs_target}"}
+
+    since_ts = float(params.get("since_ts") or 0.0)
+    include_outlook = bool(params.get("include_outlook_drafts", True))
+    capture_final = bool(params.get("capture_final_screenshot", True))
+    max_files = max(1, min(int(params.get("max_files") or 30), 60))
+
+    final_shot_b64 = ""
+    if capture_final:
+        shot = capture_desktop_screenshot(max_width=1440, quality=75)
+        if shot.get("ok") and shot.get("image_base64"):
+            final_shot_b64 = str(shot["image_base64"])
+            try:
+                ev_dir = os.path.join(abs_target, "sit_evidence")
+                os.makedirs(ev_dir, exist_ok=True)
+                with open(os.path.join(ev_dir, "sit_desktop_final.jpg"), "wb") as wf:
+                    wf.write(base64.b64decode(final_shot_b64.encode("ascii")))
+            except Exception:
+                pass
+
+    outlook_drafts: List[Dict[str, Any]] = []
+    outlook_note = "已跳过 Outlook 草稿采集"
+    if include_outlook:
+        outlook_drafts, outlook_note = _collect_outlook_drafts_readonly(abs_target, limit=10)
+
+    candidates: List[Tuple[float, str, str, int]] = []
+    scan_dirs = ("sit_evidence", "work_data", "screenshots", "logs", "output")
+    for sub_rel in scan_dirs:
+        scan_root = os.path.join(abs_target, sub_rel)
+        if not os.path.isdir(scan_root):
+            continue
+        for root_walk, _dirs, files in os.walk(scan_root):
+            for fn in files:
+                fp = os.path.join(root_walk, fn)
+                try:
+                    st = os.stat(fp)
+                    if since_ts > 0.0 and st.st_mtime < (since_ts - 2.0):
+                        continue
+                    rel_p = os.path.relpath(fp, abs_target).replace("\\", "/")
+                    candidates.append((float(st.st_mtime), fp, rel_p, int(st.st_size)))
+                except Exception:
+                    continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    candidates = candidates[:max_files]
+
+    items: List[Dict[str, Any]] = []
+    counts: Dict[str, int] = {
+        "total": 0,
+        "screenshot": 0,
+        "log": 0,
+        "mail_msg": 0,
+        "data": 0,
+        "other": 0,
+        "outlook_drafts": len(outlook_drafts),
+    }
+
+    for mtime_val, fp, rel_p, sz in candidates:
+        fn = os.path.basename(fp)
+        kind = _classify_evidence_kind(fn)
+        counts["total"] += 1
+        counts[kind] = counts.get(kind, 0) + 1
+
+        entry: Dict[str, Any] = {
+            "name": fn,
+            "rel_path": rel_p,
+            "kind": kind,
+            "size": sz,
+            "mtime": int(mtime_val),
+        }
+        if kind == "screenshot":
+            b64, mime = _encode_image_preview_b64(fp)
+            if b64:
+                entry["preview_b64"] = b64
+                entry["mime_type"] = mime
+        elif kind == "log":
+            entry["excerpt"] = _read_text_excerpt(fp, tail_mode=True, limit=4000)
+        elif kind == "mail_msg":
+            if os.path.splitext(fn)[1].lower() == ".eml":
+                entry["excerpt"] = _read_text_excerpt(fp, tail_mode=False, limit=2000)
+        elif kind == "data":
+            if os.path.splitext(fn)[1].lower() in (".csv", ".json"):
+                entry["excerpt"] = _read_text_excerpt(fp, tail_mode=False, limit=2000)
+        items.append(entry)
+
+    return {
+        "ok": True,
+        "target_dir": abs_target,
+        "collected_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "summary": counts,
+        "items": items,
+        "outlook_drafts": outlook_drafts,
+        "outlook_drafts_note": outlook_note,
+        "final_screenshot_b64": final_shot_b64,
+    }
+
+
 def execute_rpc_action(
     action: str,
     params: Optional[Dict[str, Any]] = None,
@@ -736,6 +1148,10 @@ def execute_rpc_action(
             return open_studio(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "sync_project":
             return sync_native_project_zip(p, custom_isrpa_dir=custom_isrpa_dir)
+        if act == "run_project":
+            return run_project_on_client(p, custom_isrpa_dir=custom_isrpa_dir)
+        if act == "collect_sit_evidence":
+            return collect_sit_evidence(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "list_dir":
             return list_directory(p)
         if act == "run_python":
@@ -824,6 +1240,8 @@ async def _serve_once(
                 "studio_status",
                 "open_studio",
                 "sync_project",
+                "run_project",
+                "collect_sit_evidence",
                 "list_dir",
                 "run_python",
             ],

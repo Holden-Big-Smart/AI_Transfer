@@ -69,8 +69,64 @@ def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         "main_flow": main_flow if isinstance(main_flow, dict) else {},
         "env_probe_report": env_probe_report if isinstance(env_probe_report, dict) else {},
         "target_agent_id": str(row["target_agent_id"] or "") if "target_agent_id" in keys else "",
+        "autonomy_mode": (
+            str(row["autonomy_mode"] or "segmented") if "autonomy_mode" in keys else "segmented"
+        ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_run_record(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        last_step = json.loads(row["last_step_json"] or "{}")
+    except Exception:
+        last_step = {}
+    try:
+        evidence_files = json.loads(row["evidence_files_json"] or "[]")
+    except Exception:
+        evidence_files = []
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "agent_id": row["agent_id"],
+        "entry_flow": row["entry_flow"],
+        "autonomy_mode": row["autonomy_mode"],
+        "round_no": int(row["round_no"] or 1),
+        "status": row["status"],
+        "returncode": int(row["returncode"] if row["returncode"] is not None else -1),
+        "last_step": last_step if isinstance(last_step, dict) else None,
+        "stdout": row["stdout_text"],
+        "stderr": row["stderr_text"],
+        "traceback": row["traceback_text"],
+        "screenshot_b64": row["screenshot_b64"],
+        "evidence_files": evidence_files if isinstance(evidence_files, list) else [],
+        "duration_ms": float(row["duration_ms"] or 0.0),
+        "created_at": row["created_at"],
+    }
+
+
+def _row_to_sit_execution(row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        results = json.loads(row["results_json"] or "[]")
+    except Exception:
+        results = []
+    try:
+        evidence = json.loads(row["evidence_json"] or "{}")
+    except Exception:
+        evidence = {}
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "agent_id": row["agent_id"],
+        "status": row["status"],
+        "total_cases": int(row["total_cases"] or 0),
+        "passed_cases": int(row["passed_cases"] or 0),
+        "failed_cases": int(row["failed_cases"] or 0),
+        "blocked_cases": int(row["blocked_cases"] or 0),
+        "results": results if isinstance(results, list) else [],
+        "evidence": evidence if isinstance(evidence, dict) else {},
+        "created_at": row["created_at"],
     }
 
 

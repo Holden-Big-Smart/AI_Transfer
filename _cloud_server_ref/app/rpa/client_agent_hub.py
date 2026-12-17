@@ -23,6 +23,8 @@ ALLOWED_RPC_ACTIONS = {
     "studio_status",
     "open_studio",
     "sync_project",
+    "run_project",
+    "collect_sit_evidence",
     "list_dir",
     "run_python",
 }
@@ -292,7 +294,7 @@ class ClientAgentHub:
                     ensure_ascii=False,
                 ),
             )
-            deadline = time.monotonic() + max(5, min(int(timeout or 60), 180))
+            deadline = time.monotonic() + max(5, min(int(timeout or 60), 330))
             while time.monotonic() < deadline:
                 msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.5)
                 if not msg:

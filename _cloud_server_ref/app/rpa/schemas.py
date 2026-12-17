@@ -69,6 +69,7 @@ class UpdateProjectRequest(BaseModel):
         description="为 True 时同步从数据库删除已在 main_flow 中移除的子流程",
     )
     target_agent_id: Optional[str] = Field(default=None, max_length=128)
+    autonomy_mode: Optional[str] = Field(default=None, max_length=32)
     reset_conversation: bool = Field(default=False)
 
 
@@ -91,6 +92,32 @@ class SyncProjectToAgentRequest(BaseModel):
     preserve_config: bool = Field(default=True)
     force_when_studio_running: bool = Field(default=False)
     open_studio_after: bool = Field(default=False)
+
+
+class RunProjectOnAgentRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    target_dir: Optional[str] = Field(default=None, max_length=255)
+    entry_flow: str = Field(default="Main", max_length=128)
+    sync_before_run: bool = Field(default=True)
+    preserve_config: bool = Field(default=True)
+    force_when_studio_running: bool = Field(default=False)
+    enforce_mail_draft: bool = Field(default=True)
+    capture_on_failure: bool = Field(default=True)
+    timeout_seconds: int = Field(default=120, ge=5, le=300)
+
+
+class ReactAutoFixRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    target_dir: Optional[str] = Field(default=None, max_length=255)
+    entry_flow: str = Field(default="Main", max_length=128)
+    autonomy_mode: str = Field(default="segmented", description="segmented | full_auto")
+    max_rounds: int = Field(default=3, ge=1, le=5)
+    enforce_mail_draft: bool = Field(default=True)
+    preserve_config: bool = Field(default=True)
+    force_when_studio_running: bool = Field(default=False)
+    timeout_seconds: int = Field(default=120, ge=5, le=300)
+    engine: str = Field(default="auto", description="auto | agy | fallback")
+    model: Optional[str] = Field(default=None, max_length=128)
 
 
 class CompileMainRequest(BaseModel):
@@ -290,6 +317,17 @@ class TestModelProviderRequest(BaseModel):
     extra_headers: Dict[str, str] = Field(default_factory=dict)
 
 
+class RunSitSuiteRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    target_dir: Optional[str] = Field(default=None, max_length=255)
+    case_scope: str = Field(default="all_subflows", max_length=32)
+    timeout_seconds: int = Field(default=120, ge=15, le=300)
+    require_draft_mail: bool = True
+    collect_outlook_drafts: bool = True
+    capture_final_screenshot: bool = True
+    force_when_studio_running: bool = False
+
+
 __all__ = [
     "CompileRequest",
     "DecompileRequest",
@@ -318,5 +356,8 @@ __all__ = [
     "ClientAgentRpcRequest",
     "ProjectEnvProbeRequest",
     "SyncProjectToAgentRequest",
+    "RunProjectOnAgentRequest",
+    "ReactAutoFixRequest",
+    "RunSitSuiteRequest",
     "export_flow_ir_json_schema",
 ]

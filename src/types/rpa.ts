@@ -103,7 +103,7 @@ export interface RpaProjectEnvProbeResponse {
   } | null;
 }
 
-export interface RpaSyncToAgentResponse {
+export type RpaSyncToAgentResponse = {
   ok: boolean;
   agent_id: string;
   code?: string;
@@ -115,6 +115,135 @@ export interface RpaSyncToAgentResponse {
   project_pro_path?: string;
   studio_running?: boolean;
   studio_opened?: boolean;
+};
+
+export type RpaAutonomyMode = 'segmented' | 'full_auto';
+
+export interface RpaRunLastStep {
+  flow?: string;
+  node_id?: string;
+  title?: string;
+}
+
+export interface RpaRunRecord {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  entry_flow: string;
+  autonomy_mode: RpaAutonomyMode | string;
+  round_no: number;
+  status: 'success' | 'error' | 'timeout' | 'blocked';
+  returncode: number;
+  last_step?: RpaRunLastStep | null;
+  stdout: string;
+  stderr: string;
+  traceback: string;
+  screenshot_b64: string;
+  evidence_files: Array<{ name?: string; path?: string; size?: number }>;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface RpaRunOnAgentResponse {
+  ok: boolean;
+  phase: 'sync' | 'run';
+  agent_id: string;
+  target_dir: string;
+  code?: string;
+  message?: string;
+  sync?: RpaSyncToAgentResponse;
+  run?: Record<string, unknown> | null;
+  record?: RpaRunRecord | null;
+}
+
+export interface RpaReactLoopEvent {
+  type:
+    | 'react_start'
+    | 'round_start'
+    | 'run_result'
+    | 'react_blocked'
+    | 'diagnosing'
+    | 'ai_delta'
+    | 'patched'
+    | 'react_done'
+    | 'react_error';
+  project_id?: string;
+  round_no?: number;
+  max_rounds?: number;
+  entry_flow?: string;
+  autonomy_mode?: string;
+  model_label?: string;
+  status_text?: string;
+  ok?: boolean;
+  phase?: string;
+  code?: string;
+  status?: string;
+  message?: string;
+  target_subflow?: string;
+  last_step?: RpaRunLastStep | null;
+  content?: string;
+  snapshot_id?: string;
+  message_id?: string;
+  applied?: Record<string, unknown>;
+  sync_manifest?: Record<string, unknown>;
+  quality_check?: RpaQualityCheckResult | null;
+  record?: RpaRunRecord | null;
+}
+
+export interface RpaSitCaseResult {
+  case_no: string;
+  flow_name: string;
+  spec_ref: string;
+  status: 'Pass' | 'Fail' | 'Blocked' | string;
+  actual_result: string;
+  error_summary?: string;
+  duration_ms: number;
+  executor: string;
+  executed_at: string;
+  evidence_names?: string[];
+}
+
+export interface RpaSitEvidenceItem {
+  name: string;
+  rel_path: string;
+  kind: 'screenshot' | 'log' | 'mail_msg' | 'data' | 'other' | string;
+  size: number;
+  mtime?: number;
+  preview_b64?: string;
+  mime_type?: string;
+  excerpt?: string;
+}
+
+export interface RpaSitOutlookDraft {
+  subject: string;
+  to: string;
+  cc?: string;
+  created_at?: string;
+  body_preview?: string;
+  saved_msg_rel_path?: string;
+}
+
+export interface RpaSitExecutionRecord {
+  id: string;
+  project_id: string;
+  agent_id: string;
+  status: 'passed' | 'failed' | 'blocked' | string;
+  total_cases: number;
+  passed_cases: number;
+  failed_cases: number;
+  blocked_cases: number;
+  results: RpaSitCaseResult[];
+  evidence?: {
+    ok?: boolean;
+    collected_at?: string;
+    summary?: Record<string, number>;
+    items?: RpaSitEvidenceItem[];
+    outlook_drafts?: RpaSitOutlookDraft[];
+    outlook_drafts_note?: string;
+    final_screenshot_b64?: string;
+    message?: string;
+  };
+  created_at: string;
 }
 
 export type RpaConfigKind = 'config_ini' | 'cloud_var' | 'node_ptag' | 'self_var';
@@ -209,6 +338,7 @@ export interface RpaProjectSummary {
   main_flow?: RpaMainFlow;
   env_probe_report?: RpaEnvProbeReport;
   target_agent_id?: string;
+  autonomy_mode?: RpaAutonomyMode;
   subflow_count?: number;
   module_count?: number;
   created_at: string;

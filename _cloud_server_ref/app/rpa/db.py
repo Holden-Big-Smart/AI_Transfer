@@ -179,6 +179,49 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # 10. M3 实机试跑与 ReAct 闭环运行记录表
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_run_records (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL DEFAULT '',
+            entry_flow TEXT NOT NULL DEFAULT 'Main',
+            autonomy_mode TEXT NOT NULL DEFAULT 'segmented',
+            round_no INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'error',
+            returncode INTEGER NOT NULL DEFAULT -1,
+            last_step_json TEXT NOT NULL DEFAULT '{}',
+            stdout_text TEXT NOT NULL DEFAULT '',
+            stderr_text TEXT NOT NULL DEFAULT '',
+            traceback_text TEXT NOT NULL DEFAULT '',
+            screenshot_b64 TEXT NOT NULL DEFAULT '',
+            evidence_files_json TEXT NOT NULL DEFAULT '[]',
+            duration_ms REAL NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # 11. M4 SIT 自动化测试与实机取证归档表
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_sit_executions (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'passed',
+            total_cases INTEGER NOT NULL DEFAULT 0,
+            passed_cases INTEGER NOT NULL DEFAULT 0,
+            failed_cases INTEGER NOT NULL DEFAULT 0,
+            blocked_cases INTEGER NOT NULL DEFAULT 0,
+            results_json TEXT NOT NULL DEFAULT '[]',
+            evidence_json TEXT NOT NULL DEFAULT '{}',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
     # 常用查询索引
     for idx_sql in (
         "CREATE INDEX IF NOT EXISTS idx_rpa_projects_owner ON rpa_projects(owner_user_id, updated_at DESC)",
@@ -191,14 +234,17 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_rpa_kb_assets_layer_status ON rpa_kb_assets(layer, status, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_model_providers_owner ON rpa_model_providers(owner_user_id, enabled, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_snapshots_proj ON rpa_project_snapshots(project_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_run_records_proj ON rpa_run_records(project_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_sit_exec_proj ON rpa_sit_executions(project_id, created_at DESC)",
     ):
         cursor.execute(idx_sql)
 
-    # 幂等增量列迁移：支持 Main 主编排画布、子流程入出参契约与 M2 目标客户机环境探测报告
+    # 幂等增量列迁移：支持 Main 主编排画布、子流程入出参契约、M2 环境探测与 M3 自主模式开关
     for alter_sql in (
         "ALTER TABLE rpa_projects ADD COLUMN main_flow_json TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE rpa_projects ADD COLUMN env_probe_report_json TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE rpa_projects ADD COLUMN target_agent_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE rpa_projects ADD COLUMN autonomy_mode TEXT NOT NULL DEFAULT 'segmented'",
         "ALTER TABLE rpa_subflows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_subflows ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE rpa_subflows ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '[]'",
