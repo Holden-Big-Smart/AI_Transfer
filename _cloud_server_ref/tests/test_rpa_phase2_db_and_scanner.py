@@ -110,7 +110,7 @@ class TestRPAPhase2Backend(unittest.TestCase):
         sk = build_default_skeleton("测试项目")
         self.assertEqual([s["layer_code"] for s in sk["subflows"]], ["00", "01", "02", "98", "99"])
         self.assertGreaterEqual(len(sk["configs"]), 5)
-        self.assertEqual(len(sk["modules"]), 2)
+        self.assertEqual(len(sk["modules"]), 3)
         for sf in sk["subflows"]:
             self.assertFalse(sf["name"][0].isdigit(), f"子流程不能数字开头: {sf['name']}")
             self.assertTrue(sf["name"].startswith("sf_"))

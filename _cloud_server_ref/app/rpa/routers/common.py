@@ -31,6 +31,8 @@ from app.rpa.secret_crypto import decrypt_secret
 from app.rpa.skeleton import (
     build_default_main_flow,
     ensure_subflow_start_node,
+    normalize_config_filename,
+    normalize_flow_edges_pins,
     normalize_subflow_name,
 )
 from app.utils.security import is_any_admin
@@ -56,6 +58,8 @@ def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         env_probe_report = json.loads(raw_probe or "{}")
     except Exception:
         env_probe_report = {}
+    raw_cfg_fname = str(row["config_filename"] or "").strip() if "config_filename" in keys else ""
+    cfg_fname = normalize_config_filename(str(row["name"] or ""), raw_cfg_fname)
     return {
         "id": row["id"],
         "owner_user_id": row["owner_user_id"],
@@ -63,6 +67,7 @@ def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         "name": row["name"],
         "description": row["description"],
         "pro_dir": row["pro_dir"],
+        "config_filename": cfg_fname,
         "stage": row["stage"],
         "agy_conversation_id": row["agy_conversation_id"],
         "requirements_ledger": ledger,
@@ -71,6 +76,12 @@ def _row_to_project(row: sqlite3.Row) -> Dict[str, Any]:
         "target_agent_id": str(row["target_agent_id"] or "") if "target_agent_id" in keys else "",
         "autonomy_mode": (
             str(row["autonomy_mode"] or "segmented") if "autonomy_mode" in keys else "segmented"
+        ),
+        "run_engine": (
+            str(row["run_engine"] or "studio") if "run_engine" in keys else "studio"
+        ),
+        "studio_reload_mode": (
+            str(row["studio_reload_mode"] or "manual_prompt") if "studio_reload_mode" in keys else "manual_prompt"
         ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -324,6 +335,7 @@ def _ensure_main_flow(
                     "data_contract": str(e.get("data_contract") or ""),
                 }
             )
+    edges = normalize_flow_edges_pins(nodes, edges)
     return {"nodes": nodes, "edges": edges}
 
 

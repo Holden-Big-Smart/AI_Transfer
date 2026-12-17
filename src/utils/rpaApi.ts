@@ -9,9 +9,11 @@ import type {
   RpaClientAgentInfo,
   RpaConfigItem,
   RpaConfigKind,
+  RpaConsoleAssetsTodo,
   RpaCustomModelProvider,
   RpaEngineMode,
   RpaExecutionMode,
+  RpaFetchStudioLogResponse,
   RpaKbAsset,
   RpaKbLayer,
   RpaKbQualityGate,
@@ -32,13 +34,18 @@ import type {
   RpaProjectSnapshotSummary,
   RpaProjectSummary,
   RpaReactLoopEvent,
+  RpaRefChunkHit,
+  RpaRefDocItem,
   RpaRequirementsLedger,
+  RpaRunEngine,
   RpaRunOnAgentResponse,
   RpaRunRecord,
   RpaServiceLogsResponse,
   RpaSitExecutionRecord,
   RpaSseEvent,
   RpaStage,
+  RpaStudioReloadMode,
+  RpaStudioRunMode,
   RpaSubflowIr,
   RpaSubflowItem,
   RpaSubflowParamContract,
@@ -190,6 +197,7 @@ export const rpaApi = {
     name: string;
     description?: string;
     pro_dir?: string;
+    config_filename?: string;
   }): Promise<RpaProjectDetail> =>
     fetch(`${API_BASE_URL}/api/rpa/projects`, {
       method: 'POST',
@@ -215,6 +223,9 @@ export const rpaApi = {
       sync_subflows?: boolean;
       target_agent_id?: string;
       autonomy_mode?: RpaAutonomyMode;
+      config_filename?: string;
+      run_engine?: RpaRunEngine;
+      studio_reload_mode?: RpaStudioReloadMode;
       reset_conversation?: boolean;
     }
   ): Promise<{ project: RpaProjectSummary; subflows?: RpaSubflowItem[] }> =>
@@ -938,7 +949,11 @@ export const rpaApi = {
     ),
 
   downloadClientAgentPackage: async (): Promise<{ blob: Blob; filename: string }> => {
-    const res = await fetch(`${API_BASE_URL}/api/rpa/client-agents/download-package`, {
+    const loc = typeof window !== 'undefined' ? window.location : null;
+    const isLocalHost =
+      !loc || loc.hostname === 'localhost' || loc.hostname === '127.0.0.1';
+    const qs = !isLocalHost && loc?.origin ? `?origin=${encodeURIComponent(loc.origin)}` : '';
+    const res = await fetch(`${API_BASE_URL}/api/rpa/client-agents/download-package${qs}`, {
       method: 'GET',
       headers: getAuthHeaders(false),
     });
@@ -971,6 +986,7 @@ export const rpaApi = {
       target_dir?: string;
       preserve_config?: boolean;
       force_when_studio_running?: boolean;
+      auto_reload_studio?: boolean;
       open_studio_after?: boolean;
     }
   ): Promise<RpaSyncToAgentResponse> =>
@@ -980,7 +996,7 @@ export const rpaApi = {
       body: JSON.stringify(payload),
     }).then((res) => parseJsonResponse<RpaSyncToAgentResponse>(res)),
 
-  // ---------- M3 客户机实机试跑与 AI ReAct 自动修复 ----------
+  // ---------- M3 / M5 客户机实机试跑（设计器原生 / 无头）与 AI ReAct 自动修复 ----------
 
   listRunRecords: (
     projectId: string,
@@ -1003,7 +1019,10 @@ export const rpaApi = {
       timeout_seconds?: number;
       preserve_config?: boolean;
       force_when_studio_running?: boolean;
+      auto_reload_studio?: boolean;
       require_draft_mail?: boolean;
+      run_engine?: RpaRunEngine;
+      studio_run_mode?: RpaStudioRunMode;
     }
   ): Promise<RpaRunOnAgentResponse> =>
     fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-on-agent`, {
@@ -1021,7 +1040,10 @@ export const rpaApi = {
       max_rounds?: number;
       timeout_seconds?: number;
       force_when_studio_running?: boolean;
+      auto_reload_studio?: boolean;
       require_draft_mail?: boolean;
+      run_engine?: RpaRunEngine;
+      studio_run_mode?: RpaStudioRunMode;
       engine?: RpaEngineMode;
       model?: string;
     },
@@ -1043,7 +1065,7 @@ export const rpaApi = {
     await consumeSseResponse<RpaReactLoopEvent>(res, onEvent);
   },
 
-  // ---------- M4 SIT 自动化测试与实机取证 ----------
+  // ---------- M4 / M5 SIT 自动化测试、日志回传与控制台资产清单 ----------
 
   listSitExecutions: (
     projectId: string,
@@ -1068,6 +1090,8 @@ export const rpaApi = {
       collect_outlook_drafts?: boolean;
       capture_final_screenshot?: boolean;
       force_when_studio_running?: boolean;
+      auto_reload_studio?: boolean;
+      run_engine?: RpaRunEngine;
     }
   ): Promise<{ ok: boolean; code?: string; message?: string; execution?: RpaSitExecutionRecord | null }> =>
     fetch(`${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/run-sit-suite`, {
@@ -1077,4 +1101,71 @@ export const rpaApi = {
     }).then((res) =>
       parseJsonResponse<{ ok: boolean; code?: string; message?: string; execution?: RpaSitExecutionRecord | null }>(res)
     ),
+
+  getConsoleAssetsTodo: (projectId: string): Promise<RpaConsoleAssetsTodo> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/console-assets-todo`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    ).then((res) => parseJsonResponse<RpaConsoleAssetsTodo>(res)),
+
+  fetchLatestStudioLog: (
+    projectId: string,
+    payload: {
+      agent_id?: string;
+      entry_flow?: string;
+      capture_screenshot?: boolean;
+    }
+  ): Promise<RpaFetchStudioLogResponse> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/fetch-studio-log`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    ).then((res) => parseJsonResponse<RpaFetchStudioLogResponse>(res)),
+
+  // ---------- M5 官方参考手册 & ubpa SDK 扩展知识库 ----------
+
+  listRefDocs: (): Promise<{ docs: RpaRefDocItem[] }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/ref-docs`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ docs: RpaRefDocItem[] }>(res)),
+
+  searchRefDocs: (
+    q: string,
+    docType = '',
+    topK = 8
+  ): Promise<{ hits: RpaRefChunkHit[]; total: number }> => {
+    const qs = new URLSearchParams({ q, doc_type: docType, top_k: String(topK) }).toString();
+    return fetch(`${API_BASE_URL}/api/rpa/kb/ref-docs/search?${qs}`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ hits: RpaRefChunkHit[]; total: number }>(res));
+  },
+
+  importRefDoc: (payload: {
+    source_key?: string;
+    title: string;
+    doc_type?: string;
+    version?: string;
+    filename?: string;
+    content_base64?: string;
+    content_text?: string;
+  }): Promise<{ ok: boolean; doc: RpaRefDocItem }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/ref-docs/import`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
+    }).then((res) => parseJsonResponse<{ ok: boolean; doc: RpaRefDocItem }>(res)),
+
+  deleteRefDoc: (docId: string): Promise<{ ok: boolean }> =>
+    fetch(`${API_BASE_URL}/api/rpa/kb/ref-docs/${encodeURIComponent(docId)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    }).then((res) => parseJsonResponse<{ ok: boolean }>(res)),
 };

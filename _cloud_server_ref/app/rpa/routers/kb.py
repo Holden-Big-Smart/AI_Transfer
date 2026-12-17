@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """RPA 知识库（L1~L5）CRUD、版本 Diff、项目沉淀与一键复用路由（Python 3.8 兼容）。"""
 
+import base64
 import json
 import uuid
 from typing import Any, Dict, List, Optional
@@ -30,10 +31,20 @@ from app.rpa.routers.common import (
     _row_to_ui_element,
     _upsert_kb_asset_record,
 )
+from app.rpa.ref_knowledge import (
+    delete_ref_doc,
+    list_ref_docs,
+    parse_docx_to_ref_chunks,
+    parse_markdown_to_ref_chunks,
+    parse_ubpa_catalog_to_ref_chunks,
+    search_ref_chunks,
+    upsert_ref_doc,
+)
 from app.rpa.schemas import (
     ApplyKbAssetRequest,
     CreateKbAssetRequest,
     ImportLegacyKbRequest,
+    ImportRefDocRequest,
     ParseComponentFlowCopyRequest,
     PromoteProjectToKbRequest,
     UpdateKbAssetRequest,
@@ -585,5 +596,123 @@ def apply_kb_asset_to_project(
         )
         conn.commit()
         return {"ok": True, "applied": applied_detail}
+    finally:
+        conn.close()
+
+
+# ---------- M5：官方参考手册 & ubpa SDK 扩展知识库 ----------
+
+
+@kb_router.get("/kb/ref-docs")
+def list_kb_ref_docs(
+    _: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """列出已入库的官方参考文档（APAStudio 手册、ubpa SDK 字典等）。"""
+    conn = get_db()
+    try:
+        return {"docs": list_ref_docs(conn)}
+    finally:
+        conn.close()
+
+
+@kb_router.get("/kb/ref-docs/search")
+def search_kb_ref_docs(
+    q: str = "",
+    doc_type: str = "",
+    top_k: int = 8,
+    _: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """检索官方参考文档与 ubpa SDK 接口切片。"""
+    conn = get_db()
+    try:
+        hits = search_ref_chunks(conn, query=q, doc_type_filter=doc_type, top_k=top_k)
+        return {"hits": hits, "total": len(hits)}
+    finally:
+        conn.close()
+
+
+@kb_router.post("/kb/ref-docs/import")
+def import_kb_ref_doc(
+    req: ImportRefDocRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """上传并切片入库（或按 source_key 覆盖更新）官方 .docx 手册、ubpa_sdk_catalog.json 或 .md/.txt 文档。"""
+    fname = (req.filename or req.title or "reference").strip()
+    lower_fn = fname.lower()
+    raw_bytes: Optional[bytes] = None
+    if req.content_base64:
+        b64_clean = req.content_base64.strip()
+        if "," in b64_clean and b64_clean.startswith("data:"):
+            b64_clean = b64_clean.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(b64_clean)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Base64 解码失败: {exc}")
+
+    chunks: List[Dict[str, Any]] = []
+    detected_type = (req.doc_type or "docx_manual").strip()
+
+    if lower_fn.endswith(".docx") or (detected_type == "docx_manual" and raw_bytes is not None and not lower_fn.endswith((".md", ".txt", ".json"))):
+        if raw_bytes is None:
+            raise HTTPException(status_code=400, detail="导入 .docx 需要提供 content_base64")
+        try:
+            chunks = parse_docx_to_ref_chunks(raw_bytes, source_name=req.title)
+            detected_type = "docx_manual"
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"解析 .docx 失败: {exc}")
+    elif lower_fn.endswith(".json") or detected_type == "ubpa_sdk":
+        json_text = req.content_text or (raw_bytes.decode("utf-8", errors="replace") if raw_bytes is not None else "")
+        if not json_text.strip():
+            raise HTTPException(status_code=400, detail="导入 ubpa SDK JSON 内容不能为空")
+        try:
+            parsed_obj = json.loads(json_text)
+            chunks = parse_ubpa_catalog_to_ref_chunks(parsed_obj, source_name=req.title)
+            detected_type = "ubpa_sdk"
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"解析 ubpa SDK JSON 失败: {exc}")
+    else:
+        md_text = req.content_text or (raw_bytes.decode("utf-8", errors="replace") if raw_bytes is not None else "")
+        if not md_text.strip():
+            raise HTTPException(status_code=400, detail="导入文本内容不能为空")
+        chunks = parse_markdown_to_ref_chunks(md_text, source_name=req.title)
+        detected_type = "markdown"
+
+    if not chunks:
+        raise HTTPException(status_code=400, detail="未能从文档中解析出有效文本切片")
+
+    skey = (req.source_key or "").strip() or (
+        "ubpa_sdk_catalog"
+        if detected_type == "ubpa_sdk"
+        else ("apa_studio_manual" if detected_type == "docx_manual" and "apa" in fname.lower() else fname)
+    )
+    operator = str(current_user.get("name") or current_user.get("username") or "")
+    conn = get_db()
+    try:
+        doc = upsert_ref_doc(
+            conn=conn,
+            source_key=skey,
+            title=req.title.strip(),
+            doc_type=detected_type,
+            version=req.version.strip() or "1.0",
+            chunks=chunks,
+            updated_by=operator,
+        )
+        return {"ok": True, "doc": doc}
+    finally:
+        conn.close()
+
+
+@kb_router.delete("/kb/ref-docs/{doc_id}")
+def remove_kb_ref_doc(
+    doc_id: str,
+    _: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """删除指定的官方参考文档及其检索切片。"""
+    conn = get_db()
+    try:
+        deleted = delete_ref_doc(conn, doc_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="参考文档不存在")
+        return {"ok": True}
     finally:
         conn.close()

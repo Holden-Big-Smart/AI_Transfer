@@ -12,7 +12,11 @@ from fastapi.responses import Response, StreamingResponse
 from app.config import get_rpa_bridge_token
 from app.database import get_db
 from app.rpa.agy_parser import export_flow_ir_json_schema
-from app.rpa.client_agent_hub import build_client_agent_package_zip, client_agent_hub
+from app.rpa.client_agent_hub import (
+    build_client_agent_package_zip,
+    client_agent_hub,
+    resolve_public_client_agent_ws_url,
+)
 from app.rpa.debug_slicer import slice_debug_context
 from app.rpa.flow_builder import HardcodeBlockedError, compile_flow_ir
 from app.rpa.flow_decompiler import decompile_flow_copy
@@ -109,16 +113,19 @@ async def list_rpa_client_agents(
 @bridge_router.get("/client-agents/download-package")
 async def download_client_agent_package(
     request: Request,
+    origin: Optional[str] = None,
     _: Dict[str, Any] = Depends(require_member),
 ) -> Response:
     """打包可直接在客户机解压双击启动的免安装绿色代理压缩包 (.zip)。"""
     token = get_rpa_bridge_token()
     if not token:
         raise HTTPException(status_code=503, detail="服务端未配置 RPA_BRIDGE_TOKEN")
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").lower()
-    ws_scheme = "wss" if proto == "https" else "ws"
-    host = (request.headers.get("host") or request.url.netloc or "www.dacsmy.online:8443").strip()
-    server_ws_url = f"{ws_scheme}://{host}/api/rpa/ws/client-agent"
+    server_ws_url = resolve_public_client_agent_ws_url(
+        headers=request.headers,
+        url_scheme=request.url.scheme or "https",
+        url_netloc=request.url.netloc or "",
+        origin_param=origin,
+    )
     zip_bytes = build_client_agent_package_zip(server_ws_url=server_ws_url, token=token)
     return Response(
         content=zip_bytes,

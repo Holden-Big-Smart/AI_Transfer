@@ -254,12 +254,12 @@ class TestMilestone1NativeAndSync(unittest.TestCase):
         self.assertIn("codes/modules/__init__.py", files)
         self.assertIn("codes/modules/config_loader.py", files)
         self.assertIn("codes/modules/resources/elements.json", files)
-        self.assertIn("conf/config.ini", files)
+        self.assertIn("conf/netdowndemo_config.ini", files)
 
         pro_json = json.loads(files["Project.pro"].decode("utf-8"))
         self.assertEqual(pro_json["ProInfo"]["ProStudio"], STUDIO_VERSION)
         mod_names = {m["name"] for m in pro_json["SeqPythonModuleList"]}
-        self.assertEqual(mod_names, {"config_loader", "post_hooks"})
+        self.assertEqual(mod_names, {"config_loader", "post_hooks", "error_handler"})
 
         seq_tag_by_name = {s["seq"]: s["seqtag"] for s in pro_json["SequenceList"]}
         self.assertIn("Main", seq_tag_by_name)
@@ -286,7 +286,7 @@ class TestMilestone1NativeAndSync(unittest.TestCase):
         for call_node in subflow_calls:
             self.assertIn(call_node["NodeUI"]["NodePTag"], all_seqtags)
 
-        ini_txt = files["conf/config.ini"].decode("utf-8")
+        ini_txt = files["conf/netdowndemo_config.ini"].decode("utf-8")
         self.assertIn("[mail]", ini_txt)
         self.assertIn("send_mode = draft", ini_txt)
         self.assertIn("EB.DEMO@ebhk.com", ini_txt)

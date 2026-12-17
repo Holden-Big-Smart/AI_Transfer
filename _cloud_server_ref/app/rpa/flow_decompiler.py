@@ -238,6 +238,13 @@ def _extract_node_params(ir_type: str, subtype: str, node_ui: Dict[str, Any], no
         params["var_name"] = unwrap_val(ep_ctrl.get("EP_CONTROL_NAME"))
         params["timeout"] = unwrap_val(ep_input.get("EP_INPUT_EDIT_TimeOut"))
 
+    elif ir_type == "cloud_download_file":
+        params["file_name"] = unwrap_val(ep_ctrl.get("EPC_path"))
+        params["down_path"] = unwrap_val(ep_ctrl.get("EPC_down_path"))
+        params["owner_scope"] = unwrap_val(ep_ctrl.get("EPC_is_overwrite"))
+        params["is_lasted"] = unwrap_val(ep_ctrl.get("EPC_is_lasted")) or "True"
+        params["whether_overwrite"] = unwrap_val(ep_ctrl.get("EPC_whether_overwrite")) or "True"
+
     elif ir_type == "driver_input":
         params["text"] = unwrap_val(ep_ctrl.get("EP_CONTROL_TEXT"))
         if "EP_INTERVAL_TIME" in ep_win:

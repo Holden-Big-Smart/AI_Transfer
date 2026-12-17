@@ -2,11 +2,14 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
   Bug,
   Camera,
   CheckCircle2,
+  Copy,
   Download,
+  FileText,
   FolderSync,
   History,
   Loader2,
@@ -22,7 +25,14 @@ import {
   X,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
-import type { RpaAutonomyMode, RpaRunRecord, RpaSitExecutionRecord } from '../../../types/rpa';
+import type {
+  RpaAutonomyMode,
+  RpaRunEngine,
+  RpaRunRecord,
+  RpaSitExecutionRecord,
+  RpaStudioReloadMode,
+  RpaStudioRunMode,
+} from '../../../types/rpa';
 
 interface ClientAgentModalProps {
   open: boolean;
@@ -55,9 +65,13 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     runCurrentProjectSitSuite,
     downloadBackfilledSitXlsx,
     exportCurrentProjectDeliveryZip,
+    consoleAssetsTodo,
+    loadConsoleAssetsTodo,
+    fetchLatestStudioLog,
     updateProjectMeta,
     downloadClientAgentPackage,
     sendChat,
+    showToast,
   } = useRpaStore();
 
   const [targetAppsInput, setTargetAppsInput] = useState('OUTLOOK.EXE, EXCEL.EXE, ADSR');
@@ -75,6 +89,10 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
   const [sitScope, setSitScope] = useState<'all_subflows' | 'main_only'>('all_subflows');
   const [collectOutlookDrafts, setCollectOutlookDrafts] = useState(true);
   const [captureSitFinalShot, setCaptureSitFinalShot] = useState(true);
+  const [configFilenameOverride, setConfigFilenameOverride] = useState<{ projId: string; value: string } | null>(null);
+  const [studioRunMode, setStudioRunMode] = useState<RpaStudioRunMode>('auto');
+  const [isFetchingStudioLog, setIsFetchingStudioLog] = useState(false);
+  const [isLoadingTodo, setIsLoadingTodo] = useState(false);
 
   const projectId = detail?.project.id || '';
 
@@ -104,6 +122,15 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       : 'Main';
   const autonomyMode: RpaAutonomyMode =
     detail?.project.autonomy_mode === 'full_auto' ? 'full_auto' : 'segmented';
+  const runEngine: RpaRunEngine =
+    detail?.project.run_engine === 'headless' ? 'headless' : 'studio';
+  const studioReloadMode: RpaStudioReloadMode =
+    detail?.project.studio_reload_mode === 'auto_reload' ? 'auto_reload' : 'manual_prompt';
+  const autoReloadStudio = studioReloadMode === 'auto_reload';
+  const configFilename =
+    configFilenameOverride && configFilenameOverride.projId === detail?.project.id
+      ? configFilenameOverride.value
+      : detail?.project.config_filename || '';
   const activeRunRecord: RpaRunRecord | null =
     runRecords.find((r) => r.id === selectedRecordId) || runRecords[0] || null;
   const latestSitExec: RpaSitExecutionRecord | null = sitExecutions[0] || null;
@@ -119,6 +146,8 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       collectOutlookDrafts,
       captureFinalScreenshot: captureSitFinalShot,
       forceWhenStudioRunning: false,
+      autoReloadStudio,
+      runEngine,
     });
   };
 
@@ -146,6 +175,7 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       targetDir: syncTargetDir.trim() || detail?.project.pro_dir,
       preserveConfig,
       forceWhenStudioRunning: false,
+      autoReloadStudio,
       openStudioAfter,
     });
     if (res && !res.ok) {
@@ -162,7 +192,10 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       timeoutSeconds: 120,
       preserveConfig,
       forceWhenStudioRunning: false,
+      autoReloadStudio,
       requireDraftMail,
+      runEngine,
+      studioRunMode,
     });
     if (res?.record?.id) {
       setSelectedRecordId(res.record.id);
@@ -181,8 +214,46 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
       maxRounds: maxReactRounds,
       timeoutSeconds: 120,
       forceWhenStudioRunning: false,
+      autoReloadStudio,
       requireDraftMail,
+      runEngine,
+      studioRunMode,
     });
+  };
+
+  const handleFetchLatestStudioLog = async () => {
+    setIsFetchingStudioLog(true);
+    try {
+      const res = await fetchLatestStudioLog({
+        agentId: activeAgent?.agent_id,
+        entryFlow,
+        captureScreenshot: true,
+      });
+      if (res?.record?.id) {
+        setSelectedRecordId(res.record.id);
+      }
+    } finally {
+      setIsFetchingStudioLog(false);
+    }
+  };
+
+  const handleLoadConsoleTodo = async () => {
+    setIsLoadingTodo(true);
+    try {
+      await loadConsoleAssetsTodo();
+    } finally {
+      setIsLoadingTodo(false);
+    }
+  };
+
+  const handleCopyTodoMd = async () => {
+    if (!consoleAssetsTodo?.markdown) return;
+    try {
+      await navigator.clipboard.writeText(consoleAssetsTodo.markdown);
+      showToast('ok', '已复制《APA Console 上线资产清单》到剪贴板');
+    } catch {
+      showToast('err', '复制失败，请手动选中文本复制');
+    }
   };
 
   const handleSendRunErrorToAi = (rec: RpaRunRecord) => {
@@ -302,14 +373,34 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
             {showCliHelp && (
               <div
                 style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-main)' }}
-                className="rounded-lg border p-3 font-mono text-[11px] space-y-1 text-emerald-300 overflow-x-auto"
+                className="rounded-lg border p-3 font-mono text-[11px] space-y-2 text-emerald-300 overflow-x-auto"
               >
-                <div className="text-[10px] text-gray-400">
-                  客户机无需安装任何软件，解压下载包双击「启动客户机代理.bat」或直接在客户机执行：
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-[10.5px] font-sans text-gray-300">
+                    客户机无需安装任何软件：解压后建议直接双击 <span className="font-mono text-amber-300">启动客户机代理.bat</span>；若在{' '}
+                    <span className="font-semibold text-white">PowerShell</span> 手动启动，请先 <span className="font-mono">cd</span> 到解压目录（或把 <span className="font-mono">.\dcm_client_agent.py</span> 改为完整路径），然后执行：
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd =
+                        '& "D:\\Program Files (x86)\\ISRPA\\Python\\pythons.exe" ".\\dcm_client_agent.py" --server "wss://www.dacsmy.online:8443/api/rpa/ws/client-agent" --token "CbfdDuYFdxAv3KTiezDXzJcY475B9GKNewVcI0cFHKA"';
+                      void navigator.clipboard
+                        .writeText(cmd)
+                        .then(() => showToast('ok', '已复制 PowerShell 启动命令'))
+                        .catch(() => showToast('err', '复制失败，请手动选中复制'));
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 font-sans text-[10.5px] shrink-0"
+                  >
+                    <Copy size={11} />
+                    <span>一键复制命令</span>
+                  </button>
                 </div>
-                <div>
-                  &quot;D:\Program Files (x86)\ISRPA\Python\pythons.exe&quot; dcm_client_agent.py --token
-                  &quot;CbfdDuYFdxAv3KTiezDXzJcY475B9GKNewVcI0cFHKA&quot;
+                <div className="select-all break-all">
+                  &amp; &quot;D:\Program Files (x86)\ISRPA\Python\pythons.exe&quot; &quot;.\dcm_client_agent.py&quot; --server &quot;wss://www.dacsmy.online:8443/api/rpa/ws/client-agent&quot; --token &quot;CbfdDuYFdxAv3KTiezDXzJcY475B9GKNewVcI0cFHKA&quot;
+                </div>
+                <div className="text-[10px] font-sans text-gray-400">
+                  注：Windows PowerShell 中执行带双引号的程序路径必须在最前面加调用符 <span className="font-mono text-emerald-300">&amp; </span>；传统 CMD 可去掉 <span className="font-mono">&amp; </span> 直接运行。
                 </div>
               </div>
             )}
@@ -532,26 +623,60 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                 </button>
               </div>
 
-              <div>
-                <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
-                  客户机目标工程目录（写入前自动备份原目录为 *_backup_*.zip）
-                </label>
-                <input
-                  value={syncTargetDir}
-                  onChange={(e) =>
-                    setSyncDirOverride({ projId: detail.project.id, value: e.target.value })
-                  }
-                  placeholder="例如: D:/RPA/Project/NewBot"
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-main)',
-                    color: 'var(--text-primary)',
-                  }}
-                  className="w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-cyan-500"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+                    客户机目标工程目录（写入前自动备份原目录为 *_backup_*.zip）
+                  </label>
+                  <input
+                    value={syncTargetDir}
+                    onChange={(e) =>
+                      setSyncDirOverride({ projId: detail.project.id, value: e.target.value })
+                    }
+                    placeholder="例如: D:/RPA/Project/NewBot"
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-main)',
+                      color: 'var(--text-primary)',
+                    }}
+                    className="w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div>
+                  <label style={{ color: 'var(--text-muted)' }} className="block text-[11px] mb-1">
+                    项目专属纯英文配置文件名（conf/ 目录下防控制台冲突）
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={configFilename}
+                      onChange={(e) =>
+                        setConfigFilenameOverride({ projId: detail.project.id, value: e.target.value })
+                      }
+                      placeholder="例如: demo_bot_config.ini"
+                      style={{
+                        backgroundColor: 'var(--bg-input)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-primary)',
+                      }}
+                      className="flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateProjectMeta({ config_filename: configFilename.trim() }).then(() =>
+                          showToast('ok', '已保存项目配置文件名（将随工程一同同步）')
+                        )
+                      }
+                      style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                      className="px-2.5 py-1.5 rounded-lg border text-[11px] hover:border-cyan-500 shrink-0"
+                    >
+                      保存文件名
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex items-center gap-5 flex-wrap text-[11px]">
+              <div className="flex items-center gap-4 flex-wrap text-[11px]">
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -559,7 +684,7 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                     onChange={(e) => setPreserveConfig(e.target.checked)}
                     className="rounded"
                   />
-                  <span>保留客户机已有 conf/config.ini（新版配置存为 config.ini.latest）</span>
+                  <span>保留客户机已有 conf/*_config.ini（新版存为 *.ini.latest）</span>
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
@@ -569,8 +694,33 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                     className="rounded"
                   />
                   <Play size={11} className="text-emerald-400" />
-                  <span>同步完成后自动用 RPAStudio.exe 打开工程</span>
+                  <span>同步后打开 RPAStudio.exe</span>
                 </label>
+                <div className="inline-flex items-center gap-1.5">
+                  <span style={{ color: 'var(--text-muted)' }}>设计器重载策略：</span>
+                  <button
+                    type="button"
+                    onClick={() => void updateProjectMeta({ studio_reload_mode: 'manual_prompt' })}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] ${
+                      studioReloadMode === 'manual_prompt'
+                        ? 'bg-cyan-600 border-cyan-500 text-white'
+                        : 'border-gray-600 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    手动关闭提示（默认）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void updateProjectMeta({ studio_reload_mode: 'auto_reload' })}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] ${
+                      studioReloadMode === 'auto_reload'
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'border-gray-600 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    自动保存关闭并重载
+                  </button>
+                </div>
               </div>
 
               {lastSyncError && (
@@ -629,6 +779,16 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                   )}
                   <button
                     type="button"
+                    disabled={!activeAgent || isFetchingStudioLog}
+                    onClick={() => void handleFetchLatestStudioLog()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/80 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                    title="从客户机 ISRPA/Logs 读取最新一次手动 F5/F6/F7/F8 运行日志并入库"
+                  >
+                    <FileText size={11} />
+                    <span>{isFetchingStudioLog ? '拉取日志中...' : '拉取最新设计器日志'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void fetchRunRecords(detail.project.id)}
                     style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] hover:border-violet-500"
@@ -637,6 +797,61 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                     <span>刷新记录</span>
                   </button>
                 </div>
+              </div>
+
+              {/* M5 设计器原生运行引擎与热键模式选择 */}
+              <div
+                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                className="rounded-lg border px-3 py-2 flex items-center justify-between gap-3 flex-wrap text-[11px]"
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span style={{ color: 'var(--text-muted)' }} className="font-medium">
+                    实机执行引擎：
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void updateProjectMeta({ run_engine: 'studio' })}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-medium ${
+                      runEngine === 'studio'
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'border-gray-600 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    设计器原生运行（推荐·完整授权上下文）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void updateProjectMeta({ run_engine: 'headless' })}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-medium ${
+                      runEngine === 'headless'
+                        ? 'bg-blue-600 border-blue-500 text-white'
+                        : 'border-gray-600 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    pythons 无头直跑（纯脚本级）
+                  </button>
+                </div>
+                {runEngine === 'studio' && (
+                  <div className="flex items-center gap-1.5">
+                    <span style={{ color: 'var(--text-muted)' }}>设计器热键：</span>
+                    <select
+                      value={studioRunMode}
+                      onChange={(e) => setStudioRunMode(e.target.value as RpaStudioRunMode)}
+                      style={{
+                        backgroundColor: 'var(--bg-panel)',
+                        borderColor: 'var(--border-main)',
+                        color: 'var(--text-primary)',
+                      }}
+                      className="rounded border px-2 py-0.5 text-[11px]"
+                    >
+                      <option value="auto">自动（Main=F5 / 子流程=F6）</option>
+                      <option value="f5">F5 运行 Main 全流程</option>
+                      <option value="f6">F6 运行当前激活流程</option>
+                      <option value="f7">F7 从当前步骤继续运行</option>
+                      <option value="f8">F8 只运行当前选中组件</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               {/* 自主程度与运行参数配置 */}
@@ -817,16 +1032,22 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                         ))}
                       </select>
                     </div>
-                    {activeRunRecord.status !== 'success' && (
-                      <button
-                        type="button"
-                        onClick={() => handleSendRunErrorToAi(activeRunRecord)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium"
-                      >
-                        <Bug size={11} />
-                        <span>将本次报错发往对话排错</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleSendRunErrorToAi(activeRunRecord)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-white text-[11px] font-medium ${
+                        activeRunRecord.status !== 'success'
+                          ? 'bg-rose-600 hover:bg-rose-500'
+                          : 'bg-sky-600 hover:bg-sky-500'
+                      }`}
+                    >
+                      <Bug size={11} />
+                      <span>
+                        {activeRunRecord.status !== 'success'
+                          ? '将本次报错发往对话排错'
+                          : '将本次日志发往对话分析'}
+                      </span>
+                    </button>
                   </div>
 
                   {activeRunRecord.last_step && (activeRunRecord.last_step.node_id || activeRunRecord.last_step.flow) && (
@@ -1119,6 +1340,61 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                     </div>
                   )}
                 </div>
+              )}
+            </section>
+          )}
+
+          {/* 6. APA Console 控制平台资产创建与上线切换清单 (M5) */}
+          {detail && (
+            <section
+              style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+              className="rounded-xl border p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 font-semibold text-xs">
+                  <BookOpen size={14} className="text-amber-400" />
+                  <span>
+                    6. APA Console 控制台资产与上线切换清单（本地开关：
+                    <span className="font-mono text-amber-300">use_console_data = False</span>）
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLoadingTodo}
+                    onClick={() => void handleLoadConsoleTodo()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                  >
+                    <RefreshCw size={11} className={isLoadingTodo ? 'animate-spin' : ''} />
+                    <span>{isLoadingTodo ? '生成中...' : '生成/刷新控制台资产清单'}</span>
+                  </button>
+                  {consoleAssetsTodo?.markdown && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyTodoMd()}
+                      style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-input)' }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] hover:border-amber-500"
+                    >
+                      <Copy size={11} />
+                      <span>复制上线清单</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
+                开发与 SIT 期间工程默认从本地{' '}
+                <span className="font-mono text-cyan-300">conf/{configFilename || '<project>_config.ini'}</span>{' '}
+                与本地调试凭据段读取参数，避免被 Console 阻塞；待您在艺赛旗控制平台创建好配置文件及云端凭据后，将设计器全局变量{' '}
+                <span className="font-mono text-amber-300">use_console_data</span> 改为{' '}
+                <span className="font-mono text-emerald-400">True</span> 即可无缝上线。
+              </div>
+              {consoleAssetsTodo && consoleAssetsTodo.project_id === detail.project.id && (
+                <pre
+                  style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                  className="rounded-lg border p-3 text-[11px] font-mono whitespace-pre-wrap max-h-64 overflow-y-auto leading-relaxed"
+                >
+                  {consoleAssetsTodo.markdown}
+                </pre>
               )}
             </section>
           )}

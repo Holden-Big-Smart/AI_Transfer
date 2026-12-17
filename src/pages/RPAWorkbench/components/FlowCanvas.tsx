@@ -135,24 +135,136 @@ function irToCanvasNodes(
   }));
 }
 
+function normalizeSubflowHandlePin(
+  nodeType: string,
+  rawPin: string,
+  direction: 'source' | 'target',
+  edgeKind: string
+): string {
+  const pin = String(rawPin || '').trim();
+  const low = pin.toLowerCase();
+  const nt = String(nodeType || '').trim().toLowerCase();
+  const kind = String(edgeKind || 'flow').trim().toLowerCase();
+
+  if (direction === 'target') {
+    if (kind === 'data') {
+      if (pin.startsWith('EPin_Par') || pin === 'EPC_upass') return pin;
+      if (['upass', 'password', 'pwd'].includes(low)) return 'EPC_upass';
+      return nt === 'if' ? 'EPin_Par|1' : 'EPin_Par';
+    }
+    if (!pin || ['flow_in', 'in', 'input', 'default', 'epin_flow_in', 'start', 'entry'].includes(low)) {
+      return 'EPin_Flow_In';
+    }
+    if (!pin.startsWith('EPin_') && !pin.startsWith('EPC_')) {
+      return 'EPin_Flow_In';
+    }
+    return pin;
+  }
+
+  if (kind === 'data') {
+    if (pin === 'EPin_Ret' || pin === 'EPin_Ret1') return pin;
+    return nt === 'var_get' || nt === 'set_val' ? 'EPin_Ret' : 'EPin_Ret1';
+  }
+
+  if (nt === 'if') {
+    if (pin === 'EPin_Flow_Out' || ['flow_out', 'continue', 'next', 'after', 'epin_flow_out'].includes(low)) {
+      return 'EPin_Flow_Out';
+    }
+    if (
+      pin === 'EPin_Sub_Out|1' ||
+      ['true', 'yes', 'then', '1', 'cond1', 'condition1', 'epin_sub_out1', 'epin_flow_out1'].includes(low)
+    ) {
+      return 'EPin_Sub_Out|1';
+    }
+    if (
+      pin === 'EPin_Sub_Out|2' ||
+      ['false', 'no', 'else', '2', 'cond2', 'condition2', 'epin_sub_out2', 'epin_flow_out2'].includes(low)
+    ) {
+      return 'EPin_Sub_Out|2';
+    }
+    const subM = low.match(/^epin_sub_out\|(\d+)$/);
+    if (subM) return `EPin_Sub_Out|${subM[1]}`;
+    const numM = low.match(/^(?:cond(?:ition)?_?)?(\d+)$/);
+    if (numM) return `EPin_Sub_Out|${numM[1]}`;
+    return kind === 'exception' ? 'EPin_Sub_Out|2' : 'EPin_Sub_Out|1';
+  }
+
+  if (nt === 'try') {
+    if (pin === 'EPin_Flow_Out1' || pin === 'EPin_Flow_Out2' || pin === 'EPin_Flow_Out3') return pin;
+    if (['try', 'normal', '1', 'true', 'begin', 'epin_sub_out|1', 'epin_sub_out1', 'epin_flow_out'].includes(low)) {
+      return 'EPin_Flow_Out1';
+    }
+    if (['catch', 'except', 'exception', 'error', 'err', '2', 'false', 'epin_sub_out|2', 'epin_sub_out2'].includes(low)) {
+      return 'EPin_Flow_Out2';
+    }
+    if (['finally', 'end', 'finish', '3', 'epin_sub_out|3', 'epin_sub_out3'].includes(low)) {
+      return 'EPin_Flow_Out3';
+    }
+    return kind === 'exception' ? 'EPin_Flow_Out2' : 'EPin_Flow_Out1';
+  }
+
+  if (nt === 'for' || nt === 'while') {
+    if (pin === 'EPin_Sub_Out1' || pin === 'EPin_Sub_Out2' || pin === 'EPin_Flow_Out') return pin;
+    if (['body', 'loop', '1', 'true', 'epin_sub_out|1', 'epin_flow_out1'].includes(low)) {
+      return 'EPin_Sub_Out1';
+    }
+    if (['done', 'after', 'exit', 'end', '2', 'false', 'epin_sub_out|2', 'epin_flow_out2', 'epin_flow_out', 'flow_out', 'out'].includes(low)) {
+      return 'EPin_Sub_Out2';
+    }
+    return 'EPin_Sub_Out1';
+  }
+
+  if (nt === 'sequence') {
+    const seqM = low.match(/^epin_flow_out\|(\d+)$/);
+    if (seqM) return `EPin_Flow_Out|${seqM[1]}`;
+    const altM = low.match(/^(?:seq_?|step_?)?(\d+)$/);
+    if (altM) return `EPin_Flow_Out|${altM[1]}`;
+    return 'EPin_Flow_Out|1';
+  }
+
+  return 'EPin_Flow_Out';
+}
+
 function irToCanvasEdges(ir: RpaSubflowIr | undefined): Edge[] {
   const list = ir?.edges || [];
+  const nodeTypeMap = new Map<string, string>();
+  for (const n of ir?.nodes || []) {
+    if (n?.id) nodeTypeMap.set(n.id, n.type || '');
+  }
+  const seqCounters: Record<string, number> = {};
   return list.map((e, idx) => {
     const isData = e.kind === 'data';
+    const srcType = nodeTypeMap.get(e.source) || '';
+    const dstType = nodeTypeMap.get(e.target) || '';
+    let sourceHandle: string;
+    if (srcType === 'sequence' && !/^epin_flow_out\|\d+$/i.test(String(e.source_pin || '').trim())) {
+      const nextIdx = (seqCounters[e.source] || 0) + 1;
+      seqCounters[e.source] = nextIdx;
+      sourceHandle = `EPin_Flow_Out|${nextIdx}`;
+    } else {
+      sourceHandle = normalizeSubflowHandlePin(srcType, e.source_pin || '', 'source', e.kind || 'flow');
+    }
+    const targetHandle = normalizeSubflowHandlePin(dstType, e.target_pin || '', 'target', e.kind || 'flow');
     return {
-      id: `e_${e.source}_${e.source_pin}_${e.target}_${e.target_pin}_${idx}`,
+      id: `e_${e.source}_${sourceHandle}_${e.target}_${targetHandle}_${idx}`,
       source: e.source,
-      sourceHandle: e.source_pin,
+      sourceHandle,
       target: e.target,
-      targetHandle: e.target_pin,
+      targetHandle,
       animated: isData,
-      label: e.source_pin.startsWith('EPin_Sub_Out|1')
+      label: sourceHandle.startsWith('EPin_Sub_Out|1')
         ? '真'
-        : e.source_pin.startsWith('EPin_Sub_Out|2')
+        : sourceHandle.startsWith('EPin_Sub_Out|2')
           ? '假'
-          : isData
-            ? '数据'
-            : undefined,
+          : sourceHandle === 'EPin_Flow_Out1'
+            ? '正常'
+            : sourceHandle === 'EPin_Flow_Out2'
+              ? '异常'
+              : sourceHandle === 'EPin_Flow_Out3'
+                ? '结束'
+                : isData
+                  ? '数据'
+                  : undefined,
       style: {
         stroke: isData ? '#22c55e' : '#60a5fa',
         strokeWidth: 1.8,

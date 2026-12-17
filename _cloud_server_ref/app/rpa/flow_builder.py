@@ -17,6 +17,7 @@ from app.rpa.component_registry import (
     get_pin_offset,
 )
 from app.rpa.flow_decompiler import scan_hardcodes
+from app.rpa.skeleton import lift_diamond_convergences, normalize_edge_pin, normalize_flow_edges_pins
 
 
 class HardcodeBlockedError(ValueError):
@@ -55,6 +56,7 @@ def compile_flow_ir(
     nodes, edges, py_modules = _extract_subflow_parts(ir_payload)
     if not nodes:
         raise ValueError("流程节点列表为空，无法编译")
+    edges = lift_diamond_convergences(nodes, normalize_flow_edges_pins(nodes, edges))
 
     selected_set: Optional[Set[str]] = None
     if selected_node_ids is not None and len(selected_node_ids) > 0:
@@ -250,8 +252,21 @@ def compile_flow_ir(
             continue
         src = str(edge.get("source") or "")
         dst = str(edge.get("target") or "")
-        src_pin = str(edge.get("source_pin") or "EPin_Flow_Out")
-        dst_pin = str(edge.get("target_pin") or "EPin_Flow_In")
+        edge_kind = str(edge.get("kind") or "flow")
+        src_type = str((id_to_node.get(src) or {}).get("type") or "")
+        dst_type = str((id_to_node.get(dst) or {}).get("type") or "")
+        src_pin = normalize_edge_pin(
+            src_type,
+            str(edge.get("source_pin") or ""),
+            direction="source",
+            edge_kind=edge_kind,
+        )
+        dst_pin = normalize_edge_pin(
+            dst_type,
+            str(edge.get("target_pin") or ""),
+            direction="target",
+            edge_kind=edge_kind,
+        )
 
         if src in start_node_ids or dst in start_node_ids:
             continue
@@ -335,7 +350,7 @@ def compile_flow_ir(
 
     for n in filtered_nodes:
         ntype = str(n.get("type") or "")
-        if ntype not in ("get_screen_lock", "cloud_get_var", "uia_gettext"):
+        if ntype not in ("get_screen_lock", "cloud_get_var", "cloud_download_file", "uia_gettext"):
             continue
         nid = str(n.get("id") or "")
         title = str(n.get("title") or COMPONENT_SPECS.get(ntype, {}).get("default_title") or ntype)

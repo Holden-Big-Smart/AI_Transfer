@@ -7,7 +7,8 @@ import json
 import os
 from pathlib import Path
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import urlparse
 import uuid
 import zipfile
 
@@ -24,6 +25,8 @@ ALLOWED_RPC_ACTIONS = {
     "open_studio",
     "sync_project",
     "run_project",
+    "run_in_studio",
+    "fetch_latest_studio_log",
     "collect_sit_evidence",
     "list_dir",
     "run_python",
@@ -324,6 +327,51 @@ def _load_embedded_agent_source() -> str:
     if fallback_path.exists():
         return fallback_path.read_text(encoding="utf-8")
     raise FileNotFoundError("未找到 dcm_client_agent.py 资产文件")
+
+
+def resolve_public_client_agent_ws_url(
+    headers: Mapping[str, str],
+    url_scheme: str = "https",
+    url_netloc: str = "",
+    origin_param: Optional[str] = None,
+) -> str:
+    """解析带公网端口的客户机代理 WebSocket 地址（兼容 Nginx `Host $host` 剥离 8443 端口场景）。"""
+    env_url = (os.environ.get("RPA_PUBLIC_CLIENT_AGENT_WS_URL") or "").strip()
+    if env_url:
+        return env_url
+
+    lower_hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    proto_hdr = (lower_hdrs.get("x-forwarded-proto") or url_scheme or "https").lower()
+
+    for raw_cand in (
+        origin_param,
+        lower_hdrs.get("origin"),
+        lower_hdrs.get("referer"),
+    ):
+        cand = str(raw_cand or "").strip()
+        if not cand or "://" not in cand:
+            continue
+        parsed = urlparse(cand)
+        netloc = (parsed.netloc or "").strip()
+        host_only = (parsed.hostname or "").strip().lower()
+        if not netloc or not host_only or host_only in ("localhost", "127.0.0.1", "0.0.0.0"):
+            continue
+        ws_scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+        if host_only in ("www.dacsmy.online", "dacsmy.online") and ":" not in netloc:
+            netloc = f"{netloc}:8443"
+        return f"{ws_scheme}://{netloc}/api/rpa/ws/client-agent"
+
+    fallback_host = (
+        lower_hdrs.get("x-forwarded-host")
+        or lower_hdrs.get("host")
+        or url_netloc
+        or "www.dacsmy.online:8443"
+    ).strip()
+    host_only = fallback_host.split(":")[0].strip().lower()
+    if host_only in ("www.dacsmy.online", "dacsmy.online") and ":" not in fallback_host:
+        fallback_host = f"{fallback_host}:8443"
+    ws_scheme = "wss" if proto_hdr == "https" else "ws"
+    return f"{ws_scheme}://{fallback_host}/api/rpa/ws/client-agent"
 
 
 def build_client_agent_package_zip(server_ws_url: str, token: str) -> bytes:

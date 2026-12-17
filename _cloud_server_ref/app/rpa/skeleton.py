@@ -4,8 +4,10 @@
 严格兼容 Python 3.8（纯标准库）。
 """
 
+from collections import deque
+import copy
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 def build_default_requirements_ledger() -> Dict[str, Any]:
@@ -60,31 +62,43 @@ def build_default_requirements_ledger() -> Dict[str, Any]:
 
 
 _CONFIG_LOADER_CODE = '''"""
-1. 模块概述与路径: modules/config_loader.py - 读取项目 config.ini 并校验运行目录与关键配置项
-2. 依赖包: configparser, os, pathlib (Python 标准库)
+1. 模块概述与路径: modules/config_loader.py - 读取项目专属英文 *_config.ini 配置与本地开发测试凭据
+2. 依赖包: configparser, glob, os, pathlib (Python 标准库)
 3. 入口函数与 importlib 示例:
    import importlib
    mod = importlib.import_module("modules.config_loader")
-   self.init_result = mod.start_task({"config_path": "config.ini"})
-4. 入参说明: params (dict) - {"config_path": str, "required_keys": list[tuple[str, str]]}
+   self.init_result = mod.start_task({"config_path": "net_down_config.ini", "use_console_data": False})
+4. 入参说明: params (dict) - {"config_path": str, "use_console_data": bool, "required_keys": list[tuple[str, str]]}
 5. 出参说明: {"status": bool, "msg": str, "data": dict | None}
-6. 对接注意事项: 严禁在流程节点硬编码绝对路径，所有环境差异项均通过本模块读取
+6. 对接注意事项: 所有配置文件统一放入 conf/<project_slug>_config.ini；use_console_data=False 时读取本地配置与 _local_dev_secrets.ini
 """
 
 import configparser
+import glob
 from pathlib import Path
 from typing import Any, Dict
 
 
 class TaskProcessor:
     def execute(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        raw_cfg = str(params.get("config_path") or "config.ini")
+        raw_cfg = str(params.get("config_path") or params.get("config_filename") or "config.ini").strip()
         cfg_path = Path(raw_cfg)
+        project_root = Path(__file__).resolve().parents[2]
         if not cfg_path.exists() and not cfg_path.is_absolute():
-            for alt in (Path("conf") / cfg_path.name, Path(__file__).resolve().parents[2] / "conf" / cfg_path.name):
+            candidates = [
+                Path("conf") / cfg_path.name,
+                project_root / "conf" / cfg_path.name,
+            ]
+            for alt in candidates:
                 if alt.exists():
                     cfg_path = alt
                     break
+            if not cfg_path.exists():
+                for pattern_dir in (Path("conf"), project_root / "conf"):
+                    hits = sorted(glob.glob(str(pattern_dir / "*_config.ini")))
+                    if hits:
+                        cfg_path = Path(hits[0])
+                        break
         if not cfg_path.exists():
             return {
                 "status": False,
@@ -98,6 +112,15 @@ class TaskProcessor:
         parsed: Dict[str, Dict[str, str]] = {}
         for section in parser.sections():
             parsed[section] = dict(parser.items(section))
+
+        # 开发期若 use_console_data=False，合并本地 _local_dev_secrets.ini 测试凭据（交付打包时强制排除）
+        use_console = bool(params.get("use_console_data", False))
+        local_secrets_path = cfg_path.parent / "_local_dev_secrets.ini"
+        if not use_console and local_secrets_path.exists():
+            sec_parser = configparser.ConfigParser()
+            sec_parser.read(str(local_secrets_path), encoding="utf-8")
+            for section in sec_parser.sections():
+                parsed.setdefault(section, {}).update(dict(sec_parser.items(section)))
 
         required = params.get("required_keys") or []
         missing = [
@@ -114,8 +137,8 @@ class TaskProcessor:
 
         return {
             "status": True,
-            "msg": "配置加载与校验通过",
-            "data": {"config": parsed},
+            "msg": f"配置加载与校验通过 ({cfg_path.name}, use_console_data={use_console})",
+            "data": {"config": parsed, "config_path": str(cfg_path), "use_console_data": use_console},
         }
 
 
@@ -171,6 +194,166 @@ def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
 '''
 
 
+_ERROR_HANDLER_CODE = '''"""
+1. 模块概述与路径: modules/error_handler.py - 99_全局异常处理模块（自动桌面截图 + 中文审计日志 + Outlook 告警邮件）
+2. 依赖包: configparser, datetime, pathlib, traceback, typing (标准库); PIL.ImageGrab, win32com.client (ISRPA预装，缺省自动降级)
+3. 入口函数与 importlib 示例:
+   import importlib
+   mod = importlib.import_module("modules.error_handler")
+   importlib.reload(mod)
+   self.cleanup_status = mod.start_task({"err_msg": str(getattr(self, "error_msg", "")), "config_path": getattr(self, "config_path", "")})
+4. 入参说明: params (dict) - {"err_msg": str, "config_path": str, "evidence_dir": str, "subject_prefix": str}
+5. 出参说明: {"status": bool, "msg": str, "data": {"screenshot_path": str, "log_path": str, "mail_status": str, "mail_msg_path": str}}
+6. 对接注意事项: 每步独立容错不二次抛错；告警邮件严格遵循 conf/<project>_config.ini 中 [mail] send_mode(draft/send) 与 recipient_whitelist 白名单门控
+"""
+
+import configparser
+from datetime import datetime
+from pathlib import Path
+import traceback
+from typing import Any, Dict, List
+
+
+class TaskProcessor:
+    def _load_mail_cfg(self, raw_cfg_path: str) -> Dict[str, str]:
+        project_root = Path(__file__).resolve().parents[2]
+        candidates: List[Path] = []
+        if raw_cfg_path:
+            p = Path(raw_cfg_path)
+            candidates.append(p if p.is_absolute() else (project_root / "conf" / p.name))
+        conf_dir = project_root / "conf"
+        if conf_dir.is_dir():
+            candidates.extend(sorted(conf_dir.glob("*_config.ini")))
+            candidates.append(conf_dir / "config.ini")
+
+        send_mode = "draft"
+        mail_to = "EB.DEMO@ebhk.com"
+        whitelist = "EB.DEMO@ebhk.com"
+        for cand in candidates:
+            if not cand.is_file():
+                continue
+            parser = configparser.ConfigParser()
+            try:
+                parser.read(str(cand), encoding="utf-8")
+            except Exception:
+                continue
+            if parser.has_option("mail", "send_mode"):
+                send_mode = str(parser.get("mail", "send_mode") or "draft").strip().lower() or "draft"
+            if parser.has_option("mail", "recipient_whitelist"):
+                whitelist = str(parser.get("mail", "recipient_whitelist") or "").strip()
+            if parser.has_option("notify", "mail_to"):
+                cand_to = str(parser.get("notify", "mail_to") or "").strip()
+                if cand_to:
+                    mail_to = cand_to
+            break
+        return {
+            "send_mode": send_mode,
+            "mail_to": mail_to,
+            "whitelist": whitelist,
+        }
+
+    def execute(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        project_root = Path(__file__).resolve().parents[2]
+        ev_dir_raw = str(params.get("evidence_dir") or "./sit_evidence").strip() or "./sit_evidence"
+        ev_dir = Path(ev_dir_raw) if Path(ev_dir_raw).is_absolute() else (project_root / ev_dir_raw)
+        ev_dir.mkdir(parents=True, exist_ok=True)
+
+        now_dt = datetime.now()
+        ts_file = now_dt.strftime("%Y%m%d_%H%M%S")
+        ts_human = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        err_msg = str(params.get("err_msg") or "未捕获详情").strip()
+
+        # 1. 桌面全屏截图留证
+        screenshot_path = ""
+        try:
+            from PIL import ImageGrab  # type: ignore
+
+            shot_file = ev_dir / f"error_{ts_file}.png"
+            img = ImageGrab.grab()
+            img.save(str(shot_file))
+            screenshot_path = str(shot_file)
+        except Exception as shot_exc:
+            screenshot_path = f"截图失败: {shot_exc}"
+
+        # 2. 追加写入中文异常审计日志
+        log_file = ev_dir / "error_audit.log"
+        try:
+            tb_tail = traceback.format_exc()
+            log_line = (
+                f"[{ts_human}] [GLOBAL_ERROR] err_msg={err_msg} | screenshot={screenshot_path}\\n"
+            )
+            if tb_tail and "NoneType: None" not in tb_tail:
+                log_line += tb_tail + "\\n"
+            with open(str(log_file), "a", encoding="utf-8") as af:
+                af.write(log_line)
+        except Exception:
+            pass
+
+        # 3. 邮件告警（严格遵循 draft/send 与白名单门控）
+        mail_cfg = self._load_mail_cfg(str(params.get("config_path") or ""))
+        allowed_set = {
+            x.strip().lower()
+            for x in mail_cfg["whitelist"].split(",")
+            if x.strip()
+        }
+        raw_recips = [x.strip() for x in mail_cfg["mail_to"].split(",") if x.strip()]
+        valid_recips = [r for r in raw_recips if (not allowed_set or r.lower() in allowed_set)]
+        mail_status = "skipped"
+        mail_msg_path = ""
+
+        if valid_recips:
+            try:
+                import win32com.client  # type: ignore
+
+                outlook = win32com.client.Dispatch("Outlook.Application")
+                mail_item = outlook.CreateItem(0)
+                subj_prefix = str(params.get("subject_prefix") or "[RPA异常告警]").strip()
+                mail_item.To = "; ".join(valid_recips)
+                mail_item.Subject = f"{subj_prefix} 流程异常中断 ({ts_human})"
+                mail_item.Body = (
+                    f"时间: {ts_human}\\n"
+                    f"异常信息: {err_msg}\\n"
+                    f"日志文件: {log_file}\\n"
+                    f"现场截图: {screenshot_path}\\n"
+                )
+                if Path(screenshot_path).is_file():
+                    mail_item.Attachments.Add(screenshot_path)
+                msg_out = ev_dir / f"error_alert_{ts_file}.msg"
+                mail_item.SaveAs(str(msg_out), 3)
+                mail_msg_path = str(msg_out)
+                if mail_cfg["send_mode"] == "send":
+                    mail_item.Send()
+                    mail_status = "sent"
+                else:
+                    mail_item.Save()
+                    mail_status = "draft_saved"
+            except Exception as mail_exc:
+                mail_status = f"com_unavailable: {mail_exc}"
+        else:
+            mail_status = "blocked_by_whitelist"
+
+        return {
+            "status": True,
+            "msg": f"已完成全局异常截图/日志/邮件处理 (mail={mail_status})",
+            "data": {
+                "timestamp": ts_human,
+                "err_msg": err_msg,
+                "screenshot_path": screenshot_path,
+                "log_path": str(log_file),
+                "mail_status": mail_status,
+                "mail_msg_path": mail_msg_path,
+            },
+        }
+
+
+def start_task(params: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return TaskProcessor().execute(params or {})
+    except Exception as exc:
+        return {"status": False, "msg": f"error_handler 执行异常: {exc}", "data": None}
+'''
+
+
 _SUBFLOW_TERM_MAP: List[Tuple[str, str]] = [
     ("初始化与环境校验", "init_env"),
     ("初始化环境", "init_env"),
@@ -214,8 +397,34 @@ _SUBFLOW_TERM_MAP: List[Tuple[str, str]] = [
     ("发送", "send"),
     ("读取", "read"),
     ("处理", "process"),
+    ("测试", "test"),
     ("生成", "generate"),
 ]
+
+
+def normalize_config_filename(project_name: str, explicit_filename: str = "") -> str:
+    """统一生成纯英文定制配置文件名（<project_slug>_config.ini），避免在控制台流程文件中重名。"""
+    raw = (explicit_filename or "").strip().replace("\\", "/")
+    if "/" in raw:
+        raw = raw.rsplit("/", 1)[-1]
+    working = raw or (project_name or "").strip()
+    if working.lower().endswith(".ini"):
+        working = working[:-4]
+    if working.lower().endswith("_config"):
+        working = working[:-7]
+
+    for cn_term, en_slug in _SUBFLOW_TERM_MAP:
+        if cn_term in working:
+            working = working.replace(cn_term, f"_{en_slug}_")
+
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", working.lower())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned:
+        cleaned = "rpa_project"
+    if not cleaned[0].isalpha():
+        cleaned = f"proj_{cleaned}"
+    cleaned = cleaned[:44].rstrip("_") or "rpa_project"
+    return f"{cleaned}_config.ini"
 
 
 def normalize_subflow_name(raw_name: str, layer_code: str = "") -> str:
@@ -244,6 +453,371 @@ def normalize_subflow_name(raw_name: str, layer_code: str = "") -> str:
         cleaned = f"sf_{lc_clean}_{cleaned}"
 
     return cleaned[:64].rstrip("_") or f"sf_{lc_clean}_subflow"
+
+
+def normalize_edge_pin(
+    node_type: str,
+    raw_pin: str,
+    direction: str = "source",
+    edge_kind: str = "flow",
+) -> str:
+    """将 AI 可能产出的语义引脚别名（如 true/false/flow_out/flow_in）统一归一化为艺赛旗与前端 ReactFlow 标准句柄名。"""
+    pin = str(raw_pin or "").strip()
+    low = pin.lower()
+    nt = str(node_type or "").strip().lower()
+    kind = str(edge_kind or "flow").strip().lower()
+
+    if direction == "target":
+        if kind == "data":
+            if pin.startswith("EPin_Par") or pin == "EPC_upass":
+                return pin
+            if low in ("upass", "password", "pwd"):
+                return "EPC_upass"
+            return "EPin_Par|1" if nt == "if" else "EPin_Par"
+        if not pin or low in ("flow_in", "in", "input", "default", "epin_flow_in", "start", "entry"):
+            return "EPin_Flow_In"
+        if not (pin.startswith("EPin_") or pin.startswith("EPC_")):
+            return "EPin_Flow_In"
+        return pin
+
+    # direction == "source"
+    if kind == "data":
+        if pin in ("EPin_Ret", "EPin_Ret1"):
+            return pin
+        return "EPin_Ret" if nt in ("var_get", "set_val") else "EPin_Ret1"
+
+    if nt == "if":
+        if pin == "EPin_Flow_Out" or low in ("flow_out", "continue", "next", "after", "epin_flow_out"):
+            return "EPin_Flow_Out"
+        if pin == "EPin_Sub_Out|1" or low in ("true", "yes", "then", "1", "cond1", "condition1", "epin_sub_out1", "epin_flow_out1"):
+            return "EPin_Sub_Out|1"
+        if pin == "EPin_Sub_Out|2" or low in ("false", "no", "else", "2", "cond2", "condition2", "epin_sub_out2", "epin_flow_out2"):
+            return "EPin_Sub_Out|2"
+        m_sub = re.match(r"^epin_sub_out\|(\d+)$", low)
+        if m_sub:
+            return f"EPin_Sub_Out|{m_sub.group(1)}"
+        m_num = re.match(r"^(?:cond(?:ition)?_?)?(\d+)$", low)
+        if m_num:
+            return f"EPin_Sub_Out|{m_num.group(1)}"
+        return "EPin_Sub_Out|2" if kind == "exception" else "EPin_Sub_Out|1"
+
+    if nt == "try":
+        if pin in ("EPin_Flow_Out1", "EPin_Flow_Out2", "EPin_Flow_Out3"):
+            return pin
+        if kind == "exception":
+            return "EPin_Flow_Out2"
+        if low in ("continue", "next", "after"):
+            return "EPin_Flow_Out"
+        if low in ("try", "normal", "1", "true", "begin", "epin_sub_out|1", "epin_sub_out1", "epin_flow_out1", "epin_flow_out"):
+            return "EPin_Flow_Out1"
+        if low in ("catch", "except", "exception", "error", "err", "2", "false", "epin_sub_out|2", "epin_sub_out2", "epin_flow_out2"):
+            return "EPin_Flow_Out2"
+        if low in ("finally", "end", "finish", "3", "epin_sub_out|3", "epin_sub_out3", "epin_flow_out3"):
+            return "EPin_Flow_Out3"
+        return "EPin_Flow_Out1"
+
+    if nt in ("for", "while"):
+        if pin in ("EPin_Sub_Out1", "EPin_Sub_Out2", "EPin_Flow_Out"):
+            return pin
+        if low in ("body", "loop", "1", "true", "epin_sub_out|1", "epin_flow_out1"):
+            return "EPin_Sub_Out1"
+        if low in ("done", "after", "exit", "end", "2", "false", "epin_sub_out|2", "epin_flow_out2", "epin_flow_out", "flow_out", "out"):
+            return "EPin_Sub_Out2"
+        return "EPin_Sub_Out1"
+
+    if nt == "sequence":
+        m_seq = re.match(r"^epin_flow_out\|(\d+)$", low)
+        if m_seq:
+            return f"EPin_Flow_Out|{m_seq.group(1)}"
+        m_alt = re.match(r"^(?:seq_?|step_?)?(\d+)$", low)
+        if m_alt:
+            return f"EPin_Flow_Out|{m_alt.group(1)}"
+        return "EPin_Flow_Out|1"
+
+    return "EPin_Flow_Out"
+
+
+def normalize_flow_edges_pins(
+    nodes: List[Dict[str, Any]],
+    edges: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """根据节点类型批量归一化连线的 source_pin 与 target_pin，保留其余字段。"""
+    node_type_by_id: Dict[str, str] = {}
+    for n in nodes or []:
+        if not isinstance(n, dict):
+            continue
+        nid = str(n.get("id") or "")
+        if not nid:
+            continue
+        n_kind = str(n.get("node_kind") or "").strip().lower()
+        n_type = str(n.get("type") or "").strip().lower()
+        if n_kind == "start" or n_type == "start":
+            node_type_by_id[nid] = "start"
+        elif n_kind == "subflow":
+            node_type_by_id[nid] = "subflow"
+        else:
+            node_type_by_id[nid] = n_type or n_kind or "code"
+
+    try_has_out1: Set[str] = set()
+    for raw_e in edges or []:
+        if not isinstance(raw_e, dict):
+            continue
+        src = str(raw_e.get("source") or raw_e.get("source_subflow_id") or "")
+        if node_type_by_id.get(src) != "try":
+            continue
+        raw_sp = str(raw_e.get("source_pin") or "").strip().lower()
+        ekind = str(raw_e.get("kind") or "flow").strip().lower() or "flow"
+        if ekind == "flow" and raw_sp in ("epin_flow_out1", "try", "normal", "1", "true", "begin", "epin_sub_out|1", "epin_sub_out1"):
+            try_has_out1.add(src)
+
+    seq_counters: Dict[str, int] = {}
+    normalized: List[Dict[str, Any]] = []
+    for raw_e in edges or []:
+        if not isinstance(raw_e, dict):
+            continue
+        e = dict(raw_e)
+        src = str(e.get("source") or e.get("source_subflow_id") or "")
+        tgt = str(e.get("target") or e.get("target_subflow_id") or "")
+        kind = str(e.get("kind") or "flow").strip().lower() or "flow"
+        src_type = node_type_by_id.get(src, "")
+        tgt_type = node_type_by_id.get(tgt, "")
+        raw_spin = str(e.get("source_pin") or "")
+        if src_type == "sequence" and not re.match(r"^epin_flow_out\|\d+$", raw_spin.strip().lower()):
+            nxt_idx = seq_counters.get(src, 0) + 1
+            seq_counters[src] = nxt_idx
+            norm_spin = f"EPin_Flow_Out|{nxt_idx}"
+        elif src_type == "try" and kind == "flow" and raw_spin.strip() == "EPin_Flow_Out" and src in try_has_out1:
+            norm_spin = "EPin_Flow_Out"
+        else:
+            norm_spin = normalize_edge_pin(src_type, raw_spin, direction="source", edge_kind=kind)
+        norm_tpin = normalize_edge_pin(tgt_type, str(e.get("target_pin") or ""), direction="target", edge_kind=kind)
+        e["source_pin"] = norm_spin
+        e["target_pin"] = norm_tpin
+        e["kind"] = kind
+        normalized.append(e)
+    return normalized
+
+
+def _is_control_flow_in_edge(edge: Dict[str, Any]) -> bool:
+    kind = str(edge.get("kind") or "flow").strip().lower() or "flow"
+    tpin = str(edge.get("target_pin") or "EPin_Flow_In").strip() or "EPin_Flow_In"
+    return kind == "flow" and tpin == "EPin_Flow_In"
+
+
+def _compute_flow_depths(
+    nodes: List[Dict[str, Any]],
+    flow_edges: List[Dict[str, Any]],
+) -> Dict[str, int]:
+    adj: Dict[str, List[str]] = {}
+    in_deg: Dict[str, int] = {}
+    start_ids: List[str] = []
+    all_ids: List[str] = []
+    for n in nodes:
+        nid = str(n.get("id") or "").strip()
+        if not nid:
+            continue
+        all_ids.append(nid)
+        in_deg.setdefault(nid, 0)
+        n_kind = str(n.get("node_kind") or "").strip().lower()
+        n_type = str(n.get("type") or "").strip().lower()
+        if n_kind == "start" or n_type == "start":
+            start_ids.append(nid)
+    for e in flow_edges:
+        src = str(e.get("source") or e.get("source_subflow_id") or "").strip()
+        tgt = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+        if src and tgt and src != tgt:
+            adj.setdefault(src, []).append(tgt)
+            in_deg[tgt] = in_deg.get(tgt, 0) + 1
+
+    roots = list(start_ids) or [nid for nid in all_ids if in_deg.get(nid, 0) == 0] or all_ids[:1]
+    depths: Dict[str, int] = {}
+    q: deque = deque()
+    for r in roots:
+        if r not in depths:
+            depths[r] = 0
+            q.append(r)
+    while q:
+        cur = q.popleft()
+        cur_d = depths[cur]
+        for nxt in adj.get(cur, []):
+            if nxt not in depths:
+                depths[nxt] = cur_d + 1
+                q.append(nxt)
+    return depths
+
+
+def _collect_ancestors(
+    start_node: str,
+    rev_adj: Dict[str, List[str]],
+) -> Set[str]:
+    seen: Set[str] = {start_node}
+    q: deque = deque([start_node])
+    while q:
+        cur = q.popleft()
+        for prev_id in rev_adj.get(cur, []):
+            if prev_id not in seen:
+                seen.add(prev_id)
+                q.append(prev_id)
+    return seen
+
+
+def _is_reachable_flow(
+    src_id: str,
+    target_id: str,
+    flow_edges: List[Dict[str, Any]],
+) -> bool:
+    if src_id == target_id:
+        return True
+    adj: Dict[str, List[str]] = {}
+    for e in flow_edges:
+        s = str(e.get("source") or e.get("source_subflow_id") or "").strip()
+        t = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+        if s and t:
+            adj.setdefault(s, []).append(t)
+    seen: Set[str] = {src_id}
+    q: deque = deque([src_id])
+    while q:
+        cur = q.popleft()
+        for nxt in adj.get(cur, []):
+            if nxt == target_id:
+                return True
+            if nxt not in seen:
+                seen.add(nxt)
+                q.append(nxt)
+    return False
+
+
+def lift_diamond_convergences(
+    nodes: List[Dict[str, Any]],
+    edges: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """消除多条控制流汇聚到同一节点 EPin_Flow_In 的菱形合流，自动提升为最近公共 IF/For/While/Try 的 EPin_Flow_Out 主干续接。"""
+    node_list = [n for n in (nodes or []) if isinstance(n, dict) and n.get("id")]
+    node_type_by_id: Dict[str, str] = {}
+    for n in node_list:
+        nid = str(n.get("id") or "").strip()
+        n_kind = str(n.get("node_kind") or "").strip().lower()
+        n_type = str(n.get("type") or "").strip().lower()
+        node_type_by_id[nid] = n_type or n_kind or "code"
+
+    non_ctrl_edges: List[Dict[str, Any]] = []
+    ctrl_edges: List[Dict[str, Any]] = []
+    has_subflow_fields = False
+    for raw_e in edges or []:
+        if not isinstance(raw_e, dict):
+            continue
+        e = copy.deepcopy(raw_e)
+        if "source_subflow_id" in e or "target_subflow_id" in e:
+            has_subflow_fields = True
+        if _is_control_flow_in_edge(e):
+            src = str(e.get("source") or e.get("source_subflow_id") or "").strip()
+            tgt = str(e.get("target") or e.get("target_subflow_id") or "").strip()
+            if src and tgt and src != tgt:
+                e["source"] = src
+                e["target"] = tgt
+                e["target_pin"] = "EPin_Flow_In"
+                e["kind"] = "flow"
+                ctrl_edges.append(e)
+        else:
+            non_ctrl_edges.append(e)
+
+    def _make_flow_edge(src_id: str, spin: str, tgt_id: str) -> Dict[str, Any]:
+        new_e: Dict[str, Any] = {
+            "id": f"e_lift_{src_id}_{tgt_id}",
+            "source": src_id,
+            "target": tgt_id,
+            "source_pin": spin,
+            "target_pin": "EPin_Flow_In",
+            "kind": "flow",
+        }
+        if has_subflow_fields:
+            new_e["source_subflow_id"] = src_id
+            new_e["target_subflow_id"] = tgt_id
+        return new_e
+
+    max_rounds = max(3, len(node_list) + 2)
+    for _ in range(max_rounds):
+        in_edges_by_tgt: Dict[str, List[Dict[str, Any]]] = {}
+        for e in ctrl_edges:
+            tgt = str(e.get("target") or "")
+            in_edges_by_tgt.setdefault(tgt, []).append(e)
+
+        multi_tgt = ""
+        for tgt, elist in in_edges_by_tgt.items():
+            if len(elist) > 1:
+                multi_tgt = tgt
+                break
+        if not multi_tgt:
+            break
+
+        converging = in_edges_by_tgt[multi_tgt]
+        # 排除指向 multi_tgt 的边，向上求所有源节点的公共祖先
+        rev_adj: Dict[str, List[str]] = {}
+        try_with_out1: Set[str] = set()
+        for e in ctrl_edges:
+            s = str(e.get("source") or "")
+            t = str(e.get("target") or "")
+            sp = str(e.get("source_pin") or "EPin_Flow_Out")
+            if sp == "EPin_Flow_Out1":
+                try_with_out1.add(s)
+            if t != multi_tgt:
+                rev_adj.setdefault(t, []).append(s)
+
+        ancestor_sets = [_collect_ancestors(str(e.get("source") or ""), rev_adj) for e in converging]
+        common_ancestors = set.intersection(*ancestor_sets) if ancestor_sets else set()
+        depths = _compute_flow_depths(node_list, ctrl_edges)
+
+        branch_candidates = [
+            aid
+            for aid in common_ancestors
+            if aid != multi_tgt
+            and (
+                node_type_by_id.get(aid) in ("if", "for", "while")
+                or (node_type_by_id.get(aid) == "try" and aid in try_with_out1)
+            )
+        ]
+
+        # 先移除指向 multi_tgt 的全部汇合边
+        ctrl_edges = [e for e in ctrl_edges if str(e.get("target") or "") != multi_tgt]
+
+        if branch_candidates:
+            lca = max(branch_candidates, key=lambda aid: depths.get(aid, -1))
+            # 检查 lca 是否已有 EPin_Flow_Out 出边
+            cont_map: Dict[str, str] = {}
+            for e in ctrl_edges:
+                if str(e.get("source_pin") or "") == "EPin_Flow_Out":
+                    cont_map.setdefault(str(e.get("source") or ""), str(e.get("target") or ""))
+
+            if lca not in cont_map:
+                ctrl_edges.append(_make_flow_edge(lca, "EPin_Flow_Out", multi_tgt))
+            else:
+                existing_cont = cont_map[lca]
+                if not _is_reachable_flow(existing_cont, multi_tgt, ctrl_edges):
+                    tail = existing_cont
+                    visited_tail: Set[str] = {tail}
+                    while tail in cont_map and cont_map[tail] not in visited_tail:
+                        tail = cont_map[tail]
+                        visited_tail.add(tail)
+                    ctrl_edges.append(_make_flow_edge(tail, "EPin_Flow_Out", multi_tgt))
+        else:
+            # 无公共分支容器（同一节点或线性链误连多条入边）：仅保留第一条入边
+            ctrl_edges.append(converging[0])
+
+    # 最终单引脚出度与单入度严格兜底：每个 (source, source_pin) 与每个 target 最多只保留一条控制流边
+    seen_out_pin: Set[Tuple[str, str]] = set()
+    seen_in_tgt: Set[str] = set()
+    clean_ctrl: List[Dict[str, Any]] = []
+    for e in ctrl_edges:
+        src = str(e.get("source") or "")
+        tgt = str(e.get("target") or "")
+        spin = str(e.get("source_pin") or "EPin_Flow_Out")
+        if (src, spin) in seen_out_pin or tgt in seen_in_tgt:
+            continue
+        seen_out_pin.add((src, spin))
+        seen_in_tgt.add(tgt)
+        clean_ctrl.append(e)
+
+    return clean_ctrl + non_ctrl_edges
 
 
 def ensure_subflow_start_node(flow_ir: Optional[Dict[str, Any]], fallback_name: str = "sf_02_subflow") -> Dict[str, Any]:
@@ -296,7 +870,7 @@ def ensure_subflow_start_node(flow_ir: Optional[Dict[str, Any]], fallback_name: 
                 entry_candidates = [first_id]
 
         nodes.insert(0, start_node)
-        for target_id in entry_candidates[:3]:
+        for target_id in entry_candidates[:1]:
             edges.insert(
                 0,
                 {
@@ -308,6 +882,8 @@ def ensure_subflow_start_node(flow_ir: Optional[Dict[str, Any]], fallback_name: 
                 },
             )
 
+    edges = normalize_flow_edges_pins(nodes, edges)
+    edges = lift_diamond_convergences(nodes, edges)
     safe_name = normalize_subflow_name(str(base.get("name") or fallback_name))
     return {
         "subflow_id": str(base.get("subflow_id") or "sf_02"),
@@ -422,143 +998,21 @@ def build_default_main_flow(subflows: List[Dict[str, Any]]) -> Dict[str, Any]:
         out_names = [str(o.get("name") or "") for o in src_outs if isinstance(o, dict) and o.get("name")]
         contract = ", ".join(out_names[:3]) if out_names else "流程控制信号"
 
-        if layer_code == "00":
-            if_id = "logic_if_init"
-            nodes.append(
-                {
-                    "id": if_id,
-                    "node_kind": "logic",
-                    "type": "if",
-                    "title": "初始化校验是否通过",
-                    "note": "校验 self.init_result['status']",
-                    "params": {
-                        "conditions": [
-                            {"value": "bool(self.init_result.get('status'))", "mode": 2, "name": "初始化通过"}
-                        ]
-                    },
-                    "pos": {"x": cursor_x, "y": 145},
-                }
-            )
-            cursor_x += 270
-            edges.append(
-                {
-                    "id": f"me_{edge_seq}",
-                    "source": sf_id,
-                    "target": if_id,
-                    "source_subflow_id": sf_id,
-                    "target_subflow_id": if_id,
-                    "source_pin": "EPin_Flow_Out",
-                    "target_pin": "EPin_Flow_In",
-                    "kind": "flow",
-                    "data_contract": contract,
-                }
-            )
-            edge_seq += 1
-            edges.append(
-                {
-                    "id": f"me_{edge_seq}",
-                    "source": if_id,
-                    "target": next_id,
-                    "source_subflow_id": if_id,
-                    "target_subflow_id": next_id,
-                    "source_pin": "EPin_Sub_Out|1",
-                    "target_pin": "EPin_Flow_In",
-                    "kind": "flow",
-                    "data_contract": "校验通过继续",
-                }
-            )
-            edge_seq += 1
-            if clean_id:
-                edges.append(
-                    {
-                        "id": f"me_err_{edge_seq}",
-                        "source": if_id,
-                        "target": clean_id,
-                        "source_subflow_id": if_id,
-                        "target_subflow_id": clean_id,
-                        "source_pin": "EPin_Sub_Out|2",
-                        "target_pin": "EPin_Flow_In",
-                        "kind": "exception",
-                        "data_contract": "初始化失败转交",
-                    }
-                )
-                edge_seq += 1
-        elif layer_code == "01":
-            if_id = "logic_if_prepare"
-            nodes.append(
-                {
-                    "id": if_id,
-                    "node_kind": "logic",
-                    "type": "if",
-                    "title": "前置数据是否就绪",
-                    "note": "校验 self.prepare_result['status']",
-                    "params": {
-                        "conditions": [
-                            {"value": "bool(self.prepare_result.get('status'))", "mode": 2, "name": "数据就绪"}
-                        ]
-                    },
-                    "pos": {"x": cursor_x, "y": 145},
-                }
-            )
-            cursor_x += 270
-            edges.append(
-                {
-                    "id": f"me_{edge_seq}",
-                    "source": sf_id,
-                    "target": if_id,
-                    "source_subflow_id": sf_id,
-                    "target_subflow_id": if_id,
-                    "source_pin": "EPin_Flow_Out",
-                    "target_pin": "EPin_Flow_In",
-                    "kind": "flow",
-                    "data_contract": contract,
-                }
-            )
-            edge_seq += 1
-            edges.append(
-                {
-                    "id": f"me_{edge_seq}",
-                    "source": if_id,
-                    "target": next_id,
-                    "source_subflow_id": if_id,
-                    "target_subflow_id": next_id,
-                    "source_pin": "EPin_Sub_Out|1",
-                    "target_pin": "EPin_Flow_In",
-                    "kind": "flow",
-                    "data_contract": "数据就绪进入业务",
-                }
-            )
-            edge_seq += 1
-            if clean_id:
-                edges.append(
-                    {
-                        "id": f"me_err_{edge_seq}",
-                        "source": if_id,
-                        "target": clean_id,
-                        "source_subflow_id": if_id,
-                        "target_subflow_id": clean_id,
-                        "source_pin": "EPin_Sub_Out|2",
-                        "target_pin": "EPin_Flow_In",
-                        "kind": "exception",
-                        "data_contract": "前置未就绪转交",
-                    }
-                )
-                edge_seq += 1
-        else:
-            edges.append(
-                {
-                    "id": f"me_{edge_seq}",
-                    "source": sf_id,
-                    "target": next_id,
-                    "source_subflow_id": sf_id,
-                    "target_subflow_id": next_id,
-                    "source_pin": "EPin_Flow_Out",
-                    "target_pin": "EPin_Flow_In",
-                    "kind": "flow",
-                    "data_contract": contract,
-                }
-            )
-            edge_seq += 1
+        # 主干子流程线性直连；任意子流程内部异常由 raise 统一穿透至顶层 logic_try_main -> sf_99 截图+日志+邮件
+        edges.append(
+            {
+                "id": f"me_{edge_seq}",
+                "source": sf_id,
+                "target": next_id,
+                "source_subflow_id": sf_id,
+                "target_subflow_id": next_id,
+                "source_pin": "EPin_Flow_Out",
+                "target_pin": "EPin_Flow_In",
+                "kind": "flow",
+                "data_contract": contract,
+            }
+        )
+        edge_seq += 1
 
     if cleanup_sf is not None:
         mid_x = max(460, int(cursor_x / 2) - 140)
@@ -574,15 +1028,17 @@ def build_default_main_flow(subflows: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"nodes": nodes, "edges": edges}
 
 
-def build_default_skeleton(project_name: str) -> Dict[str, Any]:
-    """生成标准 5 层 RPA 生命周期骨架、默认双层参数账本与基础 Python 模块。"""
+def build_default_skeleton(project_name: str, config_filename: str = "") -> Dict[str, Any]:
+    """生成标准 5 层 RPA 生命周期骨架、默认双层参数账本（含 use_console_data 开关）与基础 Python 模块。"""
+    cfg_fname = normalize_config_filename(project_name, config_filename)
     subflows: List[Dict[str, Any]] = [
         {
             "layer_code": "00",
             "name": "sf_00_init_env",
-            "description": "读取 config.ini 路径/开关配置并检测系统锁屏与运行目录环境",
+            "description": f"根据 use_console_data 开关拉取控制台文件({cfg_fname})与凭据，或直接加载本地 conf/{cfg_fname}",
             "inputs": [
-                {"name": "config.ini", "type": "file", "desc": "项目基础配置文件路径"},
+                {"name": cfg_fname, "type": "file", "desc": f"项目专属英文配置文件 conf/{cfg_fname}"},
+                {"name": "self.use_console_data", "type": "bool", "desc": "是否调用控制平台数据开关（默认 False 走本地配置）"},
             ],
             "outputs": [
                 {"name": "self.init_result", "type": "dict", "desc": "校验结果与全量配置字典"},
@@ -594,24 +1050,75 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
                 "name": "sf_00_init_env",
                 "nodes": [
                     {
+                        "id": "n_if_console",
+                        "type": "if",
+                        "title": "是否调用控制台数据",
+                        "note": "False=本地开发测试(默认)，True=从APA Console下载配置文件并获取密码资产",
+                        "params": {
+                            "conditions": [
+                                {"value": "bool(getattr(self, 'use_console_data', False))", "mode": 2, "name": "启用控制台数据"}
+                            ]
+                        },
+                        "pos": {"x": 140, "y": 140},
+                    },
+                    {
+                        "id": "n_dl_cfg",
+                        "type": "cloud_download_file",
+                        "title": "下载控制台配置文件",
+                        "note": f"从 APA Console 流程文件下载 {cfg_fname} 至 conf/",
+                        "params": {
+                            "file_name": cfg_fname,
+                            "down_path": "./conf",
+                            "owner_scope": "user",
+                            "is_lasted": "True",
+                            "whether_overwrite": "True",
+                            "output_var": "downloaded_cfg_path",
+                        },
+                        "pos": {"x": 420, "y": 40},
+                    },
+                    {
+                        "id": "n_get_unlock",
+                        "type": "cloud_get_var",
+                        "title": "获取控制台凭据变量",
+                        "note": "仅敏感账号/密码走控制台变量获取，常规参数放配置文件",
+                        "params": {
+                            "var_name": "PC_Unlock_Password",
+                            "timeout": "5",
+                            "output_var": "pc_unlock_password",
+                        },
+                        "pos": {"x": 700, "y": 40},
+                    },
+                    {
+                        "id": "n_local_log",
+                        "type": "log",
+                        "title": "本地开发模式提示",
+                        "note": f"use_console_data=False，直接读取 conf/{cfg_fname}",
+                        "params": {
+                            "outputs": [
+                                {"value": f'"[00_初始化] use_console_data=False，使用本地 conf/{cfg_fname} 与测试凭据"', "mode": 2, "name": "Output"}
+                            ]
+                        },
+                        "pos": {"x": 420, "y": 240},
+                    },
+                    {
                         "id": "n1",
                         "type": "module_call",
                         "title": "加载配置并校验环境",
-                        "note": "读取 config.ini 并校验工作目录",
+                        "note": f"读取 conf/{cfg_fname} 并校验工作目录",
                         "params": {
                             "module_name": "config_loader",
                             "result_var": "init_result",
                             "code": (
-                                "# 【节点功能】加载 config.ini 并校验项目初始化环境\n"
+                                f"# 【节点功能】加载 conf/{cfg_fname} 并校验项目初始化环境\n"
                                 "# 【输出变量】self.init_result\n"
                                 "import importlib\n"
                                 '_mod = importlib.import_module("modules.config_loader")\n'
                                 "importlib.reload(_mod)\n"
-                                'self.init_result = _mod.start_task({"config_path": "config.ini"})\n'
+                                f'self.init_result = _mod.start_task({{"config_path": "{cfg_fname}", "use_console_data": bool(getattr(self, "use_console_data", False))}})\n'
                                 'print(f"[00_init] -> {self.init_result}")\n'
                             ),
                         },
-                        "pos": {"x": 120, "y": 140},
+                        "pos": {"x": 980, "y": 140},
                     },
                     {
                         "id": "n2",
@@ -623,7 +1130,7 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
                                 {"value": "bool(self.init_result.get('status'))", "mode": 2, "name": "Condition 1"}
                             ]
                         },
-                        "pos": {"x": 400, "y": 140},
+                        "pos": {"x": 1240, "y": 140},
                     },
                     {
                         "id": "n3",
@@ -631,18 +1138,22 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
                         "title": "记录初始化成功",
                         "note": "输出初始化状态日志",
                         "params": {"outputs": [{"value": '"[00_初始化] 环境校验通过"', "mode": 2, "name": "Output"}]},
-                        "pos": {"x": 680, "y": 80},
+                        "pos": {"x": 1520, "y": 60},
                     },
                     {
                         "id": "n4",
                         "type": "raise",
                         "title": "环境校验失败中断",
                         "note": "抛出初始化异常交由 99 层处理",
-                        "params": {"raise_content": "'初始化校验失败，请检查 config.ini'"},
-                        "pos": {"x": 680, "y": 240},
+                        "params": {"raise_content": f"'初始化校验失败，请检查 conf/{cfg_fname}'"},
+                        "pos": {"x": 1520, "y": 240},
                     },
                 ],
                 "edges": [
+                    {"source": "n_if_console", "source_pin": "EPin_Flow_Out", "target": "n1", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                    {"source": "n_if_console", "source_pin": "EPin_Sub_Out|1", "target": "n_dl_cfg", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                    {"source": "n_dl_cfg", "source_pin": "EPin_Flow_Out", "target": "n_get_unlock", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                    {"source": "n_if_console", "source_pin": "EPin_Sub_Out|2", "target": "n_local_log", "target_pin": "EPin_Flow_In", "kind": "flow"},
                     {"source": "n1", "source_pin": "EPin_Flow_Out", "target": "n2", "target_pin": "EPin_Flow_In", "kind": "flow"},
                     {"source": "n2", "source_pin": "EPin_Sub_Out|1", "target": "n3", "target_pin": "EPin_Flow_In", "kind": "flow"},
                     {"source": "n2", "source_pin": "EPin_Sub_Out|2", "target": "n4", "target_pin": "EPin_Flow_In", "kind": "flow"},
@@ -754,12 +1265,12 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         {
             "layer_code": "99",
             "name": "sf_99_error_cleanup",
-            "description": "捕获未处理异常、释放占用进程/锁文件并记录中文定位告警",
+            "description": "捕获全局未处理异常，统一执行桌面截图、写入中文审计日志并生成告警邮件草稿/通知",
             "inputs": [
                 {"name": "err_msg", "type": "string", "desc": "上游抛出的异常上下文信息"},
             ],
             "outputs": [
-                {"name": "cleanup_status", "type": "bool", "desc": "资源清理与告警落盘结果"},
+                {"name": "cleanup_status", "type": "bool", "desc": "截图/日志/邮件告警与资源清理状态"},
             ],
             "sort_order": 4,
             "acceptance_status": "draft",
@@ -771,12 +1282,37 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
                         "id": "n1",
                         "type": "log",
                         "title": "记录异常与资源清理",
-                        "note": "释放锁/临时文件并输出告警日志",
-                        "params": {"outputs": [{"value": '"[99_清理] 执行全局异常捕获与资源释放"', "mode": 2, "name": "Output"}]},
+                        "note": "输出异常上下文并触发截图/日志/邮件告警",
+                        "params": {"outputs": [{"value": '"[99_异常清理] 捕获全局异常，开始截图/写日志/发告警邮件"', "mode": 2, "name": "Output"}]},
                         "pos": {"x": 160, "y": 140},
-                    }
+                    },
+                    {
+                        "id": "n2",
+                        "type": "module_call",
+                        "title": "异常截图日志与邮件告警",
+                        "note": "调用 modules/error_handler.py 执行截图+日志+白名单邮件",
+                        "params": {
+                            "module_name": "error_handler",
+                            "result_var": "cleanup_status",
+                            "code": (
+                                "# 【节点功能】全局异常截图、写审计日志并生成告警邮件\n"
+                                "# 【输出变量】self.cleanup_status\n"
+                                "import importlib\n"
+                                '_mod = importlib.import_module("modules.error_handler")\n'
+                                "importlib.reload(_mod)\n"
+                                "self.cleanup_status = _mod.start_task({\n"
+                                '    "err_msg": str(getattr(self, "error_msg", getattr(self, "err_message", ""))),\n'
+                                '    "config_path": str(getattr(self, "config_path", "")),\n'
+                                "})\n"
+                                'print(f"[99_error_handler] -> {self.cleanup_status}")\n'
+                            ),
+                        },
+                        "pos": {"x": 420, "y": 140},
+                    },
                 ],
-                "edges": [],
+                "edges": [
+                    {"source": "n1", "source_pin": "EPin_Flow_Out", "target": "n2", "target_pin": "EPin_Flow_In", "kind": "flow"},
+                ],
             },
         },
     ]
@@ -849,6 +1385,14 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
         {
             "kind": "self_var",
             "section": "runtime",
+            "key_name": "self.use_console_data",
+            "default_value": "False",
+            "var_type": "bool",
+            "description": "是否调用控制平台数据开关（False=开发测试期读取本地conf与测试参数；True=上线期从控制台下载）",
+        },
+        {
+            "kind": "self_var",
+            "section": "runtime",
             "key_name": "self.init_result",
             "default_value": "dict",
             "var_type": "object",
@@ -874,6 +1418,11 @@ def build_default_skeleton(project_name: str) -> Dict[str, Any]:
             "filename": "modules/post_hooks.py",
             "summary": "98_后置扩展钩子（可开关的邮件通知与归档钩子）",
             "code": _POST_HOOKS_CODE.strip() + "\n",
+        },
+        {
+            "filename": "modules/error_handler.py",
+            "summary": "99_全局异常处理（桌面截图 + 中文审计日志 + 白名单告警邮件）",
+            "code": _ERROR_HANDLER_CODE.strip() + "\n",
         },
     ]
 

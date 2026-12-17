@@ -222,6 +222,29 @@ def ensure_python_expr_or_literal(value: str) -> str:
         return repr(s)
 
 
+def ensure_python_string_or_self_expr(value: str) -> str:
+    """将裸标识符/文件名/路径统一包装为带引号字符串；仅保留合法的 self.* 引用或函数调用/拼接表达式。"""
+    s = (value or "").strip()
+    if not s:
+        return "''"
+    if (
+        (s.startswith("'") and s.endswith("'"))
+        or (s.startswith('"') and s.endswith('"'))
+        or (s.startswith("r'") and s.endswith("'"))
+        or (s.startswith('r"') and s.endswith('"'))
+        or (s.startswith("f'") and s.endswith("'"))
+        or (s.startswith('f"') and s.endswith('"'))
+    ):
+        return s
+    if s.startswith("self.") or any(ch in s for ch in ("(", "+", "[")):
+        try:
+            ast.parse(s, mode="eval")
+            return s
+        except SyntaxError:
+            pass
+    return repr(s)
+
+
 def format_coord(val: Union[int, float]) -> str:
     """格式化节点或引脚坐标，整数输出整数字符串，小数保留精简格式。"""
     fval = float(val)
@@ -324,6 +347,12 @@ COMPONENT_SPECS: Dict[str, Dict[str, Any]] = {
         "subtype": "EnumWidget_Cloud_GetVar",
         "node_model": "2",
         "default_title": "获取变量",
+        "category": "cloud",
+    },
+    "cloud_download_file": {
+        "subtype": "EnumWidget_Cloud_DownloadFile",
+        "node_model": "2",
+        "default_title": "下载文件",
         "category": "cloud",
     },
     "get_screen_lock": {
@@ -509,6 +538,8 @@ def get_pin_offset(
     if ir_type == "try":
         if pin_name == "EPin_Flow_In":
             return (-3, 16)
+        if pin_name == "EPin_Flow_Out":
+            return (127, 16)
         if pin_name == "EPin_Flow_Out1":
             return (127, 44)
         if pin_name == "EPin_Flow_Out2":
@@ -878,7 +909,7 @@ def build_isearch_node(
         }
 
     elif ir_type == "cloud_get_var":
-        var_name = ensure_python_string_literal(str(params.get("var_name") or ""))
+        var_name = ensure_python_string_or_self_expr(str(params.get("var_name") or ""))
         timeout = str(params.get("timeout") if params.get("timeout") is not None else "5")
         panel_data["RetPins"] = [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": tvar_seed}]
         node_prop = {
@@ -889,6 +920,33 @@ def build_isearch_node(
             "EP_INPUT": {
                 "EP_INPUT_EDIT_TimeOut": wrap_val(timeout),
             },
+            "EP_RET": {
+                "EPin_Ret1": wrap_val(extract_ret_var(params)),
+            },
+        }
+
+    elif ir_type == "cloud_download_file":
+        file_expr = ensure_python_string_or_self_expr(
+            str(params.get("file_name") or params.get("path") or "project_config.ini")
+        )
+        down_dir_expr = ensure_python_string_or_self_expr(
+            str(params.get("down_path") or params.get("target_dir") or "./conf")
+        )
+        owner_expr = ensure_python_string_or_self_expr(str(params.get("owner_scope") or "user"))
+        is_lasted = "True" if str(params.get("is_lasted", "True")).lower() != "false" else "False"
+        whether_overwrite = (
+            "True" if str(params.get("whether_overwrite", "True")).lower() != "false" else "False"
+        )
+        panel_data["RetPins"] = [{"Pin_EnumID": "EPin_Ret1", "Pin_TVarName": tvar_seed}]
+        node_prop = {
+            "EP_CONTROL": {
+                "EPC_down_path": wrap_val(down_dir_expr),
+                "EPC_is_lasted": wrap_val(is_lasted),
+                "EPC_is_overwrite": wrap_val(owner_expr),
+                "EPC_path": wrap_val(file_expr),
+                "EPC_whether_overwrite": wrap_val(whether_overwrite),
+            },
+            "EP_Gen": make_ep_gen(note=note, before_delay=before_delay, after_delay=after_delay),
             "EP_RET": {
                 "EPin_Ret1": wrap_val(extract_ret_var(params)),
             },

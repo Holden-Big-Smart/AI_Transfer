@@ -22,6 +22,7 @@ import configparser
 import ctypes
 from datetime import datetime
 import getpass
+import glob
 import importlib.util
 import inspect
 import io
@@ -36,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode, urlparse, urlunparse
 import zipfile
 
@@ -146,6 +147,16 @@ def _list_running_processes() -> List[Dict[str, Any]]:
     return procs
 
 
+def _first_existing_path(root: str, rel_candidates: Tuple[Tuple[str, ...], ...]) -> str:
+    if not root:
+        return ""
+    for parts in rel_candidates:
+        cand = os.path.join(root, *parts)
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
 def _find_isrpa_root(custom_dir: str = "") -> str:
     candidates: List[str] = []
     if custom_dir and custom_dir.strip():
@@ -158,8 +169,15 @@ def _find_isrpa_root(custom_dir: str = "") -> str:
     try:
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         parent = os.path.dirname(exe_dir)
-        if os.path.exists(os.path.join(parent, "RPAStudio.exe")) or os.path.exists(
-            os.path.join(parent, "RPAPlayer.exe")
+        if any(
+            os.path.exists(os.path.join(parent, *rel))
+            for rel in (
+                ("Studio", "RPAStudio.exe"),
+                ("RPAStudio.exe",),
+                ("RPAShortcut.exe",),
+                ("RPAExecutor.exe",),
+                ("RPAPlayer.exe",),
+            )
         ):
             candidates.append(parent)
     except Exception:
@@ -170,26 +188,57 @@ def _find_isrpa_root(custom_dir: str = "") -> str:
 
     for cand in candidates:
         if cand and os.path.isdir(cand):
-            if (
-                os.path.exists(os.path.join(cand, "RPAStudio.exe"))
-                or os.path.exists(os.path.join(cand, "RPAPlayer.exe"))
-                or os.path.exists(os.path.join(cand, "Python", "pythons.exe"))
+            if any(
+                os.path.exists(os.path.join(cand, *rel))
+                for rel in (
+                    ("Studio", "RPAStudio.exe"),
+                    ("RPAStudio.exe",),
+                    ("RPAShortcut.exe",),
+                    ("RPAExecutor.exe",),
+                    ("RPAPlayer.exe",),
+                    ("Python", "pythons.exe"),
+                )
             ):
                 return os.path.abspath(cand)
     return ""
 
 
 def detect_isrpa_installation(custom_dir: str = "") -> Dict[str, Any]:
-    """探测客户机艺赛旗设计器、机器人与内置 Python 状态。"""
+    """探测客户机艺赛旗设计器（含 Studio\\RPAStudio.exe 与 RPAShortcut.exe）、机器人与内置 Python 状态。"""
     root = _find_isrpa_root(custom_dir)
-    studio_exe = os.path.join(root, "RPAStudio.exe") if root else ""
-    player_exe = os.path.join(root, "RPAPlayer.exe") if root else ""
-    python_exe = os.path.join(root, "Python", "pythons.exe") if root else ""
+    studio_exe = _first_existing_path(
+        root,
+        (
+            ("Studio", "RPAStudio.exe"),
+            ("RPAStudio.exe",),
+            ("bin", "RPAStudio.exe"),
+        ),
+    )
+    shortcut_exe = _first_existing_path(
+        root,
+        (
+            ("RPAShortcut.exe",),
+            ("Studio", "RPAShortcut.exe"),
+        ),
+    )
+    player_exe = _first_existing_path(
+        root,
+        (
+            ("Robot", "RPAAssistRobot.exe"),
+            ("RPAExecutor.exe",),
+            ("RPAPlayer.exe",),
+        ),
+    )
+    python_exe = _first_existing_path(root, (("Python", "pythons.exe"),))
 
     procs = _list_running_processes()
     lower_names = {str(p.get("name") or "").lower() for p in procs}
     studio_running = "rpastudio.exe" in lower_names
-    player_running = "rpaplayer.exe" in lower_names or "rpaexec.exe" in lower_names
+    player_running = (
+        "rpaplayer.exe" in lower_names
+        or "rpaexec.exe" in lower_names
+        or "rpaassistrobot.exe" in lower_names
+    )
 
     pkg_status: Dict[str, bool] = {}
     for mod_name in _PROBE_PACKAGES:
@@ -201,9 +250,10 @@ def detect_isrpa_installation(custom_dir: str = "") -> Dict[str, Any]:
     return {
         "installed": bool(root),
         "root_dir": root,
-        "studio_exe": studio_exe if (studio_exe and os.path.exists(studio_exe)) else "",
-        "player_exe": player_exe if (player_exe and os.path.exists(player_exe)) else "",
-        "python_exe": python_exe if (python_exe and os.path.exists(python_exe)) else sys.executable,
+        "studio_exe": studio_exe,
+        "shortcut_exe": shortcut_exe,
+        "player_exe": player_exe,
+        "python_exe": python_exe if python_exe else sys.executable,
         "studio_running": studio_running,
         "player_running": player_running,
         "packages": pkg_status,
@@ -541,6 +591,7 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
     target_dir = str(params.get("target_dir") or "").strip()
     preserve_config = bool(params.get("preserve_config", True))
     force_when_running = bool(params.get("force_when_studio_running", False))
+    auto_reload_studio = bool(params.get("auto_reload_studio", False))
 
     if not b64_zip:
         return {"ok": False, "code": "MISSING_ZIP", "message": "缺少 zip_base64 参数"}
@@ -548,13 +599,26 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
         return {"ok": False, "code": "MISSING_TARGET_DIR", "message": "缺少 target_dir 目标工程路径"}
 
     isrpa = detect_isrpa_installation(custom_isrpa_dir)
+    reopen_after_sync = False
     if isrpa.get("studio_running") and not force_when_running:
-        return {
-            "ok": False,
-            "code": "STUDIO_RUNNING",
-            "message": "检测到 RPAStudio.exe 正在运行：请先在客户机保存当前流程并关闭设计器后重试，避免未热刷新或文件占锁。",
-            "studio_running": True,
-        }
+        if auto_reload_studio:
+            _studio_save_and_close(custom_isrpa_dir=custom_isrpa_dir)
+            isrpa_after = detect_isrpa_installation(custom_isrpa_dir)
+            if isrpa_after.get("studio_running"):
+                return {
+                    "ok": False,
+                    "code": "STUDIO_CLOSE_FAILED",
+                    "message": "尝试自动保存并关闭 RPAStudio.exe 失败，请手工关闭设计器后重试。",
+                    "studio_running": True,
+                }
+            reopen_after_sync = True
+        else:
+            return {
+                "ok": False,
+                "code": "STUDIO_RUNNING",
+                "message": "检测到 RPAStudio.exe 正在运行：请先在客户机保存当前流程并关闭设计器后重试，避免未热刷新或文件占锁。",
+                "studio_running": True,
+            }
 
     try:
         zip_bytes = base64.b64decode(b64_zip.encode("ascii"))
@@ -579,8 +643,6 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
     os.makedirs(abs_target, exist_ok=True)
     written_files = 0
     config_preserved = False
-    existing_cfg_path = os.path.join(abs_target, "conf", "config.ini")
-    has_existing_cfg = os.path.isfile(existing_cfg_path)
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         raw_members: List[Tuple[zipfile.ZipInfo, str]] = []
@@ -599,8 +661,14 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
             rel_path = safe_rel.split("/", 1)[1] if strip_single_root else safe_rel
             if not rel_path:
                 continue
-            if rel_path.lower() == "conf/config.ini" and preserve_config and has_existing_cfg:
-                out_rel = "conf/config.ini.latest"
+            rel_lower = rel_path.lower()
+            is_cfg_file = (
+                rel_lower == "conf/config.ini"
+                or (rel_lower.startswith("conf/") and rel_lower.endswith("_config.ini"))
+            )
+            existing_dest = os.path.abspath(os.path.join(abs_target, rel_path.replace("/", os.sep)))
+            if is_cfg_file and preserve_config and os.path.isfile(existing_dest):
+                out_rel = f"{rel_path}.latest"
                 config_preserved = True
             else:
                 out_rel = rel_path
@@ -613,6 +681,11 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
             written_files += 1
 
     pro_path = os.path.join(abs_target, "Project.pro")
+    studio_reopened = False
+    if reopen_after_sync and os.path.exists(pro_path):
+        reopen_res = open_studio({"project_pro_path": pro_path}, custom_isrpa_dir=custom_isrpa_dir)
+        studio_reopened = bool(reopen_res.get("ok"))
+        time.sleep(1.5)
     return {
         "ok": True,
         "target_dir": abs_target,
@@ -620,7 +693,8 @@ def sync_native_project_zip(params: Dict[str, Any], custom_isrpa_dir: str = "") 
         "backup_zip": backup_zip_path,
         "config_preserved": config_preserved,
         "project_pro_path": pro_path if os.path.exists(pro_path) else "",
-        "studio_running": False,
+        "studio_running": studio_reopened,
+        "studio_reopened": studio_reopened,
     }
 
 
@@ -647,17 +721,71 @@ def list_directory(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def open_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """启动艺赛旗设计器；传入 Project.pro 时优先走 RPAShortcut.exe（与双击 .pro 等效，直跳过工程选择页）。"""
     isrpa = detect_isrpa_installation(custom_isrpa_dir)
     studio_exe = isrpa.get("studio_exe") or ""
-    if not studio_exe:
-        return {"ok": False, "message": "未找到 RPAStudio.exe"}
+    shortcut_exe = isrpa.get("shortcut_exe") or ""
     pro_path = str(params.get("project_pro_path") or "").strip()
-    cmd = [studio_exe]
-    if pro_path and os.path.isfile(pro_path):
-        cmd.append(pro_path)
+    has_pro = bool(pro_path and os.path.isfile(pro_path))
+
+    if has_pro:
+        abs_pro = os.path.abspath(pro_path)
+        launcher_used = ""
+        launch_extra: Dict[str, Any] = {}
+        if shortcut_exe:
+            try:
+                subprocess.Popen([shortcut_exe, abs_pro], cwd=os.path.dirname(shortcut_exe))
+                launcher_used = "RPAShortcut.exe"
+            except Exception as exc:
+                return {"ok": False, "message": f"通过 RPAShortcut.exe 打开工程失败: {exc}"}
+        elif sys.platform == "win32" and hasattr(os, "startfile"):
+            try:
+                os.startfile(abs_pro)
+                launcher_used = "os.startfile"
+            except Exception:
+                launcher_used = ""
+        if not launcher_used and studio_exe:
+            try:
+                subprocess.Popen([studio_exe, abs_pro], cwd=os.path.dirname(studio_exe))
+                launcher_used = "RPAStudio.exe"
+            except Exception as exc:
+                return {"ok": False, "message": f"启动 RPAStudio.exe 打开工程失败: {exc}"}
+        if not launcher_used:
+            return {"ok": False, "message": "未找到 RPAShortcut.exe 或 Studio\\RPAStudio.exe"}
+
+        if bool(params.get("bring_to_front", True)):
+            hint = os.path.basename(os.path.dirname(abs_pro))
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                hwnd = _find_studio_hwnd(hint)
+                if hwnd:
+                    _focus_hwnd(hwnd)
+                    launch_extra["window_focused"] = True
+                    break
+                time.sleep(0.4)
+
+        return {
+            "ok": True,
+            "launched": True,
+            "launcher": launcher_used,
+            "studio_exe": studio_exe,
+            "shortcut_exe": shortcut_exe,
+            "project_pro_path": abs_pro,
+            **launch_extra,
+        }
+
+    if not studio_exe:
+        return {"ok": False, "message": "未找到 Studio\\RPAStudio.exe 或 RPAStudio.exe"}
     try:
-        subprocess.Popen(cmd, cwd=os.path.dirname(studio_exe))
-        return {"ok": True, "launched": True, "studio_exe": studio_exe, "project_pro_path": pro_path}
+        subprocess.Popen([studio_exe], cwd=os.path.dirname(studio_exe))
+        return {
+            "ok": True,
+            "launched": True,
+            "launcher": "RPAStudio.exe",
+            "studio_exe": studio_exe,
+            "shortcut_exe": shortcut_exe,
+            "project_pro_path": "",
+        }
     except Exception as exc:
         return {"ok": False, "message": f"启动 RPAStudio.exe 失败: {exc}"}
 
@@ -717,28 +845,855 @@ _STEP_LINE_RE = re.compile(r"\[DCM_STEP\]\s*Flow:([^,\r\n]+),Node:([^,\r\n]+),Ti
 
 def _check_mail_draft_safety(project_dir: str) -> Optional[str]:
     """核验 [mail] send_mode 是否为 draft（若为 send 或其它非 draft 值，返回阻断说明）。"""
-    for cand in (
+    candidates = [
         os.path.join(project_dir, "conf", "config.ini"),
         os.path.join(project_dir, "config.ini"),
-    ):
-        if not os.path.isfile(cand):
+    ]
+    candidates.extend(sorted(glob.glob(os.path.join(project_dir, "conf", "*_config.ini"))))
+    seen = set()
+    for cand in candidates:
+        norm_p = os.path.abspath(cand)
+        if norm_p in seen or not os.path.isfile(norm_p):
             continue
+        seen.add(norm_p)
         parser = configparser.ConfigParser()
         try:
-            parser.read(cand, encoding="utf-8")
+            parser.read(norm_p, encoding="utf-8")
         except Exception:
             try:
-                parser.read(cand, encoding="gbk")
+                parser.read(norm_p, encoding="gbk")
             except Exception:
                 continue
         if parser.has_option("mail", "send_mode"):
             mode_val = str(parser.get("mail", "send_mode") or "").strip().lower()
             if mode_val and mode_val != "draft":
                 return (
-                    f"检测到 {os.path.basename(cand)} 中 [mail] send_mode={mode_val}（非 draft），"
+                    f"检测到 {os.path.basename(norm_p)} 中 [mail] send_mode={mode_val}（非 draft），"
                     "为防止自动化试跑误发真实客户邮件已被安全门控拦截。如需试跑请保持 send_mode = draft 或关闭草稿强制门控。"
                 )
     return None
+
+
+def _scan_recent_evidence(abs_target: str, since_wall: float) -> List[Dict[str, Any]]:
+    """收集试跑期间产生的最新日志、截图、数据及邮件草稿证据列表。"""
+    evidence_files: List[Dict[str, Any]] = []
+    for sub_rel in ("sit_evidence", "work_data", "screenshots"):
+        scan_dir = os.path.join(abs_target, sub_rel)
+        if not os.path.isdir(scan_dir):
+            continue
+        for root_walk, _dirs, files in os.walk(scan_dir):
+            for fn in files:
+                fp = os.path.join(root_walk, fn)
+                try:
+                    st = os.stat(fp)
+                    if st.st_mtime >= since_wall:
+                        rel_p = os.path.relpath(fp, abs_target).replace("\\", "/")
+                        evidence_files.append(
+                            {
+                                "name": fn,
+                                "path": rel_p,
+                                "rel_path": rel_p,
+                                "kind": _classify_evidence_kind(fn),
+                                "size": int(st.st_size),
+                                "mtime": int(st.st_mtime),
+                            }
+                        )
+                except Exception:
+                    continue
+                if len(evidence_files) >= 40:
+                    break
+            if len(evidence_files) >= 40:
+                break
+    return evidence_files
+
+
+_STUDIO_STEP_RE = re.compile(
+    r"^\[([^\]]+)\]\s+\[([^\]]+)\]\s+-\s+\[([^\]]*)\]\s+\[([^\]]*)\]\s+\[SNTag:([^\]]*)\](?:\s+\[(.*)\])?"
+)
+_VK_CODES: Dict[str, int] = {
+    "ctrl": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "s": 0x53,
+    "b": 0x42,
+    "f5": 0x74,
+    "f6": 0x75,
+    "f7": 0x76,
+    "f8": 0x77,
+}
+
+
+def _find_studio_hwnd(project_hint: str = "") -> int:
+    """查找可见或已最小化的 RPAStudio.exe 主窗口句柄（跳过小型隐藏辅助 Qt 窗，优先匹配当前工程）。"""
+    if sys.platform != "win32":
+        return 0
+    windows = inspect_visible_windows(limit=100)
+    hint_low = (project_hint or "").strip().lower()
+    fallback_hwnd = 0
+    user32 = ctypes.windll.user32
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    for w in windows:
+        pname = str(w.get("process_name") or "").lower()
+        title = str(w.get("title") or "")
+        title_low = title.lower()
+        is_studio_win = (
+            pname == "rpastudio.exe"
+            or "is-rpa设计器" in title_low
+            or "rpa设计器" in title_low
+        )
+        if not is_studio_win:
+            continue
+        hwnd = int(w.get("hwnd") or 0)
+        if not hwnd:
+            continue
+        # 过滤非最小化但宽高极小的隐藏/浮窗 Qt 组件（已最小化窗口 IsIconic 保留以便恢复）
+        if not user32.IsIconic(hwnd):
+            rect = _RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                w_px = rect.right - rect.left
+                h_px = rect.bottom - rect.top
+                if w_px < 300 or h_px < 200:
+                    continue
+        if hint_low and hint_low in title_low and ("设计器" in title or pname == "rpastudio.exe"):
+            return hwnd
+        if "is-rpa设计器 -" in title_low or "rpa设计器 -" in title_low:
+            if not fallback_hwnd:
+                fallback_hwnd = hwnd
+        elif not fallback_hwnd:
+            fallback_hwnd = hwnd
+    return fallback_hwnd
+
+
+def _focus_hwnd(hwnd: int) -> bool:
+    """强力反最小化并突破 Windows 前台锁，将设计器主窗口恢复并置顶激活。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        wm_syscommand = 0x0112
+        sc_restore = 0xF120
+        cur_tid = kernel32.GetCurrentThreadId()
+
+        for _attempt in range(3):
+            if user32.IsIconic(hwnd):
+                user32.SendMessageTimeoutW(hwnd, wm_syscommand, sc_restore, 0, 2, 500, None)
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+            else:
+                user32.ShowWindow(hwnd, 5)  # SW_SHOW
+
+            # 模拟轻触 Alt 释放 Windows 前台进程切换锁
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.keybd_event(0x12, 0, 2, 0)
+
+            fg = user32.GetForegroundWindow()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            if fg_tid and fg_tid != cur_tid:
+                user32.AttachThreadInput(fg_tid, cur_tid, True)
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                    user32.SetActiveWindow(hwnd)
+                finally:
+                    user32.AttachThreadInput(fg_tid, cur_tid, False)
+            else:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetActiveWindow(hwnd)
+
+            time.sleep(0.15)
+            if user32.GetForegroundWindow() == hwnd and not user32.IsIconic(hwnd):
+                return True
+        return not bool(user32.IsIconic(hwnd))
+    except Exception:
+        return False
+
+
+def _send_vk_combo(keys: List[str]) -> bool:
+    """通过 Win32 keybd_event 发送快捷键组合（例如 ['f5'] 或 ['ctrl', 's']）。"""
+    if sys.platform != "win32":
+        return False
+    vks: List[int] = []
+    for k in keys:
+        vk = _VK_CODES.get(str(k or "").strip().lower())
+        if not vk:
+            return False
+        vks.append(vk)
+    try:
+        user32 = ctypes.windll.user32
+        for vk in vks:
+            user32.keybd_event(vk, 0, 0, 0)
+            time.sleep(0.03)
+        for vk in reversed(vks):
+            user32.keybd_event(vk, 0, 2, 0)  # KEYEVENTF_KEYUP
+            time.sleep(0.03)
+        return True
+    except Exception:
+        return False
+
+
+def _studio_save_and_close(custom_isrpa_dir: str = "", timeout_sec: float = 8.0) -> None:
+    """尝试先对 RPAStudio 发送 Ctrl+S 保存，再关闭进程以允许安全重载 Project.pro/.seq。"""
+    hwnd = _find_studio_hwnd()
+    if hwnd:
+        _focus_hwnd(hwnd)
+        time.sleep(0.2)
+        _send_vk_combo(["ctrl", "s"])
+        time.sleep(0.4)
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/IM", "RPAStudio.exe", "/T"],
+                capture_output=True,
+                timeout=4,
+                **_win_subprocess_kwargs(),
+            )
+        except Exception:
+            pass
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            if not detect_isrpa_installation(custom_isrpa_dir).get("studio_running"):
+                return
+            time.sleep(0.35)
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "RPAStudio.exe", "/T"],
+                capture_output=True,
+                timeout=4,
+                **_win_subprocess_kwargs(),
+            )
+            time.sleep(0.6)
+        except Exception:
+            pass
+
+
+def _find_isrpa_logs_root(custom_isrpa_dir: str = "") -> str:
+    isrpa = detect_isrpa_installation(custom_isrpa_dir)
+    root = str(isrpa.get("root_dir") or "").strip()
+    if root and os.path.isdir(os.path.join(root, "Logs")):
+        return os.path.join(root, "Logs")
+    return ""
+
+
+def _has_unclosed_json_braces(text: str, start: int) -> bool:
+    """判断从 start 处的 '{' 开始扫描到文本末尾时，花括号是否仍未闭合。"""
+    depth = 0
+    in_str = False
+    escape = False
+    n = len(text)
+    i = start
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth <= 0:
+                    return False
+        i += 1
+    return depth > 0
+
+
+def _extract_executor_json_objects(text: str) -> Tuple[List[Dict[str, Any]], str]:
+    """从带有时间/日志前缀及多行缩进格式的 RPAExecutor.log 文本中提取 JSON 事件对象，并返回尾部未闭合分片。"""
+    results: List[Dict[str, Any]] = []
+    if not text:
+        return results, ""
+
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(text)
+    first_unclosed_pos: Optional[int] = None
+
+    while idx < n:
+        pos = text.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end_pos = decoder.raw_decode(text, pos)
+            if isinstance(obj, dict) and any(
+                k in obj for k in ("task_type", "sessionid", "cmd_code")
+            ):
+                results.append(obj)
+            # 一旦后续成功闭合出一个 JSON 对象，其前面的未闭合花括号只可能是杂散日志符号
+            first_unclosed_pos = None
+            idx = max(end_pos, pos + 1)
+        except Exception:
+            if first_unclosed_pos is None and _has_unclosed_json_braces(text, pos):
+                first_unclosed_pos = pos
+            idx = pos + 1
+
+    remainder = ""
+    if first_unclosed_pos is not None:
+        remainder = text[first_unclosed_pos:]
+        if len(remainder) > 8192:
+            remainder = remainder[-8192:]
+    return results, remainder
+
+
+def _parse_executor_json_line(raw_line: str) -> Optional[Dict[str, Any]]:
+    objs, _ = _extract_executor_json_objects(raw_line or "")
+    return objs[0] if objs else None
+
+
+def _decode_log_bytes(raw_bytes: bytes) -> str:
+    for enc in ("utf-8", "gbk", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except Exception:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def parse_rpa_studio_log(
+    session_log_text: str,
+    executor_exit: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """解析 ISRPA\\Logs\\<date>\\RPAStudio\\<sessionid>.log 与 RPAExecutor exit JSON，提取最后执行节点与异常堆栈。"""
+    text = session_log_text or ""
+    executed_steps: List[Dict[str, str]] = []
+    error_lines: List[str] = []
+    for ln in text.splitlines():
+        m = _STUDIO_STEP_RE.match(ln.strip())
+        if m:
+            executed_steps.append(
+                {
+                    "timestamp": m.group(1).strip(),
+                    "file": m.group(2).strip(),
+                    "flow": m.group(3).strip(),
+                    "title": m.group(4).strip(),
+                    "node_id": m.group(5).strip(),
+                    "note": (m.group(6) or "").strip(),
+                }
+            )
+            continue
+        m_dcm = _STEP_LINE_RE.search(ln)
+        if m_dcm:
+            executed_steps.append(
+                {
+                    "flow": m_dcm.group(1).strip(),
+                    "node_id": m_dcm.group(2).strip(),
+                    "title": m_dcm.group(3).strip(),
+                }
+            )
+        low_ln = ln.lower()
+        if any(
+            k in ln or k in low_ln
+            for k in ("运行异常", "SyntaxError:", "TypeError:", "ValueError:", "NameError:", "Exception:", "Traceback")
+        ):
+            error_lines.append(ln.strip())
+
+    tb = _extract_traceback(text)
+    if not tb and error_lines:
+        tb = "\n".join(error_lines[-8:])[:4000]
+
+    exit_obj = executor_exit if isinstance(executor_exit, dict) else {}
+    cmd_code = str(exit_obj.get("cmd_code") if exit_obj.get("cmd_code") is not None else "").strip()
+    cmd_msg = str(exit_obj.get("cmd_msg") or "").strip()
+    if cmd_code and cmd_code != "0":
+        ok_flag = False
+    elif error_lines or ("traceback (most recent call last):" in text.lower()):
+        ok_flag = False
+    elif cmd_code == "0":
+        ok_flag = True
+    else:
+        ok_flag = not bool(error_lines)
+
+    last_step = executed_steps[-1] if executed_steps else None
+    return {
+        "ok": ok_flag,
+        "cmd_code": cmd_code or ("0" if ok_flag else "1"),
+        "cmd_msg": cmd_msg,
+        "executed_steps": executed_steps[-60:],
+        "steps_count": len(executed_steps),
+        "last_step": last_step,
+        "traceback": tb,
+        "stdout": text[-20000:],
+        "stderr": tb,
+    }
+
+
+def _find_latest_executor_and_studio_logs(logs_root: str) -> Tuple[str, str]:
+    """定位 Logs/<date>/RPAExecutor.log 与最新 Logs/<date>/RPAStudio/<sessionid>.log。"""
+    if not logs_root or not os.path.isdir(logs_root):
+        return "", ""
+    date_dirs = sorted(
+        [
+            os.path.join(logs_root, d)
+            for d in os.listdir(logs_root)
+            if os.path.isdir(os.path.join(logs_root, d)) and re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+        ],
+        reverse=True,
+    )
+    exec_log = ""
+    studio_log = ""
+    for ddir in date_dirs:
+        cand_exec = os.path.join(ddir, "RPAExecutor.log")
+        if not exec_log and os.path.isfile(cand_exec):
+            exec_log = cand_exec
+        studio_dir = os.path.join(ddir, "RPAStudio")
+        if not studio_log and os.path.isdir(studio_dir):
+            log_files = [
+                os.path.join(studio_dir, fn)
+                for fn in os.listdir(studio_dir)
+                if fn.lower().endswith(".log") and os.path.isfile(os.path.join(studio_dir, fn))
+            ]
+            if log_files:
+                log_files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                studio_log = log_files[0]
+        if exec_log and studio_log:
+            break
+    return exec_log, studio_log
+
+
+def fetch_latest_studio_log(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """拉取客户机最新一次 RPAStudio 运行日志（RPAExecutor.log + RPAStudio/<sessionid>.log）并解析。"""
+    logs_root = _find_isrpa_logs_root(custom_isrpa_dir)
+    if not logs_root:
+        return {"ok": False, "code": "LOGS_DIR_NOT_FOUND", "message": "未找到 ISRPA\\Logs 日志目录"}
+
+    exec_log, studio_log = _find_latest_executor_and_studio_logs(logs_root)
+    latest_run_meta: Optional[Dict[str, Any]] = None
+    latest_exit_meta: Optional[Dict[str, Any]] = None
+    if exec_log and os.path.isfile(exec_log):
+        try:
+            with open(exec_log, "rb") as rf:
+                exec_text = _decode_log_bytes(rf.read()[-120000:])
+            objs, _ = _extract_executor_json_objects(exec_text)
+            for obj in objs:
+                if obj.get("task_type") == "run":
+                    latest_run_meta = obj
+                    latest_exit_meta = None
+                elif obj.get("task_type") == "exit":
+                    latest_exit_meta = obj
+        except Exception:
+            pass
+
+    target_session_log = ""
+    if latest_run_meta and latest_run_meta.get("log_path"):
+        cand_lp = os.path.normpath(str(latest_run_meta["log_path"]))
+        if os.path.isfile(cand_lp):
+            target_session_log = cand_lp
+    if not target_session_log:
+        target_session_log = studio_log
+
+    if not target_session_log or not os.path.isfile(target_session_log):
+        return {
+            "ok": False,
+            "code": "NO_STUDIO_LOG",
+            "message": "当前暂无可读取的 RPAStudio 运行日志文件",
+            "executor_log_path": exec_log,
+        }
+
+    with open(target_session_log, "rb") as rf:
+        session_text = _decode_log_bytes(rf.read()[-160000:])
+    parsed = parse_rpa_studio_log(session_text, executor_exit=latest_exit_meta)
+
+    shot_b64 = ""
+    if bool(params.get("capture_screenshot")):
+        shot = capture_desktop_screenshot(max_width=1440, quality=75)
+        if shot.get("ok"):
+            shot_b64 = str(shot.get("image_base64") or "")
+
+    return {
+        "ok": True,
+        "run_ok": bool(parsed["ok"]),
+        "run_engine": "studio",
+        "session_id": str((latest_run_meta or {}).get("sessionid") or os.path.splitext(os.path.basename(target_session_log))[0]),
+        "proc_name": str((latest_run_meta or {}).get("proc_name") or ""),
+        "log_path": target_session_log,
+        "executor_log_path": exec_log,
+        "run_meta": latest_run_meta,
+        "exit_meta": latest_exit_meta,
+        "screenshot_b64": shot_b64,
+        **parsed,
+    }
+
+
+def _rect_to_tuple(rect: Any) -> Optional[Tuple[int, int, int, int]]:
+    """兼容 ISRPA 旧版 uiautomation 返回的 4 元组 (l, t, r, b) 与新版矩形对象。"""
+    if rect is None:
+        return None
+    try:
+        if isinstance(rect, (tuple, list)) and len(rect) >= 4:
+            return (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        if hasattr(rect, "left") and hasattr(rect, "top") and hasattr(rect, "right") and hasattr(rect, "bottom"):
+            return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        return None
+    return None
+
+
+def _click_screen_point(x: int, y: int) -> bool:
+    """使用 Win32 API 将光标移至指定屏幕坐标并执行左键单击。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(int(x), int(y))
+        time.sleep(0.05)
+        user32.mouse_event(0x0002, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTDOWN
+        time.sleep(0.04)
+        user32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
+        return True
+    except Exception:
+        return False
+
+
+def _trigger_studio_run_uia(hwnd: int, hotkey: str) -> bool:
+    """通过 UIA 定位 RPAStudio 工具栏 '运行' 按钮 (AutomationId='2032') 并点击触发执行。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+
+    try:
+        win = auto.ControlFromHandle(int(hwnd))
+        if not win:
+            return False
+        btn = win.ButtonControl(AutomationId="2032", searchDepth=10)
+        if not btn.Exists(1.0, 0.1) or not getattr(btn, "IsEnabled", True):
+            return False
+        rect = _rect_to_tuple(getattr(btn, "BoundingRectangle", None))
+        if not rect:
+            return False
+        left, top, right, bottom = rect
+        width = right - left
+        height = bottom - top
+        if width <= 10 or height <= 10:
+            return False
+
+        hk = str(hotkey or "F5").strip().upper()
+        cy = (top + bottom) // 2
+        if hk == "F5":
+            # 点击左半部分 '▷ 运行' 主区域，避开右侧下拉箭头
+            cx = left + max(8, int(width * 0.35))
+            return _click_screen_point(cx, cy)
+
+        menu_name_map = {
+            "F6": "运行此流程",
+            "F7": "从当前步骤运行",
+            "F8": "只运行此组件",
+        }
+        menu_name = menu_name_map.get(hk)
+        if not menu_name:
+            return False
+
+        # 点击右侧下拉箭头展开菜单
+        drop_x = left + min(width - 4, max(12, int(width * 0.88)))
+        if not _click_screen_point(drop_x, cy):
+            return False
+        time.sleep(0.25)
+
+        item = win.MenuItemControl(Name=menu_name, searchDepth=8)
+        if not item.Exists(1.0, 0.1):
+            item = auto.GetRootControl().MenuItemControl(Name=menu_name, searchDepth=4)
+        if not item.Exists(1.0, 0.1):
+            return False
+        item_rect = _rect_to_tuple(getattr(item, "BoundingRectangle", None))
+        if not item_rect:
+            return False
+        il, it, ir, ib = item_rect
+        if (ir - il) <= 5 or (ib - it) <= 5:
+            return False
+        return _click_screen_point((il + ir) // 2, (it + ib) // 2)
+    except Exception:
+        return False
+
+
+def _get_hwnd_title(hwnd: int) -> str:
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    try:
+        user32 = ctypes.windll.user32
+        buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(int(hwnd), buf, 512)
+        return str(buf.value or "")
+    except Exception:
+        return ""
+
+
+def _list_today_studio_session_logs(logs_root: str) -> List[str]:
+    if not logs_root:
+        return []
+    studio_dir = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAStudio")
+    if not os.path.isdir(studio_dir):
+        return []
+    out: List[str] = []
+    try:
+        for fn in os.listdir(studio_dir):
+            if fn.lower().endswith(".log"):
+                fp = os.path.join(studio_dir, fn)
+                if os.path.isfile(fp):
+                    out.append(os.path.normpath(fp))
+    except Exception:
+        pass
+    return out
+
+
+def _resolve_studio_hotkey(run_mode: str, entry_flow: str) -> str:
+    m = str(run_mode or "auto").strip().lower()
+    if m in ("f5", "main"):
+        return "F5"
+    if m in ("f6", "flow", "current_flow"):
+        return "F6"
+    if m in ("f7", "from_step"):
+        return "F7"
+    if m in ("f8", "component"):
+        return "F8"
+    return "F5" if str(entry_flow or "Main").strip().lower() == "main" else "F6"
+
+
+def run_in_studio(params: Dict[str, Any], custom_isrpa_dir: str = "") -> Dict[str, Any]:
+    """通过激活客户机 RPAStudio.exe 并发送 F5/F6/F7/F8 热键或 UIA 点击工具栏触发真实设计器运行，实时监控 ISRPA\\Logs 返回精确结果。"""
+    target_dir = str(params.get("target_dir") or "").strip()
+    entry_flow = str(params.get("entry_flow") or "Main").strip() or "Main"
+    run_mode = str(params.get("run_mode") or "auto").strip().lower()
+    hotkey = _resolve_studio_hotkey(run_mode, entry_flow)
+    timeout_sec = max(10, min(int(params.get("timeout_seconds") or 120), 600))
+    enforce_mail_draft = bool(
+        params.get("require_draft_mail")
+        if "require_draft_mail" in params
+        else params.get("enforce_mail_draft", True)
+    )
+    capture_on_failure = bool(
+        params.get("capture_screenshot_on_fail")
+        if "capture_screenshot_on_fail" in params
+        else params.get("capture_on_failure", True)
+    )
+
+    if not target_dir:
+        return {"ok": False, "code": "MISSING_TARGET_DIR", "message": "缺少 target_dir 工程路径"}
+    abs_target = os.path.abspath(target_dir)
+    pro_path = os.path.join(abs_target, "Project.pro")
+    if not os.path.isfile(pro_path):
+        return {"ok": False, "code": "MISSING_PROJECT_PRO", "message": f"未找到 {pro_path}，请先同步原生工程"}
+
+    if enforce_mail_draft:
+        blocked = _check_mail_draft_safety(abs_target)
+        if blocked:
+            return {"ok": False, "code": "MAIL_DRAFT_SAFETY_BLOCKED", "message": blocked}
+
+    isrpa = detect_isrpa_installation(custom_isrpa_dir)
+    if not (isrpa.get("studio_exe") or isrpa.get("shortcut_exe")):
+        return {"ok": False, "code": "STUDIO_NOT_FOUND", "message": "客户机未检测到 Studio\\RPAStudio.exe 或 RPAShortcut.exe"}
+
+    project_hint = os.path.basename(abs_target)
+    newly_opened = False
+    if not isrpa.get("studio_running"):
+        opened = open_studio({"project_pro_path": pro_path}, custom_isrpa_dir=custom_isrpa_dir)
+        if not opened.get("ok"):
+            return {"ok": False, "code": "STUDIO_LAUNCH_FAILED", "message": str(opened.get("message") or "启动设计器失败")}
+        newly_opened = True
+
+    hwnd = _find_studio_hwnd(project_hint)
+    if newly_opened or not hwnd:
+        wait_deadline = time.monotonic() + 22.0
+        while time.monotonic() < wait_deadline:
+            hwnd = _find_studio_hwnd(project_hint)
+            if hwnd:
+                time.sleep(3.5 if newly_opened else 1.5)
+                break
+            time.sleep(0.5)
+    if not hwnd:
+        shot = capture_desktop_screenshot(max_width=1440, quality=75)
+        return {
+            "ok": False,
+            "code": "STUDIO_WINDOW_NOT_FOUND",
+            "message": "未找到可见的 RPAStudio 设计器窗口，请确认客户机未锁屏且工程已打开。",
+            "screenshot_b64": str(shot.get("image_base64") or "") if shot.get("ok") else "",
+        }
+
+    logs_root = _find_isrpa_logs_root(custom_isrpa_dir)
+    today_exec_log = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAExecutor.log") if logs_root else ""
+    exec_offset = os.path.getsize(today_exec_log) if (today_exec_log and os.path.isfile(today_exec_log)) else 0
+    pre_session_logs: Set[str] = set(_list_today_studio_session_logs(logs_root))
+
+    t0 = time.monotonic()
+    started_wall = time.time()
+    trigger_methods: List[str] = []
+    _focus_hwnd(hwnd)
+    time.sleep(0.35)
+    if _send_vk_combo([hotkey.lower()]):
+        trigger_methods.append(f"hotkey:{hotkey}")
+
+    run_started_meta: Optional[Dict[str, Any]] = None
+    exit_meta: Optional[Dict[str, Any]] = None
+    timed_out = False
+    retried_trigger = False
+    exec_text_buf = ""
+    exec_bytes_delta = 0
+
+    retry_deadline = time.monotonic() + 4.0
+    start_wait_deadline = time.monotonic() + 15.0
+    run_deadline = time.monotonic() + float(timeout_sec)
+
+    while time.monotonic() < run_deadline:
+        # 兼容跨午夜或当日 RPAExecutor.log 延迟创建
+        cur_exec_log = os.path.join(logs_root, datetime.now().strftime("%Y-%m-%d"), "RPAExecutor.log") if logs_root else ""
+        if cur_exec_log != today_exec_log and cur_exec_log and os.path.isfile(cur_exec_log):
+            today_exec_log = cur_exec_log
+            exec_offset = 0
+            exec_text_buf = ""
+
+        if today_exec_log and os.path.isfile(today_exec_log):
+            try:
+                with open(today_exec_log, "rb") as rf:
+                    rf.seek(exec_offset)
+                    delta = rf.read()
+                    exec_offset = rf.tell()
+                if delta:
+                    exec_bytes_delta += len(delta)
+                    exec_text_buf += _decode_log_bytes(delta)
+                    objs, exec_text_buf = _extract_executor_json_objects(exec_text_buf)
+                    for obj in objs:
+                        tt = str(obj.get("task_type") or "")
+                        if tt == "run" and not run_started_meta:
+                            run_started_meta = obj
+                        elif tt == "exit":
+                            if not run_started_meta or str(obj.get("sessionid") or "") == str(run_started_meta.get("sessionid") or ""):
+                                exit_meta = obj
+            except Exception:
+                pass
+
+        # 双通道监测：若 RPAStudio/<session>.log 已落盘新建，也视为设计器已启动
+        if run_started_meta is None and logs_root:
+            for cand_log in _list_today_studio_session_logs(logs_root):
+                if cand_log in pre_session_logs:
+                    continue
+                try:
+                    if os.path.getmtime(cand_log) >= started_wall - 1.5:
+                        stem = os.path.splitext(os.path.basename(cand_log))[0]
+                        run_started_meta = {
+                            "sessionid": stem,
+                            "log_path": cand_log,
+                            "task_type": "run",
+                            "_source": "studio_log_file",
+                        }
+                        break
+                except Exception:
+                    continue
+
+        if exit_meta is not None:
+            break
+        if run_started_meta is None and not retried_trigger and time.monotonic() > retry_deadline:
+            retried_trigger = True
+            hwnd_retry = _find_studio_hwnd(project_hint) or hwnd
+            _focus_hwnd(hwnd_retry)
+            time.sleep(0.35)
+            if _trigger_studio_run_uia(hwnd_retry, hotkey):
+                trigger_methods.append(f"uia:2032:{hotkey}")
+            else:
+                if _send_vk_combo([hotkey.lower()]):
+                    trigger_methods.append(f"hotkey_retry:{hotkey}")
+        if run_started_meta is None and time.monotonic() > start_wait_deadline:
+            break
+        time.sleep(0.35)
+
+    if run_started_meta is None and exit_meta is None:
+        shot = capture_desktop_screenshot(max_width=1440, quality=75) if capture_on_failure else {}
+        studio_title = _get_hwnd_title(hwnd)
+        exec_log_exists = bool(today_exec_log and os.path.isfile(today_exec_log))
+        methods_str = ", ".join(trigger_methods) if trigger_methods else hotkey
+        return {
+            "ok": False,
+            "code": "STUDIO_HOTKEY_NO_RESPONSE",
+            "run_engine": "studio",
+            "hotkey": hotkey,
+            "entry_flow": entry_flow,
+            "target_dir": abs_target,
+            "studio_title": studio_title,
+            "exec_log_path": today_exec_log,
+            "exec_log_exists": exec_log_exists,
+            "exec_bytes_delta": exec_bytes_delta,
+            "trigger_methods": trigger_methods,
+            "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "message": (
+                f"已向设计器尝试触发 {hotkey}（方式: {methods_str}），但 15 秒内未在 RPAExecutor.log（增量 {exec_bytes_delta}B）"
+                "或会话日志目录检测到运行启动记录；请检查设计器是否处于保存弹窗/锁屏状态"
+                "（若 F6 仅针对当前激活页签，请先在设计器切换到对应子流程）。"
+            ),
+            "screenshot_b64": str(shot.get("image_base64") or "") if shot.get("ok") else "",
+            "visible_windows": inspect_visible_windows(limit=25),
+        }
+
+    if exit_meta is None:
+        timed_out = True
+        _focus_hwnd(hwnd)
+        time.sleep(0.15)
+        _send_vk_combo(["ctrl", "shift", "b"])
+        time.sleep(1.0)
+
+    time.sleep(0.4)
+    session_id = str((run_started_meta or {}).get("sessionid") or (exit_meta or {}).get("sessionid") or "")
+    session_log_path = os.path.normpath(
+        str((run_started_meta or {}).get("log_path") or (exit_meta or {}).get("log_path") or "")
+    )
+    session_text = ""
+    if session_log_path and os.path.isfile(session_log_path):
+        try:
+            with open(session_log_path, "rb") as rf:
+                session_text = _decode_log_bytes(rf.read()[-160000:])
+        except Exception:
+            session_text = ""
+
+    parsed = parse_rpa_studio_log(session_text, executor_exit=exit_meta)
+    duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    ok_flag = bool(parsed["ok"]) and not timed_out
+
+    screenshot_obj: Optional[Dict[str, Any]] = None
+    windows_snapshot: List[Dict[str, Any]] = []
+    if not ok_flag and capture_on_failure:
+        shot = capture_desktop_screenshot(max_width=1440, quality=75)
+        if shot.get("ok"):
+            screenshot_obj = shot
+        windows_snapshot = inspect_visible_windows(limit=25)
+
+    evidence_files = _scan_recent_evidence(abs_target, started_wall - 1.5)
+    return {
+        "ok": ok_flag,
+        "code": "OK" if ok_flag else ("TIMEOUT" if timed_out else "RUNTIME_ERROR"),
+        "run_engine": "studio",
+        "hotkey": hotkey,
+        "entry_flow": entry_flow,
+        "target_dir": abs_target,
+        "session_id": session_id,
+        "log_path": session_log_path,
+        "cmd_code": parsed["cmd_code"],
+        "cmd_msg": parsed["cmd_msg"],
+        "returncode": 0 if ok_flag else 1,
+        "duration_ms": duration_ms,
+        "executed_steps": parsed["executed_steps"],
+        "last_step": parsed["last_step"],
+        "stdout": parsed["stdout"],
+        "stderr": (parsed["stderr"] + (f"\n[DCM_TIMEOUT] 设计器试跑超时（>{timeout_sec}s）" if timed_out else "")).strip(),
+        "traceback": parsed["traceback"],
+        "screenshot": screenshot_obj,
+        "screenshot_b64": str((screenshot_obj or {}).get("image_base64") or ""),
+        "visible_windows": windows_snapshot,
+        "evidence_files": evidence_files,
+    }
 
 
 def _extract_traceback(text: str) -> str:
@@ -843,34 +1798,7 @@ def run_project_on_client(params: Dict[str, Any], custom_isrpa_dir: str = "") ->
             screenshot_obj = shot
         windows_snapshot = inspect_visible_windows(limit=25)
 
-    evidence_files: List[Dict[str, Any]] = []
-    for sub_rel in ("sit_evidence", "work_data", "screenshots"):
-        scan_dir = os.path.join(abs_target, sub_rel)
-        if not os.path.isdir(scan_dir):
-            continue
-        for root_walk, _dirs, files in os.walk(scan_dir):
-            for fn in files:
-                fp = os.path.join(root_walk, fn)
-                try:
-                    st = os.stat(fp)
-                    if st.st_mtime >= started_wall - 1.5:
-                        rel_p = os.path.relpath(fp, abs_target).replace("\\", "/")
-                        evidence_files.append(
-                            {
-                                "name": fn,
-                                "path": rel_p,
-                                "rel_path": rel_p,
-                                "kind": _classify_evidence_kind(fn),
-                                "size": int(st.st_size),
-                                "mtime": int(st.st_mtime),
-                            }
-                        )
-                except Exception:
-                    continue
-                if len(evidence_files) >= 40:
-                    break
-            if len(evidence_files) >= 40:
-                break
+    evidence_files = _scan_recent_evidence(abs_target, started_wall - 1.5)
 
     ok_flag = returncode == 0 and not timed_out
     shot_b64 = str((screenshot_obj or {}).get("image_base64") or "")
@@ -1150,6 +2078,10 @@ def execute_rpc_action(
             return sync_native_project_zip(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "run_project":
             return run_project_on_client(p, custom_isrpa_dir=custom_isrpa_dir)
+        if act == "run_in_studio":
+            return run_in_studio(p, custom_isrpa_dir=custom_isrpa_dir)
+        if act == "fetch_latest_studio_log":
+            return fetch_latest_studio_log(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "collect_sit_evidence":
             return collect_sit_evidence(p, custom_isrpa_dir=custom_isrpa_dir)
         if act == "list_dir":
@@ -1241,6 +2173,8 @@ async def _serve_once(
                 "open_studio",
                 "sync_project",
                 "run_project",
+                "run_in_studio",
+                "fetch_latest_studio_log",
                 "collect_sit_evidence",
                 "list_dir",
                 "run_python",

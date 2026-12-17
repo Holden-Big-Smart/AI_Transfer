@@ -180,7 +180,7 @@ class TestMilestone3ExecAndReact(unittest.TestCase):
                 names = set(zf.namelist())
                 self.assertTrue(any(n.endswith("/codes/Main.py") or n == "codes/Main.py" for n in names))
                 self.assertTrue(any(n.endswith("/codes/modules/helper.py") or n == "codes/modules/helper.py" for n in names))
-                self.assertTrue(any(n.endswith("/conf/config.ini") or n == "conf/config.ini" for n in names))
+                self.assertTrue(any(n.endswith("_config.ini") for n in names))
             _sync_zip_into_dir(zip_bytes, proj_dir)
 
             # 1) 全流程 Main 无头运行

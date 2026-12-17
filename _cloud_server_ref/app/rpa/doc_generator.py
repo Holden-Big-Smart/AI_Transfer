@@ -19,6 +19,7 @@ from app.rpa.flow_decompiler import scan_hardcodes
 from app.rpa.isearch_project_io import build_native_isearch_project_files
 from app.rpa.kb_engine import parse_python_module_header
 from app.rpa.prompts import STAGE_LABELS
+from app.rpa.skeleton import normalize_config_filename
 
 VALID_MANUAL_TYPES: Tuple[str, ...] = ("user", "test", "ops", "sit")
 
@@ -537,6 +538,60 @@ def _build_test_manual_md(
     return "\n".join(lines)
 
 
+def build_console_assets_todo_md(
+    project: Dict[str, Any],
+    configs: List[Dict[str, Any]],
+) -> str:
+    """生成《APA Console 控制平台资产创建与上线切换清单》（供开发者验收后创建云端文件与密码变量）。"""
+    from app.rpa.skeleton import normalize_config_filename
+
+    proj_name = str(project.get("name") or "RPA_Project")
+    cfg_fname = normalize_config_filename(proj_name, str(project.get("config_filename") or ""))
+    cloud_vars = [c for c in (configs or []) if isinstance(c, dict) and c.get("kind") == "cloud_var"]
+
+    lines: List[str] = [
+        f"# {proj_name} — APA Console 控制平台资产创建与上线切换清单",
+        "",
+        "开发与 SIT 测试阶段默认将工程全局变量 `use_console_data` 设为 `False`，所有参数暂读本地 `conf/"
+        + cfg_fname
+        + "` 与本地测试凭据。",
+        "请在正式发布或调度运行前，登录 **APA Console 企业控制平台** 按下表完成创建：",
+        "",
+        "## 1. 控制平台流程配置文件（资产 > 文件夹 > 流程文件）",
+        "",
+        f"- **上传文件名（必须一致防止重名）**：`{cfg_fname}`",
+        "- **归属类型**：`流程文件`（对应工程名 `" + proj_name + "`）",
+        "- **本地来源路径**：`conf/" + cfg_fname + "`（上传前请将 `[mail] send_mode` 按业务核准从 `draft` 调整为 `send`，并检查生产路径与邮箱白名单）",
+        "",
+        "## 2. 控制平台云端敏感变量/密码（资产 > 变量）",
+        "",
+    ]
+    if cloud_vars:
+        lines.extend([
+            "| 变量名称（须完全一致） | 建议变量类型 | 允许客户端修改 | 用途说明 |",
+            "| :--- | :--- | :--- | :--- |",
+        ])
+        for cv in cloud_vars:
+            vname = str(cv.get("key_name") or "").strip()
+            vtype = str(cv.get("var_type") or "password").strip()
+            type_label = "密码" if "pass" in vtype.lower() or "pwd" in vtype.lower() else ("Python表达式" if vtype in ("object", "dict") else "文本")
+            desc = str(cv.get("description") or "敏感账号/密码凭据").strip()
+            lines.append(f"| `{_md_cell(vname)}` | {type_label} (`{vtype}`) | 否 | {_md_cell(desc)} |")
+    else:
+        lines.append("- 当前项目未声明独立云端密码变量，常规配置已全部放入 `" + cfg_fname + "`。")
+
+    lines.extend([
+        "",
+        "## 3. 正式切换为控制平台模式",
+        "",
+        "1. 以上文件与变量全部在 APA Console 建好后，打开工程 `Project.pro`（或在设计器左侧「我的变量 → 全局变量」中）；",
+        "2. 将全局变量 **`use_console_data`** 的默认值由 **`False`** 改为 **`True`**；",
+        "3. 在设计器点击一次 **运行 (`F5`)** 核验【下载文件】与【获取变量】成功落盘并加载，随后发布至控制台。",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def _build_ops_manual_md(
     title: str,
     now_str: str,
@@ -594,12 +649,13 @@ def _build_ops_manual_md(
         lines.append("- 当前项目未声明独立云端加密资产变量。")
     lines.append("")
 
-    lines.append("### 2.2 `config.ini` 生产配置模板")
+    lines.append(f"### 2.2 `conf/{normalize_config_filename(proj_name, str(project.get('config_filename') or ''))}` 生产配置模板")
     lines.append("")
     lines.append("```ini")
     lines.append(facts["config_ini_text"].rstrip())
     lines.append("```")
     lines.append("")
+    lines.append(build_console_assets_todo_md(project, configs))
 
     lines.extend([
         "## 3. 无人值守保障与容错机制",
@@ -1967,9 +2023,13 @@ def build_delivery_zip_bytes(
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        # 2.1 config.ini
+        # 2.1 conf/<project_slug>_config.ini（严禁打包 _local_dev_secrets.ini）+ 控制台创建清单
+        from app.rpa.skeleton import normalize_config_filename
+
+        cfg_fname = normalize_config_filename(proj_name, str(project.get("config_filename") or ""))
         ini_text = str(user_bundle.get("config_ini_text") or "")
-        zf.writestr("config.ini", ini_text.encode("utf-8"))
+        zf.writestr(f"conf/{cfg_fname}", ini_text.encode("utf-8"))
+        zf.writestr("CONSOLE_ASSETS_TODO.md", build_console_assets_todo_md(project, configs).encode("utf-8"))
 
         # 2.2 modules/*.py
         written_mod_paths: set = set()
@@ -2133,7 +2193,8 @@ def build_delivery_zip_bytes(
             "",
             "一、目录结构说明",
             f"  - isearch_project/{safe_proj}/     原生艺赛旗工程目录（含 Project.pro / Main.seq / *.seq / codes/modules/*.py，解压后可用 RPAStudio 直接打开）",
-            "  - config.ini                        本地环境配置文件（请按目标运行机调整路径与邮件白名单）",
+            f"  - conf/{cfg_fname}                 项目专属英文配置文件（按项目名定制命名防控制台重名）",
+            "  - CONSOLE_ASSETS_TODO.md            APA Console 控制平台资产创建与切换清单",
             "  - modules/*.py                      标准化 Python 业务模块源码（含 6 要素文档头）",
             "  - flows/*.flow_copy.json            各子流程艺赛旗组件剪贴板 JSON（纯 ASCII 英文名防乱码）",
             "  - flows/project_bundle.rpa-project.json  完整工作台工程备份文件（可用于再导入）",

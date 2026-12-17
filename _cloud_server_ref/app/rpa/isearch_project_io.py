@@ -30,7 +30,12 @@ from app.rpa.component_registry import (
     make_ep_gen,
 )
 from app.rpa.flow_patcher import prune_redundant_subflow_exception_edges
-from app.rpa.skeleton import normalize_subflow_name
+from app.rpa.skeleton import (
+    lift_diamond_convergences,
+    normalize_config_filename,
+    normalize_flow_edges_pins,
+    normalize_subflow_name,
+)
 
 STUDIO_VERSION = "2025.2.0.163"
 _CANVAS_OFFSET_X = 2300.0
@@ -135,6 +140,7 @@ def _normalize_studio_source_pin(
     edge_kind: str = "flow",
     seq_counters: Optional[Dict[str, int]] = None,
     src_key: str = "",
+    try_has_out1: bool = False,
 ) -> str:
     pin = str(raw_pin or "").strip()
     kind = str(edge_kind or "flow").strip().lower()
@@ -143,13 +149,17 @@ def _normalize_studio_source_pin(
     if st == "try":
         if pin in ("EPin_Flow_Out1", "EPin_Flow_Out2", "EPin_Flow_Out3"):
             return pin
+        if kind == "exception":
+            return "EPin_Flow_Out2"
+        if pin == "EPin_Flow_Out" and try_has_out1:
+            return "EPin_Flow_Out"
         if pin in ("EPin_Sub_Out|1", "1", "true", "try", "normal"):
             return "EPin_Flow_Out1"
         if pin in ("EPin_Sub_Out|2", "2", "false", "catch", "exception"):
             return "EPin_Flow_Out2"
         if pin in ("EPin_Sub_Out|3", "3", "finally"):
             return "EPin_Flow_Out3"
-        return "EPin_Flow_Out2" if kind == "exception" else "EPin_Flow_Out1"
+        return "EPin_Flow_Out1"
 
     if st == "if":
         if pin.startswith("EPin_Sub_Out|") or pin == "EPin_Flow_Out":
@@ -276,7 +286,13 @@ def compile_subflow_to_seq(
 
     ir = subflow.get("flow_ir") if isinstance(subflow.get("flow_ir"), dict) else subflow
     raw_nodes = [n for n in (ir.get("nodes") or []) if isinstance(n, dict)]
-    raw_edges = [e for e in (ir.get("edges") or []) if isinstance(e, dict)]
+    raw_edges = lift_diamond_convergences(
+        raw_nodes,
+        normalize_flow_edges_pins(
+            raw_nodes,
+            [e for e in (ir.get("edges") or []) if isinstance(e, dict)],
+        ),
+    )
 
     start_ir_nodes = [
         n for n in raw_nodes if str(n.get("type") or "").strip().lower() in VIRTUAL_ENTRY_TYPES
@@ -322,6 +338,14 @@ def compile_subflow_to_seq(
     inbound_biz_ids: Set[str] = set()
     seen_line_keys: Set[Tuple[str, str, str, str]] = set()
     seq_counters: Dict[str, int] = {}
+    try_nodes_with_out1: Set[str] = {
+        id_to_tag[str(e.get("source") or "")]
+        for e in raw_edges
+        if str(e.get("source") or "") in id_to_tag
+        and id_to_node_meta[str(e.get("source") or "")][0] == "try"
+        and str(e.get("kind") or "flow").strip().lower() == "flow"
+        and str(e.get("source_pin") or "").strip() in ("EPin_Flow_Out1", "EPin_Sub_Out|1", "1", "true", "try", "normal")
+    }
 
     for e in raw_edges:
         src = str(e.get("source") or "")
@@ -364,6 +388,7 @@ def compile_subflow_to_seq(
                 edge_kind=e_kind,
                 seq_counters=seq_counters,
                 src_key=src,
+                try_has_out1=(id_to_tag[src] in try_nodes_with_out1),
             )
             sox, soy = _get_seq_pin_offset(s_type, src_pin, s_params)
             dox, doy = _get_seq_pin_offset(d_type, dst_pin, d_params)
@@ -481,9 +506,12 @@ def compile_main_flow_to_seq(
     prefix, counter = tag_counter if tag_counter is not None else _make_tag_counter(base_ts)
     mf = main_flow if isinstance(main_flow, dict) else {"nodes": [], "edges": []}
     raw_nodes = [n for n in (mf.get("nodes") or []) if isinstance(n, dict)]
-    raw_edges = prune_redundant_subflow_exception_edges(
+    raw_edges = lift_diamond_convergences(
         raw_nodes,
-        [e for e in (mf.get("edges") or []) if isinstance(e, dict)],
+        prune_redundant_subflow_exception_edges(
+            raw_nodes,
+            [e for e in (mf.get("edges") or []) if isinstance(e, dict)],
+        ),
     )
 
     sf_by_id: Dict[str, Dict[str, Any]] = {
@@ -565,6 +593,14 @@ def compile_main_flow_to_seq(
     inbound_ids: Set[str] = set()
     seen_line_keys: Set[Tuple[str, str, str, str]] = set()
     seq_counters: Dict[str, int] = {}
+    try_main_with_out1: Set[str] = {
+        id_to_tag[str(e.get("source") or e.get("source_subflow_id") or "")]
+        for e in raw_edges
+        if str(e.get("source") or e.get("source_subflow_id") or "") in id_to_tag
+        and id_to_meta[str(e.get("source") or e.get("source_subflow_id") or "")][0] == "try"
+        and str(e.get("kind") or "flow").strip().lower() == "flow"
+        and str(e.get("source_pin") or "").strip() in ("EPin_Flow_Out1", "EPin_Sub_Out|1", "1", "true", "try", "normal")
+    }
 
     for e in raw_edges:
         src = str(e.get("source") or e.get("source_subflow_id") or "")
@@ -607,6 +643,7 @@ def compile_main_flow_to_seq(
                 edge_kind=e_kind,
                 seq_counters=seq_counters,
                 src_key=id_to_tag[src],
+                try_has_out1=(id_to_tag[src] in try_main_with_out1),
             )
             sox, soy = _get_seq_pin_offset(s_type, src_pin, s_params)
             dox, doy = _get_seq_pin_offset(d_type, dst_pin, d_params)
@@ -827,8 +864,63 @@ def build_native_isearch_project_files(
             )
 
     # 4. Project.pro / Project.inf / Project.int
+    cfg_fname = normalize_config_filename(raw_proj_name, str(project.get("config_filename") or ""))
+    global_vars: List[Dict[str, Any]] = [
+        {
+            "vardef": "False",
+            "vardefPwdShow": "",
+            "vardesc": "是否调用控制平台数据开关（False=本地开发测试，True=从控制台下载配置与密码）",
+            "varname": "use_console_data",
+            "vartag": _next_tag(prefix, counter),
+            "vartype": "EIT_ProVar_Var",
+        },
+        {
+            "vardef": repr(f"{pro_dir.rstrip('/')}/conf/{cfg_fname}"),
+            "vardefPwdShow": "",
+            "vardesc": f"项目定制英文配置文件路径 ({cfg_fname})",
+            "varname": "config_path",
+            "vartag": _next_tag(prefix, counter),
+            "vartype": "EIT_ProVar_Var",
+        },
+        {
+            "vardef": "''",
+            "vardefPwdShow": "",
+            "vardesc": "全局错误信息",
+            "varname": "err_message",
+            "vartag": _next_tag(prefix, counter),
+            "vartype": "EIT_ProVar_Var",
+        },
+    ]
+    seen_gv: Set[str] = {"use_console_data", "config_path", "err_message"}
+    for cfg in configs or []:
+        if not isinstance(cfg, dict) or str(cfg.get("kind") or "") != "self_var":
+            continue
+        raw_kn = str(cfg.get("key_name") or "").strip()
+        vname = raw_kn[5:].strip() if raw_kn.startswith("self.") else raw_kn
+        if not vname or vname in seen_gv:
+            continue
+        seen_gv.add(vname)
+        vtype = str(cfg.get("var_type") or "").lower()
+        dval = str(cfg.get("default_value") or "").strip()
+        if vtype == "object" or dval.lower() == "dict":
+            vdef = "{}"
+        elif vtype == "bool":
+            vdef = "True" if dval.lower() == "true" else "False"
+        else:
+            vdef = repr(dval) if dval else "''"
+        global_vars.append(
+            {
+                "vardef": vdef,
+                "vardefPwdShow": "",
+                "vardesc": str(cfg.get("description") or "")[:120],
+                "varname": vname,
+                "vartag": _next_tag(prefix, counter),
+                "vartype": "EIT_ProVar_Var",
+            }
+        )
+
     project_pro = {
-        "GlobalVar": [],
+        "GlobalVar": global_vars,
         "OpenFlow": json.dumps(open_tabs, indent=4, ensure_ascii=False) + "\n",
         "ProInfo": {
             "CodeCustomCount": "0",
@@ -895,7 +987,7 @@ def build_native_isearch_project_files(
     files["codes/modules/resources/elements.json"] = json.dumps(
         {"version": "2.0"}, indent=4, ensure_ascii=False
     ).encode("utf-8")
-    files["conf/config.ini"] = _render_config_ini(configs).encode("utf-8")
+    files[f"conf/{cfg_fname}"] = _render_config_ini(configs).encode("utf-8")
     files["codes/Main.py"] = compile_project_to_main_py(
         project=project,
         subflows=subflows or [],
@@ -1094,6 +1186,15 @@ def _emit_flow_body_lines(
                 cur_nid = nexts[0] if nexts else ""
                 continue
 
+            if ir_type == "cloud_download_file":
+                fname_p = str(params.get("file_name") or params.get("path") or "config.ini").strip()
+                out_v = extract_ret_var(params) or "downloaded_cfg_path"
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", out_v):
+                    lines.append(f"{pad}{out_v} = os.path.join(_PROJECT_ROOT, 'conf', os.path.basename({repr(fname_p)}))")
+                nexts = _next_for_pin(cur_nid, ("EPin_Flow_Out", ""), fallback_kind="flow")
+                cur_nid = nexts[0] if nexts else ""
+                continue
+
             if ir_type == "if":
                 conds = _normalize_conditions(params)
                 c1_expr = str(conds[0].get("value") or "True").strip() or "True"
@@ -1264,11 +1365,13 @@ def compile_project_to_main_py(
         used_names.add(cand)
         name_map[sf_id] = cand
 
+    cfg_fname = normalize_config_filename(proj_name, str(project.get("config_filename") or ""))
     self_var_inits: List[str] = [
-        '        self.config_path = os.path.join(_PROJECT_ROOT, "conf", "config.ini")',
+        f'        self.config_path = os.path.join(_PROJECT_ROOT, "conf", "{cfg_fname}")',
         '        self.error_msg = ""',
+        '        self.use_console_data = False',
     ]
-    seen_self_attrs: Set[str] = {"config_path", "error_msg"}
+    seen_self_attrs: Set[str] = {"config_path", "error_msg", "use_console_data"}
     for cfg in configs or []:
         if not isinstance(cfg, dict) or str(cfg.get("kind") or "") != "self_var":
             continue

@@ -13,7 +13,9 @@ import {
   ArrowUpRight,
   ShieldCheck,
   AlertTriangle,
+  BookOpen,
   Cpu,
+  FileCode2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import { rpaApi } from '../../../utils/rpaApi';
@@ -24,6 +26,7 @@ import type {
   RpaKbVersion,
   RpaLegacyCandidate,
   RpaParsedComponentSpec,
+  RpaRefChunkHit,
 } from '../../../types/rpa';
 
 const LAYER_META: Record<RpaKbLayer, { label: string; badgeCls: string }> = {
@@ -41,12 +44,27 @@ export default function KnowledgeBasePanel() {
     isLoadingKb,
     fetchKbAssets,
     applyKbAssetToProject,
+    refDocs,
+    isLoadingRefDocs,
+    loadRefDocs,
+    importRefDoc,
+    deleteRefDoc,
     showToast,
   } = useRpaStore();
 
+  const [activeTab, setActiveTab] = useState<'assets' | 'ref_docs'>('assets');
   const [layerFilter, setLayerFilter] = useState<RpaKbLayer | ''>('');
   const [statusFilter, setStatusFilter] = useState<RpaKbStatus | ''>('');
   const [queryText, setQueryText] = useState('');
+
+  // 官方参考手册 & ubpa SDK 检索/上传状态 (M5)
+  const [refQuery, setRefQuery] = useState('');
+  const [refDocTypeFilter, setRefDocTypeFilter] = useState('');
+  const [refHits, setRefHits] = useState<RpaRefChunkHit[]>([]);
+  const [isSearchingRef, setIsSearchingRef] = useState(false);
+  const [refVersionInput, setRefVersionInput] = useState('2026.1');
+  const [refSourceKeyInput, setRefSourceKeyInput] = useState('');
+  const [isUploadingRef, setIsUploadingRef] = useState(false);
 
   // 新建知识库资产弹窗
   const [createOpen, setCreateOpen] = useState(false);
@@ -105,6 +123,67 @@ export default function KnowledgeBasePanel() {
   useEffect(() => {
     void fetchKbAssets({ layer: layerFilter, status: statusFilter, q: queryText });
   }, [layerFilter, statusFilter, queryText, fetchKbAssets]);
+
+  useEffect(() => {
+    if (activeTab === 'ref_docs') {
+      void loadRefDocs();
+    }
+  }, [activeTab, loadRefDocs]);
+
+  const handleSearchRefDocs = async () => {
+    if (!refQuery.trim()) {
+      setRefHits([]);
+      return;
+    }
+    setIsSearchingRef(true);
+    try {
+      const res = await rpaApi.searchRefDocs(refQuery.trim(), refDocTypeFilter, 10);
+      setRefHits(res.hits || []);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : '检索官方参考库失败');
+    } finally {
+      setIsSearchingRef(false);
+    }
+  };
+
+  const handleUploadRefFile = async (file: File | null) => {
+    if (!file) return;
+    setIsUploadingRef(true);
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.docx')) {
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result || '');
+            resolve(raw.includes(',') ? raw.split(',')[1] : raw);
+          };
+          reader.onerror = () => reject(new Error('读取 .docx 文件失败'));
+          reader.readAsDataURL(file);
+        });
+        await importRefDoc({
+          source_key: refSourceKeyInput.trim() || undefined,
+          title: file.name.replace(/\.docx$/i, ''),
+          doc_type: 'docx_manual',
+          version: refVersionInput.trim() || '1.0',
+          filename: file.name,
+          content_base64: b64,
+        });
+      } else {
+        const txt = await file.text();
+        await importRefDoc({
+          source_key: refSourceKeyInput.trim() || undefined,
+          title: file.name.replace(/\.(json|md|txt)$/i, ''),
+          doc_type: lower.endsWith('.json') ? 'ubpa_sdk' : 'markdown',
+          version: refVersionInput.trim() || '1.0',
+          filename: file.name,
+          content_text: txt,
+        });
+      }
+    } finally {
+      setIsUploadingRef(false);
+    }
+  };
 
   useEffect(() => {
     return useRpaStore.subscribe((state, prevState) => {
@@ -435,7 +514,215 @@ export default function KnowledgeBasePanel() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {/* 检索与操作栏 */}
+      {/* 顶部分类切换：经验资产 L1~L5 vs 官方手册 / SDK */}
+      <div
+        style={{ borderColor: 'var(--border-subtle)' }}
+        className="px-2.5 pt-2 pb-1.5 border-b flex items-center gap-1.5"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab('assets')}
+          className={`flex-1 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+            activeTab === 'assets'
+              ? 'bg-blue-600 text-white'
+              : 'opacity-75 hover:opacity-100 border border-gray-600/50'
+          }`}
+        >
+          L1~L5 经验资产
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('ref_docs')}
+          className={`flex-1 py-1 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
+            activeTab === 'ref_docs'
+              ? 'bg-emerald-600 text-white'
+              : 'opacity-75 hover:opacity-100 border border-gray-600/50'
+          }`}
+        >
+          <BookOpen size={11} />
+          <span>官方手册 / SDK</span>
+        </button>
+      </div>
+
+      {activeTab === 'ref_docs' ? (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div style={{ borderColor: 'var(--border-subtle)' }} className="p-2.5 border-b space-y-2">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  size={12}
+                  style={{ color: 'var(--text-muted)' }}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2"
+                />
+                <input
+                  value={refQuery}
+                  onChange={(e) => setRefQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSearchRefDocs();
+                  }}
+                  placeholder="检索 APAStudio 手册 / ubpa SDK 函数..."
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-main)',
+                    color: 'var(--text-primary)',
+                  }}
+                  className="w-full rounded-lg border pl-7 pr-2 py-1.5 text-[11px] focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSearchRefDocs()}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium shrink-0"
+              >
+                {isSearchingRef ? '...' : '检索'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadRefDocs()}
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-secondary)',
+                }}
+                className="p-1.5 rounded-lg border hover:text-emerald-400"
+                title="刷新文档列表"
+              >
+                <RefreshCw size={13} className={isLoadingRefDocs ? 'animate-spin' : ''} />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+              <select
+                value={refDocTypeFilter}
+                onChange={(e) => setRefDocTypeFilter(e.target.value)}
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-secondary)',
+                }}
+                className="rounded-md border px-1.5 py-1 text-[10px]"
+              >
+                <option value="">全部参考类型</option>
+                <option value="docx_manual">官方手册 (.docx)</option>
+                <option value="ubpa_sdk">ubpa SDK 函数库</option>
+                <option value="markdown">补充规范 (.md)</option>
+              </select>
+              <input
+                value={refVersionInput}
+                onChange={(e) => setRefVersionInput(e.target.value)}
+                placeholder="版本 e.g. 2026.1"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-primary)',
+                }}
+                className="w-20 rounded-md border px-1.5 py-1 text-[10px]"
+                title="上传文档版本号"
+              />
+              <input
+                value={refSourceKeyInput}
+                onChange={(e) => setRefSourceKeyInput(e.target.value)}
+                placeholder="覆盖key(可选)"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-main)',
+                  color: 'var(--text-primary)',
+                }}
+                className="flex-1 min-w-0 rounded-md border px-1.5 py-1 text-[10px]"
+                title="填写已有 source_key（如 apa_studio_manual 或 ubpa_sdk_catalog）可幂等覆盖更新"
+              />
+              <label className="px-2 py-1 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 font-medium cursor-pointer inline-flex items-center gap-1 shrink-0">
+                <Upload size={11} />
+                <span>{isUploadingRef ? '导入中...' : '上传/更新'}</span>
+                <input
+                  type="file"
+                  accept=".docx,.json,.md,.txt"
+                  className="hidden"
+                  disabled={isUploadingRef}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    e.currentTarget.value = '';
+                    void handleUploadRefFile(f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+            {refHits.length > 0 && (
+              <div className="space-y-1.5 pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-300">
+                  <span>检索命中切片 ({refHits.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setRefHits([])}
+                    className="text-[10px] opacity-75 hover:opacity-100"
+                  >
+                    清空结果
+                  </button>
+                </div>
+                {refHits.map((h) => (
+                  <div
+                    key={h.id}
+                    style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                    className="rounded-lg border p-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                      <span className="font-semibold truncate">{h.title}</span>
+                      <span className="text-[9.5px] font-mono opacity-70 shrink-0">
+                        {h.doc_type} · {h._score ?? '-'}
+                      </span>
+                    </div>
+                    <div style={{ color: 'var(--text-muted)' }} className="text-[10px] truncate">
+                      {h.section_path}
+                    </div>
+                    <pre className="rounded bg-black/35 p-1.5 text-[10px] font-mono whitespace-pre-wrap max-h-28 overflow-y-auto">
+                      {h.content}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ color: 'var(--text-muted)' }} className="text-[10.5px] font-medium">
+              已入库官方参考文档 ({refDocs.length}) · AI 规划/开发/排错阶段自动 RAG 注入
+            </div>
+            {refDocs.map((doc) => (
+              <div
+                key={doc.id}
+                style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
+                className="rounded-xl border p-2.5 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-1.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.2 rounded border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 text-[9.5px] font-medium inline-flex items-center gap-0.5">
+                        <FileCode2 size={10} />
+                        {doc.doc_type}
+                      </span>
+                      <span className="font-semibold text-[11.5px] truncate">{doc.title}</span>
+                    </div>
+                    <div style={{ color: 'var(--text-muted)' }} className="text-[10px] mt-0.5 font-mono">
+                      key={doc.source_key} · v{doc.version} · {doc.chunk_count} 切片 · {Math.round(doc.total_chars / 1000)}K 字
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteRefDoc(doc.id)}
+                    className="p-1 rounded text-gray-400 hover:text-rose-400 shrink-0"
+                    title="删除参考文档"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* 检索与操作栏 */}
       <div
         style={{ borderColor: 'var(--border-subtle)' }}
         className="p-2.5 border-b space-y-2"
@@ -673,7 +960,9 @@ export default function KnowledgeBasePanel() {
             );
           })
         )}
-      </div>
+          </div>
+        </>
+      )}
 
       {/* 新建知识库资产弹窗 */}
       {createOpen && (

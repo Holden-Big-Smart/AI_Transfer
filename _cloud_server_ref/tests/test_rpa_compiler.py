@@ -57,6 +57,7 @@ class TestRPACompilerAndSlicer(unittest.TestCase):
             {"id": "n24", "type": "var_get", "title": "读全局变量", "params": {"scope": "global", "node_ptag": "ptag_g1"}, "pos": {"x": 1100, "y": 500}},
             {"id": "n25", "type": "var_set", "title": "写流程变量", "params": {"scope": "bv", "node_ptag": "ptag_v1"}, "pos": {"x": 1300, "y": 500}},
             {"id": "n26", "type": "set_val", "title": "赋值", "params": {"value": "100"}, "pos": {"x": 1500, "y": 500}},
+            {"id": "n27", "type": "cloud_download_file", "title": "下载文件", "params": {"file_name": "demo_config.ini", "down_path": "D:/RPA/Project/Demo/conf"}, "pos": {"x": 1700, "y": 500}},
         ]
         self.assertEqual(len(nodes), len(COMPONENT_SPECS))
 
@@ -71,7 +72,7 @@ class TestRPACompilerAndSlicer(unittest.TestCase):
         compiled = compile_flow_ir({"nodes": nodes, "edges": edges}, pro_dir="D:/RPA/Project/Demo", tag_timestamp="20261207140000")
         fc = compiled["flow_copy"]
         self.assertEqual(fc["type"], "flow_copy")
-        self.assertEqual(len(fc["data"]["NodeList"]), 26)
+        self.assertEqual(len(fc["data"]["NodeList"]), 27)
         self.assertEqual(len(fc["data"]["LineList"]), 5)
 
         # 校验 NodeSubType 与 NodeModel

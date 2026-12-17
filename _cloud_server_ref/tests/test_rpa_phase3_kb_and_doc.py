@@ -377,15 +377,15 @@ class TestRPAPhase3KbAndDoc(unittest.TestCase):
             for sf in skel["subflows"]
         ]
         main_flow = build_default_main_flow(sf_rows)
-        # start + logic_try_main + logic_if_init + logic_if_prepare + 5 个子流程卡片 = 9 个节点
-        self.assertEqual(len(main_flow["nodes"]), 9)
+        # start + logic_try_main + 5 个子流程卡片 = 7 个节点（单线线性主干 + 全局 Try 统一异常收口至 sf_99）
+        self.assertEqual(len(main_flow["nodes"]), 7)
         node_ids = {n.get("id") for n in main_flow["nodes"]}
-        self.assertTrue({"start", "logic_try_main", "logic_if_init", "logic_if_prepare"}.issubset(node_ids))
+        self.assertTrue({"start", "logic_try_main"}.issubset(node_ids))
         self.assertEqual(main_flow["nodes"][0]["node_kind"], "start")
         self.assertEqual(main_flow["nodes"][0]["title"], "开始")
-        self.assertGreaterEqual(len(main_flow["edges"]), 10)
+        self.assertGreaterEqual(len(main_flow["edges"]), 6)
         src_pins = {e.get("source_pin") for e in main_flow["edges"]}
-        self.assertTrue({"EPin_Flow_Out1", "EPin_Flow_Out2", "EPin_Sub_Out|1", "EPin_Sub_Out|2"}.issubset(src_pins))
+        self.assertTrue({"EPin_Flow_Out", "EPin_Flow_Out1", "EPin_Flow_Out2"}.issubset(src_pins))
         self.assertTrue(any(e.get("kind") == "exception" for e in main_flow["edges"]))
         self.assertTrue(any(e.get("data_contract") for e in main_flow["edges"]))
 

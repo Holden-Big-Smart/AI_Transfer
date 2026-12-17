@@ -13,10 +13,12 @@ import {
   type RpaClientAgentInfo,
   type RpaConfigItem,
   type RpaConfigKind,
+  type RpaConsoleAssetsTodo,
   type RpaCustomModelProvider,
   type RpaEngineMode,
   type RpaEnvProbeReport,
   type RpaExecutionMode,
+  type RpaFetchStudioLogResponse,
   type RpaKbAsset,
   type RpaKbLayer,
   type RpaKbStatus,
@@ -26,11 +28,15 @@ import {
   type RpaProjectSnapshotSummary,
   type RpaProjectSummary,
   type RpaReactLoopEvent,
+  type RpaRefDocItem,
   type RpaRequirementsLedger,
+  type RpaRunEngine,
   type RpaRunOnAgentResponse,
   type RpaRunRecord,
   type RpaSitExecutionRecord,
   type RpaStage,
+  type RpaStudioReloadMode,
+  type RpaStudioRunMode,
   type RpaSubflowIr,
   type RpaSubflowItem,
   type RpaSubflowParamContract,
@@ -116,6 +122,9 @@ interface RpaStoreState {
 
   kbAssets: RpaKbAsset[];
   isLoadingKb: boolean;
+  refDocs: RpaRefDocItem[];
+  isLoadingRefDocs: boolean;
+  consoleAssetsTodo: RpaConsoleAssetsTodo | null;
 
   toast: { type: 'ok' | 'err'; text: string } | null;
   showToast: (type: 'ok' | 'err', text: string) => void;
@@ -134,6 +143,7 @@ interface RpaStoreState {
     targetDir?: string;
     preserveConfig?: boolean;
     forceWhenStudioRunning?: boolean;
+    autoReloadStudio?: boolean;
     openStudioAfter?: boolean;
   }) => Promise<RpaSyncToAgentResponse | null>;
   fetchRunRecords: (projectId?: string) => Promise<void>;
@@ -144,7 +154,10 @@ interface RpaStoreState {
     timeoutSeconds?: number;
     preserveConfig?: boolean;
     forceWhenStudioRunning?: boolean;
+    autoReloadStudio?: boolean;
     requireDraftMail?: boolean;
+    runEngine?: RpaRunEngine;
+    studioRunMode?: RpaStudioRunMode;
   }) => Promise<RpaRunOnAgentResponse | null>;
   startReactAutoFixLoop: (options?: {
     agentId?: string;
@@ -153,7 +166,10 @@ interface RpaStoreState {
     maxRounds?: number;
     timeoutSeconds?: number;
     forceWhenStudioRunning?: boolean;
+    autoReloadStudio?: boolean;
     requireDraftMail?: boolean;
+    runEngine?: RpaRunEngine;
+    studioRunMode?: RpaStudioRunMode;
   }) => Promise<void>;
   stopReactAutoFixLoop: () => void;
   fetchSitExecutions: (projectId?: string) => Promise<void>;
@@ -166,7 +182,26 @@ interface RpaStoreState {
     collectOutlookDrafts?: boolean;
     captureFinalScreenshot?: boolean;
     forceWhenStudioRunning?: boolean;
+    autoReloadStudio?: boolean;
+    runEngine?: RpaRunEngine;
   }) => Promise<RpaSitExecutionRecord | null>;
+  loadConsoleAssetsTodo: () => Promise<RpaConsoleAssetsTodo | null>;
+  fetchLatestStudioLog: (options?: {
+    agentId?: string;
+    entryFlow?: string;
+    captureScreenshot?: boolean;
+  }) => Promise<RpaFetchStudioLogResponse | null>;
+  loadRefDocs: () => Promise<void>;
+  importRefDoc: (payload: {
+    source_key?: string;
+    title: string;
+    doc_type?: string;
+    version?: string;
+    filename?: string;
+    content_base64?: string;
+    content_text?: string;
+  }) => Promise<RpaRefDocItem | null>;
+  deleteRefDoc: (docId: string) => Promise<void>;
   downloadBackfilledSitXlsx: () => Promise<void>;
   downloadClientAgentPackage: () => Promise<void>;
   fetchProjects: (autoSelectFirst?: boolean) => Promise<void>;
@@ -184,6 +219,9 @@ interface RpaStoreState {
     main_flow?: RpaMainFlow;
     target_agent_id?: string;
     autonomy_mode?: RpaAutonomyMode;
+    config_filename?: string;
+    run_engine?: RpaRunEngine;
+    studio_reload_mode?: RpaStudioReloadMode;
     reset_conversation?: boolean;
   }) => Promise<void>;
 
@@ -508,6 +546,9 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
 
   kbAssets: [],
   isLoadingKb: false,
+  refDocs: [],
+  isLoadingRefDocs: false,
+  consoleAssetsTodo: null,
 
   toast: null,
   showToast: (type, text) => {
@@ -610,6 +651,7 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
         target_dir: options?.targetDir || detail.project.pro_dir,
         preserve_config: options?.preserveConfig ?? true,
         force_when_studio_running: Boolean(options?.forceWhenStudioRunning),
+        auto_reload_studio: options?.autoReloadStudio,
         open_studio_after: Boolean(options?.openStudioAfter),
       });
       set({ isSyncingToAgent: false });
@@ -653,7 +695,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
         timeout_seconds: options?.timeoutSeconds ?? 120,
         preserve_config: options?.preserveConfig ?? true,
         force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+        auto_reload_studio: options?.autoReloadStudio,
         require_draft_mail: options?.requireDraftMail ?? true,
+        run_engine: options?.runEngine,
+        studio_run_mode: options?.studioRunMode || 'auto',
       });
       set((s) => ({
         isRunningOnAgent: false,
@@ -692,7 +737,10 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
           max_rounds: options?.maxRounds ?? 3,
           timeout_seconds: options?.timeoutSeconds ?? 120,
           force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+          auto_reload_studio: options?.autoReloadStudio,
           require_draft_mail: options?.requireDraftMail ?? true,
+          run_engine: options?.runEngine,
+          studio_run_mode: options?.studioRunMode || 'auto',
           engine: get().engineMode,
           model: get().selectedModel || undefined,
         },
@@ -776,6 +824,8 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
         collect_outlook_drafts: options?.collectOutlookDrafts ?? true,
         capture_final_screenshot: options?.captureFinalScreenshot ?? true,
         force_when_studio_running: options?.forceWhenStudioRunning ?? false,
+        auto_reload_studio: options?.autoReloadStudio,
+        run_engine: options?.runEngine,
       });
       const execObj = res.execution || null;
       set((s) => ({
@@ -2323,6 +2373,80 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : '复用知识库资产失败');
       return null;
+    }
+  },
+
+  loadConsoleAssetsTodo: async () => {
+    const detail = get().detail;
+    if (!detail) return null;
+    try {
+      const todo = await rpaApi.getConsoleAssetsTodo(detail.project.id);
+      set({ consoleAssetsTodo: todo });
+      return todo;
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '生成控制台资产清单失败');
+      return null;
+    }
+  },
+
+  fetchLatestStudioLog: async (options) => {
+    const detail = get().detail;
+    if (!detail) return null;
+    const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    try {
+      const res = await rpaApi.fetchLatestStudioLog(detail.project.id, {
+        agent_id: agentId,
+        entry_flow: options?.entryFlow || 'Main',
+        capture_screenshot: options?.captureScreenshot ?? true,
+      });
+      if (res.record) {
+        set((s) => ({
+          runRecords: [res.record as RpaRunRecord, ...s.runRecords.filter((r) => r.id !== res.record?.id)].slice(0, 30),
+        }));
+      }
+      if (res.ok) {
+        const lastTitle = res.log?.last_step?.title ? `（最后步骤: ${res.log.last_step.title}）` : '';
+        get().showToast('ok', `已拉取最新设计器日志${lastTitle}`);
+      } else {
+        get().showToast('err', res.log?.message || '未获取到设计器日志');
+      }
+      return res;
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '拉取设计器日志失败');
+      return null;
+    }
+  },
+
+  loadRefDocs: async () => {
+    set({ isLoadingRefDocs: true });
+    try {
+      const res = await rpaApi.listRefDocs();
+      set({ refDocs: Array.isArray(res.docs) ? res.docs : [], isLoadingRefDocs: false });
+    } catch (err) {
+      set({ isLoadingRefDocs: false });
+      get().showToast('err', err instanceof Error ? err.message : '加载官方参考知识库失败');
+    }
+  },
+
+  importRefDoc: async (payload) => {
+    try {
+      const res = await rpaApi.importRefDoc(payload);
+      await get().loadRefDocs();
+      get().showToast('ok', `已入库/更新官方参考文档「${res.doc.title}」（${res.doc.chunk_count} 切片）`);
+      return res.doc;
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '上传官方参考文档失败');
+      return null;
+    }
+  },
+
+  deleteRefDoc: async (docId: string) => {
+    try {
+      await rpaApi.deleteRefDoc(docId);
+      set((s) => ({ refDocs: s.refDocs.filter((d) => d.id !== docId) }));
+      get().showToast('ok', '已删除该参考文档');
+    } catch (err) {
+      get().showToast('err', err instanceof Error ? err.message : '删除参考文档失败');
     }
   },
 }));

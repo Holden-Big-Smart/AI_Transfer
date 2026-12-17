@@ -23,6 +23,7 @@ from app.rpa.client_agent_hub import client_agent_hub
 from app.rpa.debug_slicer import slice_debug_context
 from app.rpa.doc_generator import (
     VALID_MANUAL_TYPES,
+    build_console_assets_todo_md,
     build_delivery_zip_bytes,
     build_minimal_docx_bytes,
     build_sit_report_xlsx_bytes,
@@ -60,6 +61,7 @@ from app.rpa.schemas import (
     CreateProjectRequest,
     CreateSubflowRequest,
     ExportManualRequest,
+    FetchStudioLogRequest,
     ImportProjectBundleRequest,
     ProjectEnvProbeRequest,
     ReactAutoFixRequest,
@@ -77,6 +79,7 @@ from app.rpa.skeleton import (
     build_default_main_flow,
     build_default_skeleton,
     ensure_subflow_start_node,
+    normalize_config_filename,
     normalize_subflow_name,
 )
 from app.rpa.sync_manifest import (
@@ -91,6 +94,8 @@ from app.utils.security import is_any_admin, require_member
 
 projects_router = APIRouter()
 VALID_AUTONOMY_MODES = {"segmented", "full_auto"}
+VALID_RUN_ENGINES = {"studio", "headless"}
+VALID_RELOAD_MODES = {"manual_prompt", "auto_reload"}
 
 
 @projects_router.get("/projects")
@@ -144,7 +149,8 @@ def create_rpa_project(
 
     proj_id = f"rpa_proj_{uuid.uuid4().hex[:12]}"
     owner_name = current_user.get("name") or current_user.get("username") or "成员"
-    skeleton = build_default_skeleton(proj_name)
+    cfg_fname = normalize_config_filename(proj_name, getattr(req, "config_filename", "") or "")
+    skeleton = build_default_skeleton(proj_name, config_filename=cfg_fname)
 
     conn = get_db()
     try:
@@ -153,9 +159,10 @@ def create_rpa_project(
             """
             INSERT INTO rpa_projects (
                 id, owner_user_id, owner_name, name, description, pro_dir,
-                stage, agy_conversation_id, requirements_ledger_json
+                stage, agy_conversation_id, requirements_ledger_json,
+                config_filename, run_engine, studio_reload_mode
             )
-            VALUES (?, ?, ?, ?, ?, ?, 'requirements', '', ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'requirements', '', ?, ?, 'studio', 'manual_prompt')
             """,
             (
                 proj_id,
@@ -165,6 +172,7 @@ def create_rpa_project(
                 req.description.strip(),
                 (req.pro_dir or "D:/RPA/Project/default").strip(),
                 json.dumps(skeleton["requirements_ledger"], ensure_ascii=False),
+                cfg_fname,
             ),
         )
 
@@ -463,12 +471,50 @@ def update_rpa_project(
         if next_autonomy not in VALID_AUTONOMY_MODES:
             raise HTTPException(status_code=400, detail=f"无效自主模式: {next_autonomy}")
 
+        cur_cfg_fname = (
+            str(proj_row["config_filename"] or "")
+            if "config_filename" in proj_row.keys()
+            else ""
+        )
+        next_cfg_fname = (
+            normalize_config_filename(next_name, req.config_filename)
+            if req.config_filename is not None
+            else (cur_cfg_fname or normalize_config_filename(next_name, ""))
+        )
+
+        cur_run_engine = (
+            str(proj_row["run_engine"] or "studio")
+            if "run_engine" in proj_row.keys()
+            else "studio"
+        )
+        next_run_engine = (
+            req.run_engine.strip().lower()
+            if req.run_engine is not None
+            else cur_run_engine
+        )
+        if next_run_engine not in VALID_RUN_ENGINES:
+            raise HTTPException(status_code=400, detail=f"无效执行引擎: {next_run_engine}")
+
+        cur_reload_mode = (
+            str(proj_row["studio_reload_mode"] or "manual_prompt")
+            if "studio_reload_mode" in proj_row.keys()
+            else "manual_prompt"
+        )
+        next_reload_mode = (
+            req.studio_reload_mode.strip().lower()
+            if req.studio_reload_mode is not None
+            else cur_reload_mode
+        )
+        if next_reload_mode not in VALID_RELOAD_MODES:
+            raise HTTPException(status_code=400, detail=f"无效设计器重载模式: {next_reload_mode}")
+
         cur.execute(
             """
             UPDATE rpa_projects
             SET name = ?, description = ?, pro_dir = ?, stage = ?,
                 requirements_ledger_json = ?, main_flow_json = ?, agy_conversation_id = ?,
-                target_agent_id = ?, autonomy_mode = ?, updated_at = CURRENT_TIMESTAMP
+                target_agent_id = ?, autonomy_mode = ?, config_filename = ?,
+                run_engine = ?, studio_reload_mode = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
@@ -481,6 +527,9 @@ def update_rpa_project(
                 next_conv,
                 next_target_agent,
                 next_autonomy,
+                next_cfg_fname,
+                next_run_engine,
+                next_reload_mode,
                 project_id,
             ),
         )
@@ -892,6 +941,11 @@ async def sync_project_native_to_client_agent(
     if not target_dir:
         raise HTTPException(status_code=400, detail="请指定目标工程目录 target_dir 或填写项目 ProDir")
 
+    eff_auto_reload = (
+        bool(req.auto_reload_studio)
+        if req.auto_reload_studio is not None
+        else (str(proj_dict.get("studio_reload_mode") or "manual_prompt") == "auto_reload")
+    )
     try:
         sync_res = await client_agent_hub.call_agent(
             agent_id=agent_id,
@@ -901,6 +955,7 @@ async def sync_project_native_to_client_agent(
                 "target_dir": target_dir,
                 "preserve_config": bool(req.preserve_config),
                 "force_when_studio_running": bool(req.force_when_studio_running),
+                "auto_reload_studio": eff_auto_reload,
             },
             timeout=90,
         )
@@ -1841,8 +1896,11 @@ async def _sync_and_run_once(
     force_when_studio_running: bool,
     require_draft_mail: bool,
     round_no: int = 1,
+    run_engine_opt: Optional[str] = None,
+    studio_run_mode: str = "auto",
+    auto_reload_studio_opt: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """同步最新原生工程到客户机并执行一次无头试跑，返回统一结果并写库。"""
+    """同步最新原生工程到客户机并触发试跑（默认走 RPAStudio 原生运行引擎，可切换 headless），返回统一结果并写库。"""
     t0 = time.monotonic()
     entities = _load_project_export_entities(project_id, current_user)
     proj_dict = entities["project"]
@@ -1850,6 +1908,15 @@ async def _sync_and_run_once(
     target_dir = (target_dir_opt or "").strip() or str(proj_dict.get("pro_dir") or "").strip()
     if not target_dir:
         raise HTTPException(status_code=400, detail="请指定目标工程目录 target_dir 或填写项目 ProDir")
+
+    eff_engine = (run_engine_opt or str(proj_dict.get("run_engine") or "studio")).strip().lower()
+    if eff_engine not in VALID_RUN_ENGINES:
+        eff_engine = "studio"
+    eff_auto_reload = (
+        bool(auto_reload_studio_opt)
+        if auto_reload_studio_opt is not None
+        else (str(proj_dict.get("studio_reload_mode") or "manual_prompt") == "auto_reload")
+    )
 
     zip_bytes, _ = build_native_isearch_project_zip_bytes(
         project=proj_dict,
@@ -1868,6 +1935,7 @@ async def _sync_and_run_once(
                 "target_dir": target_dir,
                 "preserve_config": bool(preserve_config),
                 "force_when_studio_running": bool(force_when_studio_running),
+                "auto_reload_studio": eff_auto_reload,
             },
             timeout=90,
         )
@@ -1899,17 +1967,21 @@ async def _sync_and_run_once(
         }
 
     safe_timeout = max(15, min(300, int(timeout_seconds or 120)))
+    rpc_action = "run_in_studio" if eff_engine == "studio" else "run_project"
+    rpc_params: Dict[str, Any] = {
+        "target_dir": target_dir,
+        "entry_flow": (entry_flow or "Main").strip() or "Main",
+        "timeout_seconds": safe_timeout,
+        "require_draft_mail": bool(require_draft_mail),
+        "capture_screenshot_on_fail": True,
+    }
+    if eff_engine == "studio":
+        rpc_params["run_mode"] = (studio_run_mode or "auto").strip().lower() or "auto"
     try:
         run_res = await client_agent_hub.call_agent(
             agent_id=agent_id,
-            action="run_project",
-            params={
-                "target_dir": target_dir,
-                "entry_flow": (entry_flow or "Main").strip() or "Main",
-                "timeout_seconds": safe_timeout,
-                "require_draft_mail": bool(require_draft_mail),
-                "capture_screenshot_on_fail": True,
-            },
+            action=rpc_action,
+            params=rpc_params,
             timeout=min(330, safe_timeout + 30),
         )
     except TimeoutError as exc:
@@ -1996,7 +2068,8 @@ async def run_project_on_client_agent(
     req: RunProjectOnAgentRequest,
     current_user: Dict[str, Any] = Depends(require_member),
 ) -> Dict[str, Any]:
-    """先将当前项目导出直推至客户机，再用 pythons.exe 无头试跑一次并记录结果。"""
+    """先将当前项目导出直推至客户机，再按执行引擎（设计器 F5~F8 / 无头）试跑一次并记录结果。"""
+    eff_draft = req.require_draft_mail if req.enforce_mail_draft is None else bool(req.enforce_mail_draft)
     return await _sync_and_run_once(
         project_id=project_id,
         current_user=current_user,
@@ -2006,8 +2079,11 @@ async def run_project_on_client_agent(
         timeout_seconds=req.timeout_seconds,
         preserve_config=req.preserve_config,
         force_when_studio_running=req.force_when_studio_running,
-        require_draft_mail=req.require_draft_mail,
+        require_draft_mail=eff_draft,
         round_no=1,
+        run_engine_opt=req.run_engine,
+        studio_run_mode=req.studio_run_mode,
+        auto_reload_studio_opt=req.auto_reload_studio,
     )
 
 
@@ -2175,6 +2251,7 @@ async def stream_react_auto_fix_loop(
                 }
             )
 
+            eff_draft_react = req.require_draft_mail if req.enforce_mail_draft is None else bool(req.enforce_mail_draft)
             try:
                 run_res = await _sync_and_run_once(
                     project_id=project_id,
@@ -2183,10 +2260,13 @@ async def stream_react_auto_fix_loop(
                     target_dir_opt=req.target_dir,
                     entry_flow=entry_flow,
                     timeout_seconds=req.timeout_seconds,
-                    preserve_config=True,
+                    preserve_config=req.preserve_config,
                     force_when_studio_running=req.force_when_studio_running,
-                    require_draft_mail=req.require_draft_mail,
+                    require_draft_mail=eff_draft_react,
                     round_no=round_no,
+                    run_engine_opt=req.run_engine,
+                    studio_run_mode=req.studio_run_mode,
+                    auto_reload_studio_opt=req.auto_reload_studio,
                 )
             except HTTPException as exc:
                 yield _sse({"type": "react_error", "round_no": round_no, "message": str(exc.detail)})
@@ -2205,7 +2285,8 @@ async def stream_react_auto_fix_loop(
             )
 
             if not run_res.get("ok") and (
-                run_res.get("phase") == "sync" or run_res.get("code") == "MAIL_SEND_MODE_BLOCKED"
+                run_res.get("phase") == "sync"
+                or run_res.get("code") in ("MAIL_SEND_MODE_BLOCKED", "MAIL_DRAFT_SAFETY_BLOCKED")
             ):
                 yield _sse(
                     {
@@ -2514,6 +2595,14 @@ async def run_project_sit_suite(
         ui_elements=entities["ui_elements"],
     )
 
+    sit_auto_reload = (
+        bool(req.auto_reload_studio)
+        if req.auto_reload_studio is not None
+        else (str(proj_dict.get("studio_reload_mode") or "manual_prompt") == "auto_reload")
+    )
+    sit_engine = (req.run_engine or str(proj_dict.get("run_engine") or "studio")).strip().lower()
+    if sit_engine not in VALID_RUN_ENGINES:
+        sit_engine = "studio"
     try:
         sync_res = await client_agent_hub.call_agent(
             agent_id=agent_id,
@@ -2523,6 +2612,7 @@ async def run_project_sit_suite(
                 "target_dir": target_dir,
                 "preserve_config": True,
                 "force_when_studio_running": bool(req.force_when_studio_running),
+                "auto_reload_studio": sit_auto_reload,
             },
             timeout=90,
         )
@@ -2576,17 +2666,21 @@ async def run_project_sit_suite(
             )
             continue
 
+        sit_action = "run_in_studio" if sit_engine == "studio" else "run_project"
+        sit_params: Dict[str, Any] = {
+            "target_dir": target_dir,
+            "entry_flow": entry_name,
+            "timeout_seconds": safe_timeout,
+            "require_draft_mail": bool(req.require_draft_mail),
+            "capture_screenshot_on_fail": True,
+        }
+        if sit_engine == "studio":
+            sit_params["run_mode"] = "auto"
         try:
             run_res = await client_agent_hub.call_agent(
                 agent_id=agent_id,
-                action="run_project",
-                params={
-                    "target_dir": target_dir,
-                    "entry_flow": entry_name,
-                    "timeout_seconds": safe_timeout,
-                    "require_draft_mail": bool(req.require_draft_mail),
-                    "capture_screenshot_on_fail": True,
-                },
+                action=sit_action,
+                params=sit_params,
                 timeout=min(330, safe_timeout + 30),
             )
         except Exception as exc:
@@ -2814,4 +2908,98 @@ async def run_project_sit_suite(
         "code": "OK" if suite_status == "passed" else ("BLOCKED" if suite_status == "blocked" else "SIT_FAILED"),
         "message": f"SIT 自动化测试完成：Pass {passed_cases} / Fail {failed_cases} / Blocked {blocked_cases}（共 {total_cases} 项）",
         "execution": exec_obj,
+    }
+
+
+@projects_router.get("/projects/{project_id}/console-assets-todo")
+def get_project_console_assets_todo(
+    project_id: str,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """返回《APA Console 控制平台资产创建与上线切换清单》（Markdown + 云端凭据列表）。"""
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    configs = entities["configs"]
+    cfg_fname = normalize_config_filename(
+        str(proj_dict.get("name") or "rpa_project"),
+        str(proj_dict.get("config_filename") or ""),
+    )
+    proj_dict["config_filename"] = cfg_fname
+    md = build_console_assets_todo_md(proj_dict, configs)
+    cloud_vars = [c for c in configs if str(c.get("kind") or "") == "cloud_var"]
+    return {
+        "project_id": project_id,
+        "config_filename": cfg_fname,
+        "markdown": md,
+        "cloud_vars": cloud_vars,
+    }
+
+
+@projects_router.post("/projects/{project_id}/fetch-studio-log")
+async def fetch_project_latest_studio_log(
+    project_id: str,
+    req: FetchStudioLogRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """拉取客户机最新一次 RPAStudio 运行日志（RPAExecutor.log + RPAStudio/<sessionid>.log）并落库供 AI 排查。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    agent_id = await _pick_target_agent_id(req.agent_id, str(proj_dict.get("target_agent_id") or ""))
+    target_dir = str(proj_dict.get("pro_dir") or "").strip()
+
+    try:
+        res = await client_agent_hub.call_agent(
+            agent_id=agent_id,
+            action="fetch_latest_studio_log",
+            params={
+                "target_dir": target_dir,
+                "entry_flow": (req.entry_flow or "Main").strip() or "Main",
+                "capture_screenshot": bool(req.capture_screenshot),
+            },
+            timeout=45,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    record: Optional[Dict[str, Any]] = None
+    if res.get("ok"):
+        autonomy = str(proj_dict.get("autonomy_mode") or "segmented")
+        run_ok = bool(res.get("run_ok"))
+        record = _persist_run_record(
+            project_id=project_id,
+            agent_id=agent_id,
+            entry_flow=(req.entry_flow or "Main").strip() or "Main",
+            autonomy_mode=autonomy,
+            round_no=1,
+            run_res={
+                "ok": run_ok,
+                "returncode": 0 if run_ok else 1,
+                "timed_out": False,
+                "last_step": res.get("last_step") or {},
+                "stdout": res.get("stdout") or "",
+                "stderr": res.get("stderr") or "",
+                "traceback": res.get("traceback") or "",
+                "screenshot_b64": res.get("screenshot_b64") or "",
+                "evidence_files": [],
+                "duration_ms": 0.0,
+            },
+        )
+
+    log_service_event(
+        service="client_agent_rpc",
+        action="fetch_latest_studio_log",
+        status="ok" if res.get("ok") else "warn",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"agent_id": agent_id, "session_id": res.get("session_id"), "run_ok": res.get("run_ok")},
+        project_id=project_id,
+        user_id=str(current_user.get("id") or ""),
+    )
+    return {
+        "ok": bool(res.get("ok")),
+        "agent_id": agent_id,
+        "log": res,
+        "record": record,
     }

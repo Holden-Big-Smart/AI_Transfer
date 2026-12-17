@@ -222,6 +222,41 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # 12. M5 可扩展官方参考知识库与索引切片表（APAStudio 手册 + ubpa SDK 等）
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_ref_docs (
+            id TEXT PRIMARY KEY,
+            source_key TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            doc_type TEXT NOT NULL DEFAULT 'docx_manual',
+            version TEXT NOT NULL DEFAULT '1.0',
+            chunk_count INTEGER NOT NULL DEFAULT 0,
+            total_chars INTEGER NOT NULL DEFAULT 0,
+            updated_by TEXT NOT NULL DEFAULT '',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS rpa_ref_chunks (
+            id TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL,
+            source_key TEXT NOT NULL,
+            doc_type TEXT NOT NULL DEFAULT 'docx_manual',
+            section_path TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            keywords TEXT NOT NULL DEFAULT '',
+            token_est INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+
     # 常用查询索引
     for idx_sql in (
         "CREATE INDEX IF NOT EXISTS idx_rpa_projects_owner ON rpa_projects(owner_user_id, updated_at DESC)",
@@ -236,6 +271,8 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_rpa_snapshots_proj ON rpa_project_snapshots(project_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_run_records_proj ON rpa_run_records(project_id, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_rpa_sit_exec_proj ON rpa_sit_executions(project_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_ref_chunks_doc ON rpa_ref_chunks(doc_id, sort_order ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_rpa_ref_chunks_src ON rpa_ref_chunks(source_key)",
     ):
         cursor.execute(idx_sql)
 
@@ -245,6 +282,9 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         "ALTER TABLE rpa_projects ADD COLUMN env_probe_report_json TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE rpa_projects ADD COLUMN target_agent_id TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_projects ADD COLUMN autonomy_mode TEXT NOT NULL DEFAULT 'segmented'",
+        "ALTER TABLE rpa_projects ADD COLUMN config_filename TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE rpa_projects ADD COLUMN run_engine TEXT NOT NULL DEFAULT 'studio'",
+        "ALTER TABLE rpa_projects ADD COLUMN studio_reload_mode TEXT NOT NULL DEFAULT 'manual_prompt'",
         "ALTER TABLE rpa_subflows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE rpa_subflows ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE rpa_subflows ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '[]'",
@@ -267,5 +307,13 @@ def init_rpa_tables(conn: sqlite3.Connection) -> None:
         from app.rpa.kb_engine import seed_builtin_l5_kb_assets
 
         seed_builtin_l5_kb_assets(conn)
+    except Exception:
+        pass
+
+    # 幂等写入内置官方手册（APAStudio_2026.1.0）与 ubpa SDK（210 模块）参考知识库种子
+    try:
+        from app.rpa.ref_knowledge import seed_builtin_ref_docs
+
+        seed_builtin_ref_docs(conn)
     except Exception:
         pass

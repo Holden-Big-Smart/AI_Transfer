@@ -23,6 +23,7 @@ from app.rpa.kb_engine import (
     search_kb_assets,
 )
 from app.rpa.llm_providers import parse_model_ref, stream_custom_provider
+from app.rpa.ref_knowledge import format_ref_rag_context, search_ref_chunks
 from app.rpa.orchestrator import (
     build_orchestrator_planner_prompt,
     build_orchestrator_worker_prompt,
@@ -299,6 +300,14 @@ async def rpa_project_chat(
             top_k=6,
         )
         kb_context_str = format_kb_rag_context(active_stage, kb_hits, max_chars=3200)
+        if active_stage in ("planning", "development", "debugging"):
+            try:
+                ref_hits = search_ref_chunks(conn, query=rag_query, top_k=4)
+                ref_ctx = format_ref_rag_context(ref_hits, max_chars=2000)
+                if ref_ctx:
+                    kb_context_str = (kb_context_str + "\n\n" + ref_ctx).strip()
+            except Exception:
+                pass
         kb_match_summaries = [
             {
                 "id": h["id"],

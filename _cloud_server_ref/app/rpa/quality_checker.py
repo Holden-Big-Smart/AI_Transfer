@@ -24,6 +24,7 @@ _MAIL_WHITELIST_RE = re.compile(
 RETURN_VALUE_NODE_TYPES: Set[str] = {
     "get_screen_lock",
     "cloud_get_var",
+    "cloud_download_file",
     "uia_gettext",
 }
 
@@ -192,6 +193,31 @@ def check_graph_integrity(
                     }
                 )
 
+        in_flow_count_by_tgt: Dict[str, int] = {}
+        for me in mf_edges:
+            s = str(me.get("source") or me.get("source_subflow_id") or "").strip()
+            t = str(me.get("target") or me.get("target_subflow_id") or "").strip()
+            ekind = str(me.get("kind") or "flow").strip().lower() or "flow"
+            tpin = str(me.get("target_pin") or "EPin_Flow_In").strip() or "EPin_Flow_In"
+            if s in mf_node_map and t in mf_node_map and ekind == "flow" and tpin == "EPin_Flow_In":
+                in_flow_count_by_tgt[t] = in_flow_count_by_tgt.get(t, 0) + 1
+        for t, cnt in in_flow_count_by_tgt.items():
+            if cnt > 1:
+                mn = mf_node_map.get(t) or {}
+                lbl = (
+                    (sf_by_id.get(str(mn.get("subflow_id") or "")) or {}).get("name")
+                    or mn.get("title")
+                    or t
+                )
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "multi_flow_in_convergence",
+                        "location": f"Main.{lbl}",
+                        "message": f"「{lbl}」的 EPin_Flow_In 同时被 {cnt} 条控制流双线汇合接入，会导致艺赛旗报『请检查流程是否首尾相连』；请改接到上游 IF/Try 的 EPin_Flow_Out 主干续接引脚",
+                    }
+                )
+
         if len(mf_node_map) > len(start_ids):
             if not start_ids or not any(adj.get(sid) for sid in start_ids):
                 issues.append(
@@ -308,6 +334,27 @@ def check_graph_integrity(
                 # var_get/var_set 通过数据线接入节点也视作已绑定连通
                 sf_adj.setdefault(t, []).append(s)
             sf_out_pins.setdefault(s, set()).add(spin)
+
+        sf_in_flow_count: Dict[str, int] = {}
+        for se in sf_edges:
+            s = str(se.get("source") or "").strip()
+            t = str(se.get("target") or "").strip()
+            ekind = str(se.get("kind") or "flow").strip().lower() or "flow"
+            tpin = str(se.get("target_pin") or "EPin_Flow_In").strip() or "EPin_Flow_In"
+            if s in sf_node_map and t in sf_node_map and ekind == "flow" and tpin == "EPin_Flow_In":
+                sf_in_flow_count[t] = sf_in_flow_count.get(t, 0) + 1
+        for t, cnt in sf_in_flow_count.items():
+            if cnt > 1:
+                sn = sf_node_map.get(t) or {}
+                ntitle = str(sn.get("title") or t)
+                issues.append(
+                    {
+                        "severity": "error",
+                        "rule": "multi_flow_in_convergence",
+                        "location": ntitle,
+                        "message": f"节点「{ntitle}」({t}) 的 EPin_Flow_In 同时被 {cnt} 条控制流双线汇合接入，会导致艺赛旗报『请检查流程是否首尾相连』；请改接到上游 IF/Try 的 EPin_Flow_Out 主干续接引脚",
+                    }
+                )
 
         biz_count = len(sf_node_map) - len(sf_start_ids)
         if check_subflow_topology and biz_count >= 1:

@@ -55,12 +55,14 @@ class CreateProjectRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     description: str = Field(default="", max_length=500)
     pro_dir: str = Field(default="D:/RPA/Project/default", max_length=255)
+    config_filename: Optional[str] = Field(default=None, max_length=80)
 
 
 class UpdateProjectRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     description: Optional[str] = Field(default=None, max_length=500)
     pro_dir: Optional[str] = Field(default=None, max_length=255)
+    config_filename: Optional[str] = Field(default=None, max_length=80)
     stage: Optional[str] = Field(default=None)
     requirements_ledger: Optional[Dict[str, Any]] = Field(default=None)
     main_flow: Optional[Dict[str, Any]] = Field(default=None)
@@ -70,6 +72,8 @@ class UpdateProjectRequest(BaseModel):
     )
     target_agent_id: Optional[str] = Field(default=None, max_length=128)
     autonomy_mode: Optional[str] = Field(default=None, max_length=32)
+    run_engine: Optional[str] = Field(default=None, max_length=24)
+    studio_reload_mode: Optional[str] = Field(default=None, max_length=32)
     reset_conversation: bool = Field(default=False)
 
 
@@ -91,6 +95,7 @@ class SyncProjectToAgentRequest(BaseModel):
     target_dir: Optional[str] = Field(default=None, max_length=255)
     preserve_config: bool = Field(default=True)
     force_when_studio_running: bool = Field(default=False)
+    auto_reload_studio: Optional[bool] = Field(default=None)
     open_studio_after: bool = Field(default=False)
 
 
@@ -101,8 +106,12 @@ class RunProjectOnAgentRequest(BaseModel):
     sync_before_run: bool = Field(default=True)
     preserve_config: bool = Field(default=True)
     force_when_studio_running: bool = Field(default=False)
-    enforce_mail_draft: bool = Field(default=True)
+    auto_reload_studio: Optional[bool] = Field(default=None)
+    require_draft_mail: bool = Field(default=True)
+    enforce_mail_draft: Optional[bool] = Field(default=None)
     capture_on_failure: bool = Field(default=True)
+    run_engine: Optional[str] = Field(default=None, max_length=24, description="studio | headless")
+    studio_run_mode: str = Field(default="auto", max_length=16, description="auto | f5 | f6 | f7 | f8")
     timeout_seconds: int = Field(default=120, ge=5, le=300)
 
 
@@ -112,9 +121,13 @@ class ReactAutoFixRequest(BaseModel):
     entry_flow: str = Field(default="Main", max_length=128)
     autonomy_mode: str = Field(default="segmented", description="segmented | full_auto")
     max_rounds: int = Field(default=3, ge=1, le=5)
-    enforce_mail_draft: bool = Field(default=True)
+    require_draft_mail: bool = Field(default=True)
+    enforce_mail_draft: Optional[bool] = Field(default=None)
     preserve_config: bool = Field(default=True)
     force_when_studio_running: bool = Field(default=False)
+    auto_reload_studio: Optional[bool] = Field(default=None)
+    run_engine: Optional[str] = Field(default=None, max_length=24, description="studio | headless")
+    studio_run_mode: str = Field(default="auto", max_length=16, description="auto | f5 | f6 | f7 | f8")
     timeout_seconds: int = Field(default=120, ge=5, le=300)
     engine: str = Field(default="auto", description="auto | agy | fallback")
     model: Optional[str] = Field(default=None, max_length=128)
@@ -326,6 +339,24 @@ class RunSitSuiteRequest(BaseModel):
     collect_outlook_drafts: bool = True
     capture_final_screenshot: bool = True
     force_when_studio_running: bool = False
+    auto_reload_studio: Optional[bool] = Field(default=None)
+    run_engine: Optional[str] = Field(default=None, max_length=24, description="studio | headless")
+
+
+class ImportRefDocRequest(BaseModel):
+    source_key: Optional[str] = Field(default=None, max_length=80)
+    title: str = Field(..., min_length=1, max_length=120)
+    doc_type: str = Field(default="docx_manual", max_length=32, description="docx_manual | ubpa_sdk | markdown")
+    version: str = Field(default="1.0", max_length=32)
+    filename: str = Field(default="", max_length=160)
+    content_base64: Optional[str] = Field(default=None)
+    content_text: Optional[str] = Field(default=None)
+
+
+class FetchStudioLogRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    entry_flow: str = Field(default="Main", max_length=128)
+    capture_screenshot: bool = Field(default=True)
 
 
 __all__ = [
@@ -359,5 +390,7 @@ __all__ = [
     "RunProjectOnAgentRequest",
     "ReactAutoFixRequest",
     "RunSitSuiteRequest",
+    "ImportRefDocRequest",
+    "FetchStudioLogRequest",
     "export_flow_ir_json_schema",
 ]

@@ -316,7 +316,9 @@ def build_rpa_chat_prompt(
             '`{"schema_version":"1.0","assistant_reply":"...","main_flow_patch":{"insert_subflows":[{"layer_code":"00","name":"sf_00_startup_confirm","description":"...","insert_before":"sf_00_init_env","inputs":[],"outputs":[...],"data_contract":"..."}],"upsert_logic_nodes":[],"add_edges":[],"remove_edges":[],"remove_node_ids":[]}}`\n'
             "2. **支持一次跨画布修改多个子流程与模块**：若本次修改涉及多个子流程内部组件，可在同一 JSON 中直接附带 **`subflows_patch`** 数组（每项按 `subflow_id` 或 `name` 定向修改对应子流程节点/连线）与 `python_modules`、`project_updates`，工作台会自动更新服务端 JSON 并清空重绘相关画布。\n"
             "3. 仅当首次搭建空主画布或明确需要整体规划时，才使用 `main_architecture`（严禁重复声明已有同名子流程；子流程名须为纯英文 `sf_<layer>_<english_snake_case>`）。\n"
-            "4. **艺赛旗单流出口视觉规范**：普通子流程节点只有一个 `EPin_Flow_Out` 出口，**严禁在子流程后同时连正常线和红色异常线**；异常兜底统一由上游 `Try异常` 的 `EPin_Flow_Out1(开始过程)` / `EPin_Flow_Out2(异常过程)` / `EPin_Flow_Out3(结束过程)` 或 `IF分支` 分流。\n"
+            "4. **艺赛旗全局异常收口与 IF 三出口规范**：\n"
+            "   - **全局异常收口铁律**：Main 画布统一用顶层 `Try异常捕获` (`logic_try_main`) 包裹线性业务主干；任何环节校验不通过直接在子流程内部 `raise` 抛错，由 `Try.EPin_Flow_Out2 (异常过程)` 统一汇聚至 `sf_99_error_cleanup` 完成「桌面截图 + 中文审计日志 + 白名单告警邮件」，**严禁在 Main 画布堆叠多余 IF 红线汇入 `sf_99`**；普通子流程仅有一个 `EPin_Flow_Out` 出口。\n"
+            "   - **`IF分支` 三出口规范**：遵循艺赛旗设计器真实连线——顶部 `EPin_Flow_Out` 连 IF 执行完毕后继续往下走的主干，中部 `EPin_Sub_Out|1` 连「为真时」子链，底部 `EPin_Sub_Out|2` 连「为假时」子链；**严禁把为真/为假子链末端双线合流到同一个下游节点**。\n"
             "5. 【输出前自检】确认修改后无同名重复子流程、所有非清理节点均从 `start` 连通、无孤立节点与悬空边。"
         )
     else:
@@ -369,7 +371,7 @@ def build_rpa_chat_prompt(
                 '`{"schema_version":"1.0","assistant_reply":"...","subflow_patch":{"subflow_id":"...","insert_nodes":[{"node":{"id":"n_new","type":"module_call","title":"...","params":{...}},"insert_after":"n1"}],"upsert_nodes":[],"remove_node_ids":[],"add_edges":[],"remove_edges":[]},"python_modules":[...]}`\n'
                 "2. **从零开发或重构整张子流程时**：附带完整 ```json Flow IR 1.0``` 代码块（必须完整保留 `start` 与所有有效业务节点及前后连线）：\n"
                 '`{"schema_version":"1.0","assistant_reply":"...","subflow":{"subflow_id":"...","name":"...","nodes":[...],"edges":[...]},"python_modules":[{"filename":"modules/xxx.py","summary":"模块职责","code":"完整Python源码(含6要素docstring、TaskProcessor与start_task)"}],"project_updates":{"config_keys":[...],"cloud_vars":[...]}}`\n'
-                "【重要】凡画布节点调用了 `modules.<name>`，必须在 `python_modules` 中输出完整源码；输出前自检 `start` 到所有业务节点连通、无孤立节点、无悬空边。"
+                "【重要】凡画布节点调用了 `modules.<name>`，必须在 `python_modules` 中输出完整源码；所有 `edges` 的 `source_pin`/`target_pin` 必须严格使用艺赛旗标准句柄名（普通节点 `EPin_Flow_Out` -> `EPin_Flow_In`；`if` 分支遵循三出口：顶部继续主干 `EPin_Flow_Out`、中部为真 `EPin_Sub_Out|1`、底部为假 `EPin_Sub_Out|2`，严禁真/假子链末端双线合流到同一个下游节点；`try` 为 `EPin_Flow_Out1`/`EPin_Flow_Out2`/`EPin_Flow_Out3`；`for`/`while` 为 `EPin_Sub_Out1`/`EPin_Sub_Out2`），严禁写 `true`/`false`/`flow_out`/`flow_in`；输出前自检 `start` 到所有业务节点连通、无孤立节点、无悬空边。"
             )
         )
 
@@ -398,11 +400,13 @@ def build_rpa_chat_prompt(
         main_flow=main_flow,
     )
 
+    cfg_fname = str(project.get("config_filename") or "project_config.ini").strip() or "project_config.ini"
     parts = [
         "你是企业级艺赛旗（i-Search）RPA 架构与开发专家。",
         tool_rule,
-        f"当前项目: {project.get('name', '')} | ProDir: {project.get('pro_dir', '')} | 阶段: {STAGE_LABELS[safe_stage]} | 作用域: {safe_scope}",
+        f"当前项目: {project.get('name', '')} | ProDir: {project.get('pro_dir', '')} | 配置文件: conf/{cfg_fname} | 阶段: {STAGE_LABELS[safe_stage]} | 作用域: {safe_scope}",
         _STAGE_GUIDANCE[safe_stage],
+        f"【配置与控制台双轨规范】所有常规配置统一存放于 conf/{cfg_fname}（严禁写死 config.ini）；初始化 00 层由全局变量 use_console_data (默认 False) 分流：False 走本地 conf/{cfg_fname}，True 才触发 cloud_download_file 下载同名配置文件并用 cloud_get_var 获取控制台敏感账号密码。",
     ]
     if incremental:
         parts.append(

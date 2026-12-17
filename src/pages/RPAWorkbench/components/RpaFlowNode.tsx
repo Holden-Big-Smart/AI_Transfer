@@ -47,6 +47,8 @@ function resolveNodeVisual(irType: string) {
       return { icon: Clock, accentCls: 'text-cyan-400', badge: '等待' };
     case 'log':
       return { icon: Terminal, accentCls: 'text-emerald-400', badge: '日志' };
+    case 'cloud_download_file':
+      return { icon: Cloud, accentCls: 'text-sky-400', badge: '下载文件' };
     case 'cloud_get_var':
       return { icon: Cloud, accentCls: 'text-sky-400', badge: '云变量' };
     case 'get_screen_lock':
@@ -111,15 +113,18 @@ function RpaFlowNodeComponent({ data, selected }: NodeProps<RpaCanvasNode>) {
 
   const isIf = irNode.type === 'if';
   const isTry = irNode.type === 'try';
+  const isSequence = irNode.type === 'sequence';
   const isForOrWhile = irNode.type === 'for' || irNode.type === 'while';
   const isVarGetOnly = irNode.type === 'var_get';
   const isVarSetOnly = irNode.type === 'var_set';
   const hasDataOut =
+    irNode.type === 'cloud_download_file' ||
     irNode.type === 'cloud_get_var' ||
     irNode.type === 'get_screen_lock' ||
     irNode.type === 'uia_gettext' ||
     irNode.type === 'set_val' ||
     irNode.type === 'var_get';
+  const seqBranchCount = isSequence ? Math.max(2, Math.min(8, Number(irNode.params?.count || 2) || 2)) : 0;
   const hasDataIn =
     irNode.type === 'if' ||
     irNode.type === 'unlock_screen' ||
@@ -240,6 +245,7 @@ function RpaFlowNodeComponent({ data, selected }: NodeProps<RpaCanvasNode>) {
       {/* 流程输出引脚 */}
       {!isVarGetOnly &&
         !isVarSetOnly &&
+        !isSequence &&
         irNode.type !== 'raise' &&
         irNode.type !== 'break' &&
         irNode.type !== 'continue' && (
@@ -251,20 +257,44 @@ function RpaFlowNodeComponent({ data, selected }: NodeProps<RpaCanvasNode>) {
           />
         )}
 
-      {/* IF 分支动态真/假出口 */}
+      {/* 序列执行动态出口 */}
+      {isSequence &&
+        Array.from({ length: seqBranchCount }).map((_, idx) => (
+          <Handle
+            key={`seq_${idx + 1}`}
+            id={`EPin_Flow_Out|${idx + 1}`}
+            type="source"
+            position={Position.Right}
+            style={{
+              top: `${Math.min(92, Math.round(28 + (idx * 62) / Math.max(1, seqBranchCount - 1)))}%`,
+              background: '#a78bfa',
+              width: 8,
+              height: 8,
+            }}
+          />
+        ))}
+
+      {/* IF 分支真实三出口（继续主干 + 为真时 + 为假时） */}
       {isIf && (
         <>
+          <div className="mt-1.5 pt-1 border-t border-gray-700/35 space-y-0.5 text-[9.5px] text-right pr-1.5 leading-tight">
+            <div className="text-blue-400">继续 ●</div>
+            <div className="text-emerald-400">为真时 ●</div>
+            <div className="text-rose-400">为假时 ●</div>
+          </div>
           <Handle
             id="EPin_Sub_Out|1"
             type="source"
             position={Position.Right}
-            style={{ top: '54%', background: '#34d399', width: 8, height: 8 }}
+            style={{ top: '69%', background: '#34d399', width: 8, height: 8 }}
+            title="条件为真 (为真时)"
           />
           <Handle
             id="EPin_Sub_Out|2"
             type="source"
             position={Position.Right}
-            style={{ top: '78%', background: '#f87171', width: 8, height: 8 }}
+            style={{ top: '86%', background: '#f87171', width: 8, height: 8 }}
+            title="条件为假 (为假时)"
           />
           {conditions.length > 1 &&
             conditions.slice(1).map((_, idx) => (
@@ -286,13 +316,19 @@ function RpaFlowNodeComponent({ data, selected }: NodeProps<RpaCanvasNode>) {
             id="EPin_Flow_Out1"
             type="source"
             position={Position.Right}
-            style={{ top: '55%', background: '#34d399', width: 8, height: 8 }}
+            style={{ top: '50%', background: '#34d399', width: 8, height: 8 }}
           />
           <Handle
             id="EPin_Flow_Out2"
             type="source"
             position={Position.Right}
-            style={{ top: '78%', background: '#f87171', width: 8, height: 8 }}
+            style={{ top: '70%', background: '#f87171', width: 8, height: 8 }}
+          />
+          <Handle
+            id="EPin_Flow_Out3"
+            type="source"
+            position={Position.Right}
+            style={{ top: '90%', background: '#38bdf8', width: 8, height: 8 }}
           />
         </>
       )}

@@ -226,7 +226,8 @@ class TestAllOptimizations(unittest.TestCase):
         )
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             names = set(zf.namelist())
-            self.assertIn("config.ini", names)
+            self.assertTrue(any(n.startswith("conf/") and n.endswith("_config.ini") for n in names))
+            self.assertIn("CONSOLE_ASSETS_TODO.md", names)
             self.assertIn("README_DELIVERY.txt", names)
             self.assertIn("modules/config_loader.py", names)
             self.assertIn("flows/project_bundle.rpa-project.json", names)

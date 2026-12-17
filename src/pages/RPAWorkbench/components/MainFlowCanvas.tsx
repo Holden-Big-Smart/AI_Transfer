@@ -460,19 +460,31 @@ function MainLogicNode({ data, selected }: NodeProps<MainLogicCanvasNode>) {
 
       {isIf ? (
         <>
+          <div className="mt-1.5 pt-1 border-t border-gray-700/35 space-y-0.5 text-[10px] text-right pr-1">
+            <div className="text-blue-400">继续 ●</div>
+            <div className="text-emerald-400">为真时 ●</div>
+            <div className="text-rose-400">为假时 ●</div>
+          </div>
+          <Handle
+            id="EPin_Flow_Out"
+            type="source"
+            position={Position.Right}
+            style={{ top: '56%', background: '#60a5fa', width: 9, height: 9 }}
+            title="IF 分支结束后继续主干 (EPin_Flow_Out)"
+          />
           <Handle
             id="EPin_Sub_Out|1"
             type="source"
             position={Position.Right}
-            style={{ top: '34%', background: '#22c55e', width: 9, height: 9 }}
-            title="条件为真 (True)"
+            style={{ top: '73%', background: '#22c55e', width: 9, height: 9 }}
+            title="条件为真 (为真时)"
           />
           <Handle
             id="EPin_Sub_Out|2"
             type="source"
             position={Position.Right}
-            style={{ top: '72%', background: '#f43f5e', width: 9, height: 9 }}
-            title="条件为假 (Else)"
+            style={{ top: '89%', background: '#f43f5e', width: 9, height: 9 }}
+            title="条件为假 (为假时)"
           />
         </>
       ) : isTry ? (
@@ -662,15 +674,59 @@ function buildMainNodes(
   return out;
 }
 
+function normalizeMainSourcePin(logicType: string, rawPin: string, isExc: boolean): string {
+  const pin = String(rawPin || '').trim();
+  const low = pin.toLowerCase();
+  const lt = String(logicType || '').trim().toLowerCase();
+  if (lt === 'if') {
+    if (pin === 'EPin_Flow_Out' || ['flow_out', 'continue', 'next', 'after', 'epin_flow_out'].includes(low)) {
+      return 'EPin_Flow_Out';
+    }
+    if (pin === 'EPin_Sub_Out|1' || ['true', 'yes', 'then', '1', 'epin_sub_out1', 'epin_flow_out1'].includes(low)) {
+      return 'EPin_Sub_Out|1';
+    }
+    if (pin === 'EPin_Sub_Out|2' || ['false', 'no', 'else', '2', 'epin_sub_out2', 'epin_flow_out2'].includes(low)) {
+      return 'EPin_Sub_Out|2';
+    }
+    return isExc ? 'EPin_Sub_Out|2' : 'EPin_Sub_Out|1';
+  }
+  if (lt === 'try') {
+    if (pin === 'EPin_Flow_Out1' || pin === 'EPin_Flow_Out2' || pin === 'EPin_Flow_Out3') return pin;
+    if (['catch', 'except', 'exception', 'error', '2', 'false', 'epin_sub_out|2', 'epin_sub_out2'].includes(low)) {
+      return 'EPin_Flow_Out2';
+    }
+    if (['finally', 'end', '3', 'epin_sub_out|3', 'epin_sub_out3'].includes(low)) {
+      return 'EPin_Flow_Out3';
+    }
+    return isExc ? 'EPin_Flow_Out2' : 'EPin_Flow_Out1';
+  }
+  if (lt === 'for' || lt === 'while') {
+    if (pin === 'EPin_Sub_Out1' || pin === 'EPin_Sub_Out2') return pin;
+    if (['done', 'after', 'exit', '2', 'false', 'epin_sub_out|2', 'epin_flow_out2'].includes(low)) {
+      return 'EPin_Sub_Out2';
+    }
+    return 'EPin_Sub_Out1';
+  }
+  return 'EPin_Flow_Out';
+}
+
 function buildMainEdges(
   mainFlow: RpaMainFlow | undefined,
   nodes: AnyMainCanvasNode[]
 ): MainCanvasEdge[] {
   const validNodeIds = new Set(nodes.map((n) => n.id));
   const aliasMap = new Map<string, string>();
+  const nodeTypeById = new Map<string, string>();
   for (const n of nodes) {
     aliasMap.set(n.id, n.id);
     aliasMap.set(`m_${n.id}`, n.id);
+    if (n.type === 'mainStartNode') {
+      nodeTypeById.set(n.id, 'start');
+    } else if (n.type === 'mainLogicNode') {
+      nodeTypeById.set(n.id, String(n.data.logicType || 'if'));
+    } else {
+      nodeTypeById.set(n.id, 'subflow');
+    }
   }
   const rawEdges = mainFlow?.edges || [];
   const edges: MainCanvasEdge[] = [];
@@ -685,7 +741,13 @@ function buildMainEdges(
     }
     const isExc = e.kind === 'exception';
     const contract = e.data_contract || '';
-    const srcPin = e.source_pin || 'EPin_Flow_Out';
+    const srcType = nodeTypeById.get(src) || 'subflow';
+    const srcPin = normalizeMainSourcePin(srcType, e.source_pin || '', isExc);
+    const rawTgtPin = String(e.target_pin || '').trim();
+    const tgtPin =
+      !rawTgtPin || ['flow_in', 'in', 'input', 'epin_flow_in'].includes(rawTgtPin.toLowerCase()) || !rawTgtPin.startsWith('EPin_')
+        ? 'EPin_Flow_In'
+        : rawTgtPin;
     const pinPrefix =
       srcPin === 'EPin_Sub_Out|1'
         ? '[真] '
@@ -695,7 +757,9 @@ function buildMainEdges(
             ? '[正常] '
             : srcPin === 'EPin_Flow_Out2'
               ? '[异常] '
-              : '';
+              : srcPin === 'EPin_Flow_Out3'
+                ? '[结束] '
+                : '';
     const baseEdgeId = e.id || `main_e_${idx}_${src}_${tgt}`;
     const safeEdgeId = seenEdgeIds.has(baseEdgeId) ? `${baseEdgeId}__${idx}` : baseEdgeId;
     seenEdgeIds.add(safeEdgeId);
@@ -704,7 +768,7 @@ function buildMainEdges(
       source: src,
       sourceHandle: srcPin,
       target: tgt,
-      targetHandle: e.target_pin || 'EPin_Flow_In',
+      targetHandle: tgtPin,
       label: `${pinPrefix}${contract || (isExc ? '异常捕获转交' : '顺序流转')}`,
       animated: !isExc,
       style: {

@@ -115,9 +115,68 @@ export type RpaSyncToAgentResponse = {
   project_pro_path?: string;
   studio_running?: boolean;
   studio_opened?: boolean;
+  studio_reopened?: boolean;
 };
 
 export type RpaAutonomyMode = 'segmented' | 'full_auto';
+export type RpaRunEngine = 'studio' | 'headless';
+export type RpaStudioReloadMode = 'manual_prompt' | 'auto_reload';
+export type RpaStudioRunMode = 'auto' | 'f5' | 'f6' | 'f7' | 'f8';
+
+export interface RpaRefDocItem {
+  id: string;
+  source_key: string;
+  title: string;
+  doc_type: 'docx_manual' | 'ubpa_sdk' | 'markdown' | string;
+  version: string;
+  chunk_count: number;
+  total_chars: number;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RpaRefChunkHit {
+  id: string;
+  source_key: string;
+  doc_type: string;
+  section_path: string;
+  title: string;
+  content: string;
+  _score?: number;
+}
+
+export interface RpaConsoleAssetsTodo {
+  project_id: string;
+  config_filename: string;
+  markdown: string;
+  cloud_vars: RpaConfigItem[];
+}
+
+export interface RpaFetchStudioLogResponse {
+  ok: boolean;
+  agent_id?: string;
+  log?: {
+    ok?: boolean;
+    run_ok?: boolean;
+    run_engine?: string;
+    session_id?: string;
+    proc_name?: string;
+    log_path?: string;
+    executor_log_path?: string;
+    cmd_code?: string;
+    cmd_msg?: string;
+    last_step?: RpaRunLastStep | null;
+    steps_count?: number;
+    executed_steps?: RpaRunLastStep[];
+    traceback?: string;
+    stdout?: string;
+    stderr?: string;
+    screenshot_b64?: string;
+    message?: string;
+  };
+  record?: RpaRunRecord | null;
+}
 
 export interface RpaRunLastStep {
   flow?: string;
@@ -339,6 +398,9 @@ export interface RpaProjectSummary {
   env_probe_report?: RpaEnvProbeReport;
   target_agent_id?: string;
   autonomy_mode?: RpaAutonomyMode;
+  config_filename?: string;
+  run_engine?: RpaRunEngine;
+  studio_reload_mode?: RpaStudioReloadMode;
   subflow_count?: number;
   module_count?: number;
   created_at: string;
