@@ -397,13 +397,16 @@ class TestMilestone5StudioRefKbAndConfig(unittest.TestCase):
             pro_file = proj_dir / "Project.pro"
             pro_file.write_text("{}", encoding="utf-8")
 
-            info = dcm_client_agent.detect_isrpa_installation(str(root))
+            with mock.patch.object(dcm_client_agent, "_list_running_processes", return_value=[]):
+                info = dcm_client_agent.detect_isrpa_installation(str(root))
             self.assertTrue(info["installed"])
             self.assertEqual(Path(info["studio_exe"]), studio_bin.resolve())
             self.assertEqual(Path(info["shortcut_exe"]), shortcut_bin.resolve())
             self.assertEqual(Path(info["player_exe"]), robot_bin.resolve())
 
-            with mock.patch.object(dcm_client_agent.subprocess, "Popen") as mock_popen:
+            with mock.patch.object(dcm_client_agent, "_list_running_processes", return_value=[]), \
+                 mock.patch.object(dcm_client_agent, "_LAST_STUDIO_LAUNCH_MONO", 0.0), \
+                 mock.patch.object(dcm_client_agent.subprocess, "Popen") as mock_popen:
                 res = dcm_client_agent.open_studio(
                     {"project_pro_path": str(pro_file), "bring_to_front": False},
                     custom_isrpa_dir=str(root),

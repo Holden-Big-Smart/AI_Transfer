@@ -25,7 +25,6 @@ import {
   RotateCcw,
   Play,
   Zap,
-  Pause,
   Copy,
   Check,
   GitBranch,
@@ -36,6 +35,12 @@ import {
   History,
   Monitor,
   Undo2,
+  Rocket,
+  Bell,
+  BellOff,
+  Volume2,
+  VolumeX,
+  Loader2,
 } from 'lucide-react';
 import { useRpaStore } from '../../../store/useRpaStore';
 import type { RpaChatAttachmentInput, RpaChatMessage, RpaModelOption, RpaQuotaItem, RpaStage } from '../../../types/rpa';
@@ -204,9 +209,10 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
     selectedNodeIds,
     aiSelectionScopeEnabled,
     chatFocusToken,
-    autoDevMode,
     autoDevRunning,
     autoDevProgress,
+    chatSendMode,
+    setChatSendMode,
     bridgeStatus,
     clientAgents,
     isRunningOnAgent,
@@ -250,11 +256,21 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
     setOrchestratorRequireConfirm,
     openKbLearnModal,
     setAiSelectionScopeEnabled,
-    setAutoDevMode,
     startAutoDevQueue,
     stopAutoDev,
     fetchBridgeStatus,
     showToast,
+    desktopNotifyEnabled,
+    notifySoundEnabled,
+    desktopNotifyPermission,
+    toggleDesktopNotify,
+    toggleNotifySound,
+    autopilotRunning,
+    autopilotStep,
+    autopilotLogs,
+    startAutopilotPipeline,
+    stopAutopilotPipeline,
+    clearAutopilotLogs,
   } = useRpaStore();
 
   const [inputText, setInputText] = useState('');
@@ -262,6 +278,7 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
   const [isDragging, setIsDragging] = useState(false);
   const [useFlowIrSchema, setUseFlowIrSchema] = useState(false);
   const [ledgerExpanded, setLedgerExpanded] = useState(false);
+  const [autopilotLogsOpen, setAutopilotLogsOpen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [planDrafts, setPlanDrafts] = useState<Record<string, string>>({});
   const [panelWidth, setPanelWidth] = useState<number>(readInitialPanelWidth);
@@ -462,10 +479,44 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
 
   const handleSend = async () => {
     const trimmed = inputText.trim();
-    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+    if (isStreaming || autoDevRunning || autopilotRunning || isReactLoopRunning) return;
+    if (chatSendMode === 'chat' && !trimmed && attachments.length === 0) return;
+
     const sendingAttachments = [...attachments];
     setInputText('');
     clearPendingAttachments(false);
+
+    if (chatSendMode === 'auto_dev') {
+      const ok = await startAutoDevQueue({
+        onlyEmpty: true,
+        onlyDraft: false,
+        userMessage: trimmed || undefined,
+        attachments: sendingAttachments,
+        useFlowIrSchema,
+      });
+      for (const att of sendingAttachments) {
+        if (att.preview_url) URL.revokeObjectURL(att.preview_url);
+      }
+      if (ok) {
+        window.requestAnimationFrame(() => handleScrollToBottom());
+      }
+      return;
+    }
+
+    if (chatSendMode === 'autopilot') {
+      await startAutopilotPipeline({
+        userMessage: trimmed || undefined,
+        attachments: sendingAttachments,
+        useFlowIrSchema,
+        includeSit: true,
+      });
+      for (const att of sendingAttachments) {
+        if (att.preview_url) URL.revokeObjectURL(att.preview_url);
+      }
+      window.requestAnimationFrame(() => handleScrollToBottom());
+      return;
+    }
+
     const sent = await sendChat({
       message: trimmed,
       attachments: sendingAttachments,
@@ -522,8 +573,6 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
   };
 
   const bridgeOnline = Boolean(bridgeStatus?.online);
-  const hasRequirementReply = messages.some((m) => m.role === 'assistant');
-  const canStartAutoDev = hasRequirementReply && currentStage !== 'requirements';
   const availableModels =
     bridgeStatus?.available_models && bridgeStatus.available_models.length > 0
       ? bridgeStatus.available_models
@@ -811,43 +860,44 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
               <div className="relative group/sw inline-flex items-center">
                 <button
                   type="button"
-                  onClick={() => setAutoDevMode(!autoDevMode)}
-                  aria-label="自动续跑开关"
+                  onClick={() => void toggleDesktopNotify()}
+                  aria-label="桌面通知开关"
                   className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                    autoDevMode ? 'is-active' : 'opacity-85 hover:opacity-100'
+                    desktopNotifyEnabled ? 'is-active' : 'opacity-85 hover:opacity-100'
                   }`}
                 >
-                  <Zap size={11} className={autoDevMode ? 'text-emerald-400' : ''} />
+                  {desktopNotifyEnabled ? (
+                    <Bell size={11} className="text-amber-400" />
+                  ) : (
+                    <BellOff size={11} />
+                  )}
                 </button>
                 <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
-                  自动续跑: {autoDevMode ? '已开启' : '已关闭'}
+                  {desktopNotifyEnabled
+                    ? '电脑右下角通知：已开启'
+                    : desktopNotifyPermission === 'denied'
+                      ? '桌面通知被浏览器拦截（点击重试）'
+                      : '电脑右下角通知：已关闭'}
                 </div>
               </div>
 
               <div className="relative group/sw inline-flex items-center">
                 <button
                   type="button"
-                  disabled={!autoDevRunning && (isStreaming || !canStartAutoDev)}
-                  onClick={() => {
-                    if (autoDevRunning) {
-                      stopAutoDev();
-                    } else {
-                      void startAutoDevQueue({ onlyDraft: true });
-                    }
-                  }}
-                  aria-label={autoDevRunning ? '暂停后台开发' : '后台一键开发'}
-                  className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer disabled:opacity-40 ${
-                    autoDevRunning ? 'is-active' : 'opacity-85 hover:opacity-100'
+                  onClick={() => toggleNotifySound()}
+                  aria-label="提示音开关"
+                  className={`theme-switch-btn w-6 h-6 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                    notifySoundEnabled ? 'is-active' : 'opacity-85 hover:opacity-100'
                   }`}
                 >
-                  {autoDevRunning ? <Pause size={11} className="text-rose-400" /> : <Cpu size={11} />}
+                  {notifySoundEnabled ? (
+                    <Volume2 size={11} className="text-sky-400" />
+                  ) : (
+                    <VolumeX size={11} />
+                  )}
                 </button>
                 <div className="theme-switch-tooltip pointer-events-none opacity-0 group-hover/sw:opacity-100 transition-opacity duration-150 absolute top-full right-0 mt-1.5 px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap z-50">
-                  {autoDevRunning
-                    ? '暂停后台一键开发'
-                    : canStartAutoDev
-                      ? '后台一键开发其余子流程'
-                      : '需先完成需求对齐并离开需求阶段'}
+                  任务完成提示音: {notifySoundEnabled ? '已开启' : '已关闭'}
                 </div>
               </div>
 
@@ -924,6 +974,98 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
             >
               导出交付包
             </button>
+          </div>
+        )}
+
+        {(autopilotRunning || isReactLoopRunning || autopilotLogs.length > 0) && (
+          <div
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
+            className="rounded-lg border px-2.5 py-1.5 space-y-1.5 text-[10px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {autopilotRunning || isReactLoopRunning ? (
+                  <Loader2 size={11} className="animate-spin text-violet-400 shrink-0" />
+                ) : (
+                  <Rocket size={11} className="text-violet-400 shrink-0" />
+                )}
+                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-300 font-semibold shrink-0">
+                  {isReactLoopRunning && !autopilotRunning
+                    ? 'ReAct 自动修复中'
+                    : autopilotStep?.label || '一条龙自主闭环'}
+                </span>
+                <span style={{ color: 'var(--text-muted)' }} className="truncate">
+                  {autopilotStep?.detail ||
+                    (isReactLoopRunning
+                      ? '正在实机试跑并由 AI 自动诊断修复...'
+                      : autopilotLogs[autopilotLogs.length - 1]?.text || '')}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenClientAgent && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenClientAgent()}
+                    className="text-sky-400 hover:underline font-medium"
+                  >
+                    控制台
+                  </button>
+                )}
+                {autopilotLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAutopilotLogsOpen((v) => !v)}
+                    style={{ color: 'var(--text-muted)' }}
+                    className="hover:text-violet-400"
+                  >
+                    {autopilotLogsOpen ? '收起日志' : `日志(${autopilotLogs.length})`}
+                  </button>
+                )}
+                {autopilotRunning && (
+                  <button
+                    type="button"
+                    onClick={() => void stopAutopilotPipeline()}
+                    className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium"
+                  >
+                    停止
+                  </button>
+                )}
+                {!autopilotRunning && !isReactLoopRunning && autopilotLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearAutopilotLogs()}
+                    style={{ color: 'var(--text-subtle)' }}
+                    className="hover:text-rose-400"
+                  >
+                    清空
+                  </button>
+                )}
+              </div>
+            </div>
+            {autopilotLogsOpen && autopilotLogs.length > 0 && (
+              <div
+                style={{ borderColor: 'var(--border-subtle)' }}
+                className="border-t pt-1 space-y-0.5 max-h-32 overflow-y-auto font-mono text-[9.5px]"
+              >
+                {autopilotLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className={`flex items-start gap-1.5 ${
+                      log.status === 'ok'
+                        ? 'text-emerald-400'
+                        : log.status === 'err'
+                          ? 'text-rose-400'
+                          : log.status === 'warn'
+                            ? 'text-amber-400'
+                            : 'opacity-80'
+                    }`}
+                  >
+                    <span className="opacity-60 shrink-0">[{log.time}]</span>
+                    <span className="break-words">{log.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1212,6 +1354,57 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
                             <ChevronDown size={11} />
                             <span>收起</span>
                           </button>
+                        </div>
+                      )}
+                      {msg.role === 'assistant' && (msg.meta?.react_summary || msg.meta?.react_round) && (
+                        <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              msg.meta.react_status === 'SUCCESS'
+                                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                                : msg.meta.react_status === 'MAX_ROUNDS' ||
+                                    msg.meta.react_status === 'ERROR' ||
+                                    msg.meta.react_status === 'BLOCKED' ||
+                                    msg.meta.react_status === 'NO_PATCH'
+                                  ? 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                                  : 'bg-violet-500/15 border-violet-500/35 text-violet-300'
+                            }`}
+                          >
+                            <Wrench size={10} />
+                            <span>
+                              {msg.meta.react_summary
+                                ? msg.meta.react_status === 'SUCCESS'
+                                  ? 'ReAct 闭环结论 · 已通过'
+                                  : `ReAct 闭环结束 · ${msg.meta.react_status || '已记录'}`
+                                : `ReAct 第 ${msg.meta.react_round} 轮自动修复`}
+                            </span>
+                          </span>
+                          {msg.meta.entry_flow && (
+                            <span
+                              style={{ color: 'var(--text-subtle)' }}
+                              className="text-[10px] font-mono"
+                            >
+                              入口: {msg.meta.entry_flow}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {msg.role === 'assistant' && msg.meta?.requirement_audit && (
+                        <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              msg.meta.audit_passed
+                                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                                : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                            }`}
+                          >
+                            <ShieldCheck size={10} />
+                            <span>
+                              {msg.meta.audit_passed
+                                ? `需求对标验收 · 全部满足 (第 ${msg.meta.audit_attempt || 1} 轮)`
+                                : `需求对标验收 · 发现 ${msg.meta.gap_count || 1} 项缺口 (第 ${msg.meta.audit_attempt || 1} 轮)`}
+                            </span>
+                          </span>
                         </div>
                       )}
                       {msg.meta?.selected_node_labels && msg.meta.selected_node_labels.length > 0 && (
@@ -1937,20 +2130,24 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
               }
             }}
             rows={2}
-            disabled={!project || isStreaming}
+            disabled={!project || isStreaming || autopilotRunning || autoDevRunning}
             placeholder={
               activeSelectionActive
                 ? `输入针对已框选 ${nonStartSelectedIds.length} 个模块的修改需求...`
-                : '输入流程需求、粘贴截图 (Ctrl+V) 或拖拽文档...'
+                : chatSendMode === 'autopilot'
+                  ? '可选：输入补充要求或附带文档后点「一条龙」（留空直接点将分析当前阶段自动推进）...'
+                  : chatSendMode === 'auto_dev'
+                    ? '可选：输入开发补充说明后点「续开发」（留空直接点将续写未完成子流程）...'
+                    : '输入流程需求、粘贴截图 (Ctrl+V) 或拖拽文档...'
             }
             style={{ color: 'var(--text-primary)' }}
             className="w-full bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed focus:outline-none resize-none placeholder:opacity-60"
           />
 
-          {/* 卡片底部操作栏：左侧 [附件] [Flow IR 开关] [模型下拉] · 右侧 [发送/停止] */}
+          {/* 卡片底部操作栏：左侧 [附件/IR/编排/模型/API] · 右侧 [对话|续开发|一条龙 + 发送/停止] */}
           <div
             style={{ borderColor: 'var(--border-subtle)' }}
-            className="px-2 pb-2 pt-1.5 border-t flex items-center justify-between gap-1.5"
+            className="px-2 pb-2 pt-1.5 border-t flex items-center justify-between gap-1.5 flex-wrap"
           >
             <div className="flex items-center gap-1 min-w-0 flex-1">
               <button
@@ -2063,16 +2260,94 @@ export default function StageChatPanel({ onOpenModelProviders, onOpenClientAgent
               )}
             </div>
 
-            <div className="shrink-0 flex items-center">
-              {isStreaming ? (
+            <div className="shrink-0 flex items-center gap-1.5">
+              <div
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+                className="h-7 p-0.5 rounded-lg border inline-flex items-center shrink-0"
+                title="选择发送动作：单轮对话 / 续开发未完成子流程 / 智能阶段一条龙"
+              >
                 <button
                   type="button"
-                  onClick={() => void cancelStreamingChat()}
+                  disabled={!project || isStreaming || autopilotRunning || autoDevRunning}
+                  onClick={() => setChatSendMode('chat')}
+                  className={`h-full px-1.5 rounded-md text-[10px] font-medium transition-colors ${
+                    chatSendMode === 'chat'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  对话
+                </button>
+                <button
+                  type="button"
+                  disabled={!project || isStreaming || autopilotRunning || autoDevRunning}
+                  onClick={() => setChatSendMode('auto_dev')}
+                  className={`h-full px-1.5 rounded-md text-[10px] font-medium transition-colors ${
+                    chatSendMode === 'auto_dev'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  续开发
+                </button>
+                <button
+                  type="button"
+                  disabled={!project || isStreaming || autopilotRunning || autoDevRunning}
+                  onClick={() => setChatSendMode('autopilot')}
+                  className={`h-full px-1.5 rounded-md text-[10px] font-medium transition-colors ${
+                    chatSendMode === 'autopilot'
+                      ? 'bg-violet-600 text-white'
+                      : 'text-gray-400 hover:text-gray-200'
+                  }`}
+                >
+                  一条龙
+                </button>
+              </div>
+
+              {isStreaming || autopilotRunning || autoDevRunning || isReactLoopRunning ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (autopilotRunning) {
+                      void stopAutopilotPipeline();
+                    } else if (autoDevRunning) {
+                      stopAutoDev();
+                    } else if (isReactLoopRunning) {
+                      void stopCurrentAgentRun();
+                    } else {
+                      void cancelStreamingChat();
+                    }
+                  }}
                   className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
-                  title="立即中止推理"
+                  title="立即中止当前任务"
                 >
                   <Square size={11} />
                   <span>停止</span>
+                </button>
+              ) : chatSendMode === 'autopilot' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={!project}
+                  className="h-7 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-35 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                  title="携带当前输入（如有）并分析阶段自动推进一条龙闭环"
+                >
+                  <Rocket size={12} />
+                  <span>一条龙</span>
+                </button>
+              ) : chatSendMode === 'auto_dev' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={!project}
+                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                  title="携带当前输入（如有）并继续开发未完成子流程"
+                >
+                  <Zap size={12} />
+                  <span>续开发</span>
                 </button>
               ) : (
                 <button

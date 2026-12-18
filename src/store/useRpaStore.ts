@@ -2,14 +2,29 @@
 import { create } from 'zustand';
 import { rpaApi } from '../utils/rpaApi';
 import {
+  getDesktopNotifyEnabled,
+  getDesktopNotifyPermission,
+  getNotifySoundEnabled,
+  notifyTaskCompletion,
+  playNotificationChime,
+  requestDesktopNotifyPermission,
+  setDesktopNotifyEnabled,
+  setNotifySoundEnabled,
+  type DesktopNotifyPermission,
+} from '../utils/desktopNotify';
+import {
   normalizeSubflowName,
   type CompileResult,
   type DecompileResult,
   type HardcodeWarning,
   type RpaAutonomyMode,
+  type RpaAutopilotLogEntry,
+  type RpaAutopilotPhase,
+  type RpaAutopilotStep,
   type RpaBridgeStatus,
   type RpaChatAttachmentInput,
   type RpaChatMessage,
+  type RpaChatSendMode,
   type RpaClientAgentInfo,
   type RpaConfigItem,
   type RpaConfigKind,
@@ -134,6 +149,29 @@ interface RpaStoreState {
   toast: { type: 'ok' | 'err'; text: string } | null;
   showToast: (type: 'ok' | 'err', text: string) => void;
 
+  desktopNotifyEnabled: boolean;
+  notifySoundEnabled: boolean;
+  desktopNotifyPermission: DesktopNotifyPermission;
+  toggleDesktopNotify: () => Promise<void>;
+  toggleNotifySound: () => void;
+  testDesktopNotify: () => Promise<void>;
+
+  autopilotRunning: boolean;
+  autopilotAbortRequested: boolean;
+  autopilotStep: RpaAutopilotStep | null;
+  autopilotLogs: RpaAutopilotLogEntry[];
+  clearAutopilotLogs: () => void;
+  startAutopilotPipeline: (options?: {
+    userMessage?: string;
+    attachments?: RpaChatAttachmentInput[];
+    useFlowIrSchema?: boolean;
+    skipDev?: boolean;
+    includeSit?: boolean;
+    maxReactRounds?: number;
+    entryFlow?: string;
+  }) => Promise<void>;
+  stopAutopilotPipeline: () => Promise<void>;
+
   fetchBridgeStatus: (refresh?: boolean) => Promise<void>;
   fetchClientAgents: () => Promise<void>;
   setSelectedAgentId: (agentId: string) => void;
@@ -163,6 +201,7 @@ interface RpaStoreState {
     requireDraftMail?: boolean;
     runEngine?: RpaRunEngine;
     studioRunMode?: RpaStudioRunMode;
+    suppressNotify?: boolean;
   }) => Promise<RpaRunOnAgentResponse | null>;
   startReactAutoFixLoop: (options?: {
     agentId?: string;
@@ -175,7 +214,8 @@ interface RpaStoreState {
     requireDraftMail?: boolean;
     runEngine?: RpaRunEngine;
     studioRunMode?: RpaStudioRunMode;
-  }) => Promise<void>;
+    suppressNotify?: boolean;
+  }) => Promise<{ status: string; message: string; rounds: number }>;
   stopReactAutoFixLoop: () => void;
   stopCurrentAgentRun: () => Promise<void>;
   runPrecompileCheck: () => Promise<RpaQualityCheckResult | null>;
@@ -192,6 +232,7 @@ interface RpaStoreState {
     forceWhenStudioRunning?: boolean;
     autoReloadStudio?: boolean;
     runEngine?: RpaRunEngine;
+    suppressNotify?: boolean;
   }) => Promise<RpaSitExecutionRecord | null>;
   loadConsoleAssetsTodo: () => Promise<RpaConsoleAssetsTodo | null>;
   fetchLatestStudioLog: (options?: {
@@ -248,7 +289,18 @@ interface RpaStoreState {
   fetchModelProviders: () => Promise<void>;
   setAutoDevMode: (enabled: boolean) => void;
   stopAutoDev: () => void;
-  startAutoDevQueue: (options?: { afterSubflowId?: string; onlyDraft?: boolean }) => Promise<void>;
+  chatSendMode: RpaChatSendMode;
+  setChatSendMode: (mode: RpaChatSendMode) => void;
+  startAutoDevQueue: (options?: {
+    afterSubflowId?: string;
+    onlyDraft?: boolean;
+    onlyEmpty?: boolean;
+    userMessage?: string;
+    attachments?: RpaChatAttachmentInput[];
+    useFlowIrSchema?: boolean;
+    suppressNotify?: boolean;
+    skipAutopilotChain?: boolean;
+  }) => Promise<boolean>;
 
   saveMainFlow: (mainFlow: RpaMainFlow, silent?: boolean, syncSubflows?: boolean) => Promise<void>;
   saveSubflowIr: (subflowId: string, flowIr: RpaSubflowIr, silent?: boolean) => Promise<void>;
@@ -357,7 +409,23 @@ const WORKER_MODEL_KEY = 'rpa_worker_model';
 const ORCHESTRATOR_CONFIRM_KEY = 'rpa_orchestrator_require_confirm';
 const VIEW_STATE_KEY_PREFIX = 'rpa_view_state_';
 const AUTO_DEV_MODE_KEY = 'rpa_auto_dev_mode';
+const CHAT_SEND_MODE_KEY = 'rpa_chat_send_mode';
 const SYNCED_MANIFEST_STORAGE_KEY = 'rpa_synced_manifest_v1';
+
+function readInitialChatSendMode(): RpaChatSendMode {
+  try {
+    const raw = localStorage.getItem(CHAT_SEND_MODE_KEY);
+    if (raw === 'auto_dev' || raw === 'autopilot') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'chat';
+}
+
+function isSubflowDeveloped(sf: RpaSubflowItem): boolean {
+  const nodes = sf.flow_ir?.nodes || [];
+  return nodes.some((n) => String(n.type || '').toLowerCase() !== 'start');
+}
 
 function readInitialSyncedManifestKeys(): Record<string, boolean> {
   try {
@@ -513,6 +581,7 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   autoDevMode: readInitialAutoDevMode(),
   autoDevRunning: false,
   autoDevProgress: null,
+  chatSendMode: readInitialChatSendMode(),
 
   bridgeStatus: null,
   clientAgents: [],
@@ -563,11 +632,516 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
   consoleAssetsTodo: null,
 
   toast: null,
+  desktopNotifyEnabled: getDesktopNotifyEnabled(),
+  notifySoundEnabled: getNotifySoundEnabled(),
+  desktopNotifyPermission: getDesktopNotifyPermission(),
+  autopilotRunning: false,
+  autopilotAbortRequested: false,
+  autopilotStep: null,
+  autopilotLogs: [],
   showToast: (type, text) => {
     set({ toast: { type, text } });
     window.setTimeout(() => {
       set((s) => (s.toast?.text === text ? { toast: null } : s));
     }, 3600);
+  },
+
+  toggleDesktopNotify: async () => {
+    const currentlyOn = get().desktopNotifyEnabled;
+    if (currentlyOn) {
+      setDesktopNotifyEnabled(false);
+      set({ desktopNotifyEnabled: false });
+      get().showToast('ok', '已关闭任务完成右下角桌面通知');
+      return;
+    }
+    const perm = await requestDesktopNotifyPermission();
+    set({ desktopNotifyPermission: perm });
+    if (perm === 'unsupported') {
+      get().showToast('err', '当前浏览器不支持系统桌面通知');
+      return;
+    }
+    if (perm === 'denied') {
+      setDesktopNotifyEnabled(false);
+      set({ desktopNotifyEnabled: false });
+      get().showToast('err', '浏览器已拦截通知权限，请在地址栏左侧网站设置中允许通知');
+      return;
+    }
+    if (perm === 'granted') {
+      setDesktopNotifyEnabled(true);
+      set({ desktopNotifyEnabled: true });
+      notifyTaskCompletion({
+        title: 'DCM RPA 桌面通知已开启',
+        body: 'ReAct 自动修复与一条龙闭环完成后将在电脑右下角提醒。',
+        kind: 'info',
+        tag: 'rpa-notify-enabled',
+        force: true,
+      });
+      get().showToast('ok', '已开启电脑右下角桌面通知');
+    } else {
+      get().showToast('err', '尚未授予桌面通知权限');
+    }
+  },
+
+  toggleNotifySound: () => {
+    const next = !get().notifySoundEnabled;
+    setNotifySoundEnabled(next);
+    set({ notifySoundEnabled: next });
+    if (next) {
+      playNotificationChime('info');
+      get().showToast('ok', '已开启任务完成提示音');
+    } else {
+      get().showToast('ok', '已关闭任务完成提示音');
+    }
+  },
+
+  testDesktopNotify: async () => {
+    let perm = getDesktopNotifyPermission();
+    if (perm === 'default') {
+      perm = await requestDesktopNotifyPermission();
+    }
+    set({ desktopNotifyPermission: perm });
+    if (perm === 'denied') {
+      get().showToast('err', '桌面通知权限已被拒绝，请在浏览器网站设置中允许');
+    }
+    notifyTaskCompletion({
+      title: 'DCM RPA 工作台通知测试',
+      body: '系统右下角通知与提示音已就绪，ReAct/一条龙完成后将自动提醒。',
+      kind: 'success',
+      tag: 'rpa-notify-test',
+      force: true,
+    });
+    if (perm === 'granted') {
+      get().showToast('ok', '已发送测试桌面通知与提示音');
+    }
+  },
+
+  clearAutopilotLogs: () => set({ autopilotLogs: [], autopilotStep: null }),
+
+  stopAutopilotPipeline: async () => {
+    set({ autopilotAbortRequested: true, autopilotRunning: false });
+    get().stopAutoDev();
+    const chatCtrl = get().chatAbortController;
+    if (chatCtrl) {
+      chatCtrl.abort();
+    }
+    await get().stopCurrentAgentRun();
+    set((s) => ({
+      autopilotStep: { phase: 'stopped', label: '已手动终止', detail: '一条龙自主闭环已停止' },
+      autopilotLogs: [
+        ...s.autopilotLogs,
+        {
+          id: `ap_${Date.now()}`,
+          time: new Date().toLocaleTimeString(),
+          phase: 'stopped' as RpaAutopilotPhase,
+          status: 'warn',
+          text: '用户手动终止了一条龙自主闭环',
+        },
+      ],
+    }));
+  },
+
+  startAutopilotPipeline: async (options) => {
+    const detail = get().detail;
+    if (!detail || get().autopilotRunning) return;
+    if (get().isStreaming || get().isReactLoopRunning || get().isRunningOnAgent) {
+      get().showToast('err', '当前仍有对话、试跑或 ReAct 任务运行中，请稍候或先停止');
+      return;
+    }
+
+    const userNote = (options?.userMessage || '').trim();
+    const userAttachments = options?.attachments || [];
+    const hasUserInput = Boolean(userNote || userAttachments.length > 0);
+    const hasCommunication = (detail.messages || []).some((m) => m.role === 'assistant');
+
+    if (detail.project.stage === 'requirements' && !hasUserInput && !hasCommunication) {
+      get().showToast('err', '请先在下方输入框描述流程需求或上传需求文档，完成需求对齐');
+      return;
+    }
+
+    const projId = detail.project.id;
+    const pushLog = (
+      phase: RpaAutopilotPhase,
+      status: 'info' | 'ok' | 'warn' | 'err',
+      text: string,
+      stepLabel?: string
+    ) => {
+      set((s) => ({
+        autopilotStep: { phase, label: stepLabel || text, detail: text },
+        autopilotLogs: [
+          ...s.autopilotLogs,
+          {
+            id: `ap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            time: new Date().toLocaleTimeString(),
+            phase,
+            status,
+            text,
+          },
+        ].slice(-50),
+      }));
+    };
+
+    const isAborted = () => get().autopilotAbortRequested || get().activeProjectId !== projId;
+    const resolveModelForAudit = () =>
+      get().selectedModel ||
+      (get().executionMode === 'orchestrator' ? get().workerModel || get().plannerModel : '') ||
+      undefined;
+
+    set({
+      autopilotRunning: true,
+      autopilotAbortRequested: false,
+      autopilotLogs: [],
+      autopilotStep: { phase: 'analyze', label: '0/6 分析工程阶段', detail: '正在诊断当前工程阶段与完成度...' },
+    });
+
+    try {
+      await get().fetchClientAgents();
+      const onlineAgents = get().clientAgents;
+      const hasAgent = onlineAgents.length > 0;
+      const targetAgentId = get().selectedAgentId || detail.project.target_agent_id || onlineAgents[0]?.agent_id;
+
+      const totalSfs0 = detail.subflows.length;
+      const devSfs0 = detail.subflows.filter((s) => isSubflowDeveloped(s)).length;
+      pushLog(
+        'analyze',
+        'info',
+        `状态分析：当前阶段「${detail.project.stage}」，已实现子流程 ${devSfs0}/${totalSfs0} 个，客户机${hasAgent ? '在线' : '离线'}`,
+        '0/6 分析当前阶段'
+      );
+
+      if (hasUserInput) {
+        pushLog('analyze', 'info', '正在将你的补充指令/附件发送给 AI 处理并落库...', '执行补充指令');
+        const sentOk = await get().sendChat({
+          message: userNote || '请根据附带材料推进当前工程',
+          attachments: userAttachments,
+          confirmed: false,
+          useFlowIrSchema: options?.useFlowIrSchema ?? false,
+          autoTriggered: true,
+          overrideProjectId: projId,
+        });
+        if (isAborted()) return;
+        if (!sentOk || get().pendingConfirm) {
+          pushLog('failed', 'warn', get().pendingConfirm ? '检测到敏感信息待确认，请确认后继续' : '补充指令执行未完成，已暂停一条龙');
+          set({ autopilotRunning: false });
+          return;
+        }
+        pushLog('analyze', 'ok', '补充指令已完成处理');
+      }
+
+      const curAfterInput = get().detail || detail;
+      const curStage = curAfterInput.project.stage;
+      if (curStage === 'requirements') {
+        pushLog(
+          'done',
+          'warn',
+          '当前仍处于「需求对齐」阶段，请先确认需求清单或切换至「开发规划/子流程开发」阶段后再点一条龙继续推进',
+          '等待需求确认'
+        );
+        set({ autopilotRunning: false });
+        notifyTaskCompletion({
+          title: '一条龙已处理需求对齐对话',
+          body: `${curAfterInput.project.name}：请确认需求后切换至开发阶段继续推进`,
+          kind: 'info',
+          tag: `rpa-autopilot-${projId}`,
+        });
+        return;
+      }
+
+      // 阶段 1: 自主环境探索（仅在尚无探测报告且客户机在线时执行）
+      if (hasAgent && !curAfterInput.project.env_probe_report) {
+        pushLog('env_probe', 'info', '尚无实机环境探测报告，正在探测客户机环境...', '1/6 环境探索');
+        await get().updateProjectMeta({ stage: 'env_probe' }).catch(() => undefined);
+        const probeRes = await get().runProjectEnvProbe({ agentId: targetAgentId, captureScreenshot: false });
+        if (probeRes) {
+          pushLog('env_probe', 'ok', '已完成客户机实机环境探测并写入上下文');
+        } else {
+          pushLog('env_probe', 'warn', '客户机环境探测未返回结果，继续后续步骤');
+        }
+      } else {
+        pushLog(
+          'env_probe',
+          'ok',
+          curAfterInput.project.env_probe_report ? '已有实机环境探测报告，跳过重复探测' : '客户机离线，跳过环境探测',
+          '1/6 环境探索'
+        );
+      }
+
+      if (isAborted()) return;
+
+      // 阶段 2: 智能阶段感知开发（仅当处于规划/开发阶段且存在未实现子流程时才续写，已开发完成则直接跳过）
+      const curDetail2 = get().detail || curAfterInput;
+      const orderedSfs = getOrderedSubflowsForAutoDev(curDetail2);
+      const emptySfs = orderedSfs.filter((s) => !isSubflowDeveloped(s));
+      const inDevStage = curStage === 'planning' || curStage === 'development' || curStage === 'env_probe';
+
+      if (!options?.skipDev && inDevStage && emptySfs.length > 0) {
+        pushLog(
+          'dev_subflows',
+          'info',
+          `检测到 ${emptySfs.length}/${orderedSfs.length} 个子流程尚未实现，开始续开发未完成子流程...`,
+          '2/6 续开发子流程'
+        );
+        const devOk = await get().startAutoDevQueue({
+          onlyEmpty: true,
+          onlyDraft: false,
+          suppressNotify: true,
+          skipAutopilotChain: true,
+        });
+        if (isAborted()) return;
+        if (!devOk) {
+          pushLog('failed', 'err', '子流程自动开发阶段未完成或被中止，一条龙流程已停下', '已中断');
+          set({ autopilotRunning: false });
+          notifyTaskCompletion({
+            title: '一条龙自主闭环已中断',
+            body: `${curDetail2.project.name}：子流程自动开发阶段未完成`,
+            kind: 'error',
+            tag: `rpa-autopilot-${projId}`,
+          });
+          return;
+        }
+        pushLog('dev_subflows', 'ok', `全部 ${emptySfs.length} 个待实现子流程开发已完成`);
+      } else {
+        pushLog(
+          'dev_subflows',
+          'ok',
+          emptySfs.length === 0
+            ? `全部 ${orderedSfs.length} 个子流程已完成开发，跳过重复开发直奔测试验收`
+            : `当前处于「${curStage}」阶段，跳过子流程开发直奔联调验收`,
+          '2/6 跳过重复开发'
+        );
+      }
+
+      if (isAborted()) return;
+
+      // 阶段 3: 0-Token 确定性预编译门禁 + 自动静态修复
+      pushLog('precompile', 'info', '正在执行 0-Token 全量预编译与 Python 3.8 语法检查...', '3/6 预编译自检');
+      let preReport = await get().runPrecompileCheck();
+      if (isAborted()) return;
+      if (preReport && !preReport.passed) {
+        const errList = (preReport.issues || [])
+          .filter((i) => i.severity === 'error')
+          .slice(0, 8)
+          .map((i, idx) => `${idx + 1}. [${i.location || 'global'}] ${i.message}`)
+          .join('\n');
+        pushLog('precompile', 'warn', `预编译发现 ${preReport.error_count} 个错误，正自动让 AI 修复...`);
+        await get().sendChat({
+          message: `【一条龙自主预编译门禁修复】当前工程预编译检测到以下阻断错误，请直接定位并输出可落库的修复补丁（JSON Flow IR / python_modules）：\n${errList}`,
+          confirmed: true,
+          autoTriggered: true,
+          overrideProjectId: projId,
+          overrideCanvasScope: 'main',
+          overrideStage: 'debugging',
+        });
+        if (isAborted()) return;
+        preReport = await get().runPrecompileCheck();
+      }
+      if (preReport?.passed) {
+        pushLog('precompile', 'ok', '预编译与 Python 3.8 语法自检全部通过');
+      } else if (preReport) {
+        pushLog('precompile', 'warn', `预编译仍有 ${preReport.error_count} 个错误，将带入实机 ReAct 阶段继续修复`);
+      }
+
+      if (isAborted()) return;
+
+      if (!hasAgent) {
+        pushLog('done', 'warn', '未检测到在线客户机代理，无法自动同步试跑/ReAct/需求验收，已完成本地检查', '部分完成');
+        set({ autopilotRunning: false });
+        notifyTaskCompletion({
+          title: '一条龙已完成本地开发与预编译',
+          body: `${detail.project.name}：未检测到在线客户机代理，请启动代理后执行试跑验收`,
+          kind: 'info',
+          tag: `rpa-autopilot-${projId}`,
+        });
+        return;
+      }
+
+      // 阶段 4: 自主同步 + 实机试跑 + ReAct 自愈
+      const curDetail4 = get().detail || detail;
+      const effEngine = curDetail4.project.run_engine || 'studio';
+      const effAutoReload = curDetail4.project.studio_reload_mode === 'auto_reload';
+      const maxRounds = options?.maxReactRounds ?? 3;
+      const entryFlow = options?.entryFlow || 'Main';
+      await get().updateProjectMeta({ stage: 'debugging' }).catch(() => undefined);
+      pushLog('react_fix', 'info', `正在同步工程至本地客户机并运行测试（ReAct 最多 ${maxRounds} 轮）...`, '4/6 同步与实机测试');
+      const reactRes = await get().startReactAutoFixLoop({
+        agentId: targetAgentId,
+        targetDir: curDetail4.project.pro_dir,
+        entryFlow,
+        maxRounds,
+        timeoutSeconds: 120,
+        forceWhenStudioRunning: false,
+        autoReloadStudio: effAutoReload,
+        requireDraftMail: true,
+        runEngine: effEngine,
+        studioRunMode: 'auto',
+        suppressNotify: true,
+      });
+      if (isAborted() || reactRes.status === 'CANCELLED') {
+        pushLog('stopped', 'warn', '一条龙自主闭环已中止', '已停止');
+        set({ autopilotRunning: false });
+        return;
+      }
+      if (reactRes.status !== 'SUCCESS') {
+        pushLog('failed', 'err', `实机运行与 ReAct 自愈未通过（${reactRes.status}）：${reactRes.message}`, '测试未通过');
+        set({ autopilotRunning: false });
+        notifyTaskCompletion({
+          title: '一条龙实机运行未通过',
+          body: `${detail.project.name}：${reactRes.message || reactRes.status}`,
+          kind: 'error',
+          tag: `rpa-autopilot-${projId}`,
+        });
+        return;
+      }
+      pushLog('react_fix', 'ok', `第 ${reactRes.rounds || 1} 轮实机运行通过（rc=0）`);
+
+      if (isAborted()) return;
+
+      // 阶段 5: 对比需求基线自动验收（发现缺口时自动补改 1 轮并重新同步试跑复验）
+      pushLog('verify_reqs', 'info', '正在对照需求台账与对话基线核对运行结果...', '5/6 需求对标验收');
+      const auditRes1 = await rpaApi.verifyProjectRequirements(projId, {
+        user_note: userNote,
+        engine: get().engineMode,
+        model: resolveModelForAudit(),
+        attempt: 1,
+      });
+      await get().selectProject(projId, { silent: true, forceFresh: true });
+      if (isAborted()) return;
+
+      if (!auditRes1.overall_passed && auditRes1.gap_count > 0) {
+        pushLog(
+          'verify_reqs',
+          'warn',
+          `需求核对发现 ${auditRes1.gap_count} 项缺口，自动让 AI 补改并重新同步试跑复验...`,
+          '5/6 自动补改复验'
+        );
+        const gapItemsTxt = (auditRes1.items || [])
+          .filter((it) => it.status !== 'pass')
+          .map((it, idx) => `${idx + 1}. [${it.status}] ${it.req} — 建议：${it.fix_suggestion || it.evidence}`)
+          .join('\n');
+        const gapPrompt = [
+          '【一条龙需求对标自动补改】实机运行虽然无语法报错，但对照需求验收发现以下未满足项，请直接输出可落库的修复补丁（Flow IR / python_modules）：',
+          auditRes1.gap_fix_prompt || '',
+          gapItemsTxt,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        await get().sendChat({
+          message: gapPrompt,
+          confirmed: true,
+          autoTriggered: true,
+          overrideProjectId: projId,
+          overrideCanvasScope: 'main',
+          overrideStage: 'development',
+        });
+        if (isAborted()) return;
+
+        await get().runPrecompileCheck();
+        if (isAborted()) return;
+
+        const reactRes2 = await get().startReactAutoFixLoop({
+          agentId: targetAgentId,
+          targetDir: curDetail4.project.pro_dir,
+          entryFlow,
+          maxRounds: 2,
+          timeoutSeconds: 120,
+          forceWhenStudioRunning: false,
+          autoReloadStudio: effAutoReload,
+          requireDraftMail: true,
+          runEngine: effEngine,
+          studioRunMode: 'auto',
+          suppressNotify: true,
+        });
+        if (isAborted() || reactRes2.status === 'CANCELLED') {
+          set({ autopilotRunning: false });
+          return;
+        }
+        if (reactRes2.status !== 'SUCCESS') {
+          pushLog('failed', 'err', `需求补改后复测失败（${reactRes2.status}）：${reactRes2.message}`, '复测未通过');
+          set({ autopilotRunning: false });
+          notifyTaskCompletion({
+            title: '一条龙需求补改后复测失败',
+            body: `${detail.project.name}：${reactRes2.message || reactRes2.status}`,
+            kind: 'error',
+            tag: `rpa-autopilot-${projId}`,
+          });
+          return;
+        }
+
+        const auditRes2 = await rpaApi.verifyProjectRequirements(projId, {
+          user_note: userNote,
+          engine: get().engineMode,
+          model: resolveModelForAudit(),
+          attempt: 2,
+        });
+        await get().selectProject(projId, { silent: true, forceFresh: true });
+        if (!auditRes2.overall_passed) {
+          pushLog(
+            'failed',
+            'warn',
+            `自动补改复验后仍有 ${auditRes2.gap_count} 项缺口待人工确认，详见对话区《需求满足度核对报告》`,
+            '待人工确认'
+          );
+          set({ autopilotRunning: false });
+          notifyTaskCompletion({
+            title: '一条龙需求核对仍有缺口',
+            body: `${detail.project.name}：自动补改复验后仍有 ${auditRes2.gap_count} 项缺口，请查看核对报告`,
+            kind: 'error',
+            tag: `rpa-autopilot-${projId}`,
+          });
+          return;
+        }
+        pushLog('verify_reqs', 'ok', '第 2 轮需求对标复验全部通过！');
+      } else {
+        pushLog('verify_reqs', 'ok', `需求对标验收全部通过：${auditRes1.summary}`);
+      }
+
+      if (isAborted()) return;
+
+      // 阶段 6: 自主 SIT 测试取证与报告回填
+      if (options?.includeSit ?? true) {
+        await get().updateProjectMeta({ stage: 'delivery' }).catch(() => undefined);
+        pushLog('sit_test', 'info', '正在执行 SIT 自动化测试与实机取证归档...', '6/6 SIT 验收');
+        const sitExec = await get().runCurrentProjectSitSuite({
+          agentId: targetAgentId,
+          targetDir: curDetail4.project.pro_dir,
+          caseScope: 'main_only',
+          timeoutSeconds: 120,
+          requireDraftMail: true,
+          collectOutlookDrafts: true,
+          captureFinalScreenshot: true,
+          autoReloadStudio: effAutoReload,
+          runEngine: effEngine,
+          suppressNotify: true,
+        });
+        if (sitExec && sitExec.status === 'passed') {
+          pushLog('sit_test', 'ok', `SIT 测试通过（${sitExec.passed_cases}/${sitExec.total_cases}），证据已回填`);
+        } else if (sitExec) {
+          pushLog('sit_test', 'warn', `SIT 测试结束（状态：${sitExec.status}，${sitExec.passed_cases}/${sitExec.total_cases} 通过）`);
+        } else {
+          pushLog('sit_test', 'warn', 'SIT 测试未返回执行记录');
+        }
+      }
+
+      await get().selectProject(projId, { silent: true, forceFresh: true });
+      pushLog('done', 'ok', '一条龙自主闭环全部完成！需求核对通过且 SIT 证据已归档', '全部完成');
+      set({ autopilotRunning: false });
+      notifyTaskCompletion({
+        title: '一条龙自主闭环全部通过',
+        body: `${detail.project.name}：已完成实机测试、需求对标验收与 SIT 取证`,
+        kind: 'success',
+        tag: `rpa-autopilot-${projId}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '一条龙自主闭环执行异常';
+      pushLog('failed', 'err', msg, '执行异常');
+      set({ autopilotRunning: false });
+      notifyTaskCompletion({
+        title: '一条龙自主闭环异常',
+        body: `${detail.project.name}：${msg}`,
+        kind: 'error',
+        tag: `rpa-autopilot-${projId}`,
+      });
+    }
   },
 
   fetchBridgeStatus: async (refresh = false) => {
@@ -727,6 +1301,14 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       } else {
         get().showToast('err', res.message || '实机试跑失败，请查看运行日志与 Traceback');
       }
+      if (!options?.suppressNotify && !get().autopilotRunning) {
+        notifyTaskCompletion({
+          title: res.ok ? 'RPA 实机试跑通过' : 'RPA 实机试跑失败',
+          body: `${detail.project.name}（${options?.entryFlow || 'Main'}）：${res.message || (res.ok ? '运行通过' : '存在报错')}`,
+          kind: res.ok ? 'success' : 'error',
+          tag: `rpa-run-${detail.project.id}`,
+        });
+      }
       return res;
     } catch (err) {
       const aborted = err instanceof Error && err.name === 'AbortError';
@@ -743,14 +1325,24 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
 
   startReactAutoFixLoop: async (options) => {
     const detail = get().detail;
-    if (!detail || get().isReactLoopRunning) return;
+    if (!detail || get().isReactLoopRunning) {
+      return { status: 'SKIPPED', message: '当前项目未就绪或 ReAct 循环已在运行中', rounds: 0 };
+    }
     const controller = new AbortController();
     const agentId = options?.agentId || get().selectedAgentId || detail.project.target_agent_id || undefined;
+    const modelToUse =
+      get().selectedModel ||
+      (get().executionMode === 'orchestrator' ? get().workerModel || get().plannerModel : '') ||
+      undefined;
     set({
       isReactLoopRunning: true,
       reactLoopEvents: [],
       reactAbortController: controller,
     });
+    let finalStatus = 'UNKNOWN';
+    let finalMessage = '';
+    let lastRound = 0;
+    let sawTerminalEvent = false;
     try {
       await rpaApi.streamProjectReactLoop(
         detail.project.id,
@@ -766,9 +1358,12 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
           run_engine: options?.runEngine,
           studio_run_mode: options?.studioRunMode || 'auto',
           engine: get().engineMode,
-          model: get().selectedModel || undefined,
+          model: modelToUse,
         },
         (evt) => {
+          if (typeof evt.round_no === 'number' && evt.round_no > lastRound) {
+            lastRound = evt.round_no;
+          }
           set((s) => {
             // 将连续 ai_delta 合并到上一条 ai_delta 项中避免列表爆炸
             const prev = s.reactLoopEvents;
@@ -789,28 +1384,78 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
               runRecords: nextRecords,
             };
           });
-          if (evt.type === 'patched') {
+          if (evt.type === 'run_result') {
+            void get().fetchRunRecords(detail.project.id);
+          } else if (evt.type === 'patched') {
             void get().selectProject(detail.project.id, { silent: true, forceFresh: true });
             void get().fetchProjectSnapshots(detail.project.id);
           } else if (evt.type === 'react_done') {
-            get().showToast(evt.status === 'SUCCESS' ? 'ok' : 'err', evt.message || 'ReAct 闭环结束');
+            sawTerminalEvent = true;
+            finalStatus = evt.status || 'DONE';
+            finalMessage = evt.message || 'ReAct 闭环结束';
+            get().showToast(evt.status === 'SUCCESS' ? 'ok' : 'err', finalMessage);
+            void get().selectProject(detail.project.id, { silent: true, forceFresh: true });
           } else if (evt.type === 'react_blocked' || evt.type === 'react_error') {
-            get().showToast('err', evt.message || 'ReAct 闭环中断');
+            sawTerminalEvent = true;
+            finalStatus = evt.type === 'react_blocked' ? 'BLOCKED' : 'ERROR';
+            finalMessage = evt.message || 'ReAct 闭环中断';
+            get().showToast('err', finalMessage);
+            void get().selectProject(detail.project.id, { silent: true, forceFresh: true });
           }
         },
         controller.signal
       );
+
+      if (!sawTerminalEvent) {
+        finalStatus = 'ERROR';
+        finalMessage = 'SSE 连接意外中断，未收到结束信号，请查看服务日志或试跑记录';
+        set((s) => ({
+          reactLoopEvents: [
+            ...s.reactLoopEvents,
+            { type: 'react_error', round_no: lastRound || 1, message: finalMessage },
+          ],
+        }));
+        get().showToast('err', finalMessage);
+      }
+
       set({ isReactLoopRunning: false, reactAbortController: null });
       await get().selectProject(detail.project.id, { silent: true, forceFresh: true });
       void get().fetchRunRecords(detail.project.id);
+
+      if (!options?.suppressNotify && !get().autopilotRunning && finalStatus !== 'CANCELLED') {
+        const isOk = finalStatus === 'SUCCESS';
+        notifyTaskCompletion({
+          title: isOk ? 'ReAct 自动修复验证通过' : 'ReAct 自动修复已结束',
+          body: `${detail.project.name}（第 ${lastRound || 1} 轮）：${finalMessage || finalStatus}`,
+          kind: isOk ? 'success' : 'error',
+          tag: `rpa-react-${detail.project.id}`,
+        });
+      }
+      return { status: finalStatus, message: finalMessage, rounds: lastRound };
     } catch (err) {
       const aborted = err instanceof Error && err.name === 'AbortError';
       set({ isReactLoopRunning: false, reactAbortController: null });
       if (aborted) {
         get().showToast('ok', '已手动停止 ReAct 自动修复循环');
-      } else {
-        get().showToast('err', err instanceof Error ? err.message : 'ReAct 自动修复循环异常');
+        return { status: 'CANCELLED', message: '已手动停止 ReAct 自动修复循环', rounds: lastRound };
       }
+      const errMsg = err instanceof Error ? err.message : 'ReAct 自动修复循环异常';
+      set((s) => ({
+        reactLoopEvents: [
+          ...s.reactLoopEvents,
+          { type: 'react_error', round_no: lastRound || 1, message: errMsg },
+        ],
+      }));
+      get().showToast('err', errMsg);
+      if (!options?.suppressNotify && !get().autopilotRunning) {
+        notifyTaskCompletion({
+          title: 'ReAct 自动修复异常中断',
+          body: `${detail.project.name}：${errMsg}`,
+          kind: 'error',
+          tag: `rpa-react-${detail.project.id}`,
+        });
+      }
+      return { status: 'ERROR', message: errMsg, rounds: lastRound };
     }
   },
 
@@ -922,6 +1567,14 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
         get().showToast('ok', res.message || 'SIT 自动化测试与实机取证全部通过');
       } else {
         get().showToast('err', res.message || 'SIT 测试存在失败或阻断项');
+      }
+      if (!options?.suppressNotify && !get().autopilotRunning) {
+        notifyTaskCompletion({
+          title: res.ok ? 'SIT 自动化测试全部通过' : 'SIT 自动化测试存在失败/阻断项',
+          body: `${detail.project.name}：${res.message || (execObj ? `${execObj.passed_cases}/${execObj.total_cases} 通过` : '执行完成')}`,
+          kind: res.ok ? 'success' : 'error',
+          tag: `rpa-sit-${detail.project.id}`,
+        });
       }
       return execObj;
     } catch (err) {
@@ -1322,34 +1975,61 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     }));
   },
   stopAutoDev: () => set({ autoDevRunning: false, autoDevProgress: null }),
+  setChatSendMode: (mode) => {
+    try {
+      localStorage.setItem(CHAT_SEND_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+    set({ chatSendMode: mode });
+  },
 
   startAutoDevQueue: async (options) => {
     const { detail, autoDevRunning, isStreaming, showToast } = get();
-    if (!detail || autoDevRunning || isStreaming) return;
+    if (!detail || autoDevRunning || isStreaming) return false;
 
-    const hasCommunication = (detail.messages || []).some((m) => m.role === 'assistant');
-    if (!hasCommunication || detail.project.stage === 'requirements') {
+    const projId = detail.project.id;
+    const extraMsg = (options?.userMessage || '').trim();
+    const extraAtts = options?.attachments || [];
+    if (extraMsg || extraAtts.length > 0) {
+      const sentOk = await get().sendChat({
+        message: extraMsg || '请按附带材料继续推进开发',
+        attachments: extraAtts,
+        confirmed: false,
+        useFlowIrSchema: options?.useFlowIrSchema ?? false,
+        autoTriggered: true,
+        overrideProjectId: projId,
+      });
+      if (!sentOk || get().pendingConfirm) {
+        return false;
+      }
+    }
+
+    const latestAfterUser = get().detail || detail;
+    const hasCommunication = (latestAfterUser.messages || []).some((m) => m.role === 'assistant');
+    if (!hasCommunication || latestAfterUser.project.stage === 'requirements') {
       showToast(
         'err',
         '请先在「需求对齐」完成需求沟通并切至「开发规划 / 子流程开发」阶段，再启动后台自动开发'
       );
-      return;
+      return false;
     }
 
-    const projId = detail.project.id;
-    let queue = getOrderedSubflowsForAutoDev(detail);
+    let queue = getOrderedSubflowsForAutoDev(latestAfterUser);
     if (options?.afterSubflowId) {
       const idx = queue.findIndex((s) => s.id === options.afterSubflowId);
       if (idx >= 0) {
         queue = queue.slice(idx + 1);
       }
     }
-    if (options?.onlyDraft !== false) {
+    if (options?.onlyEmpty) {
+      queue = queue.filter((s) => !isSubflowDeveloped(s));
+    } else if (options?.onlyDraft !== false) {
       queue = queue.filter((s) => s.acceptance_status !== 'verified');
     }
     if (queue.length === 0) {
-      showToast('ok', '没有待开发的后续子流程（其余子流程均已验收通过）');
-      return;
+      showToast('ok', options?.onlyEmpty ? '全部子流程均已实现，无需重复开发' : '没有待开发的后续子流程（其余子流程均已验收通过）');
+      return true;
     }
 
     try {
@@ -1380,7 +2060,7 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
     for (let i = 0; i < queue.length; i += 1) {
       const stateNow = get();
       if (!stateNow.autoDevRunning || !stateNow.autoDevMode || stateNow.activeProjectId !== projId) {
-        return;
+        return false;
       }
       const targetSf = queue[i];
       set({
@@ -1421,15 +2101,39 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       if (!ok || !get().autoDevRunning || !get().autoDevMode) {
         get().stopAutoDev();
         showToast('err', `后台自动开发已在「${targetSf.name}」暂停`);
-        return;
+        return false;
       }
       await new Promise((resolve) => window.setTimeout(resolve, 450));
     }
 
     if (get().autoDevRunning) {
       set({ autoDevRunning: false, autoDevProgress: null });
-      showToast('ok', `后台自动连续开发已完成全部 ${queue.length} 个子流程`);
+      const latestDetail = get().detail;
+      const shouldChainAutopilot =
+        !options?.skipAutopilotChain &&
+        latestDetail?.project.autonomy_mode === 'full_auto' &&
+        get().clientAgents.length > 0 &&
+        !get().autopilotRunning;
+
+      if (shouldChainAutopilot) {
+        showToast('ok', '子流程开发已完成，全自动模式自动衔接：预编译 → 同步客户机 → ReAct 自愈 → SIT 验收');
+        window.setTimeout(() => {
+          void get().startAutopilotPipeline({ skipDev: true, includeSit: true });
+        }, 300);
+      } else {
+        showToast('ok', `后台自动连续开发已完成全部 ${queue.length} 个子流程`);
+        if (!options?.suppressNotify && !get().autopilotRunning) {
+          notifyTaskCompletion({
+            title: '后台自动连续开发已完成',
+            body: `${detail.project.name}：已完成全部 ${queue.length} 个子流程开发`,
+            kind: 'success',
+            tag: `rpa-autodev-${projId}`,
+          });
+        }
+      }
+      return true;
     }
+    return false;
   },
 
   saveMainFlow: async (mainFlow, silent = false, syncSubflows = true) => {
@@ -2300,6 +3004,18 @@ export const useRpaStore = create<RpaStoreState>((set, get) => ({
       window.setTimeout(() => {
         void get().fetchBridgeStatus(false);
       }, 2200);
+
+      if (!autoTriggered && !get().autopilotRunning) {
+        const isAway = typeof document !== 'undefined' && document.hidden;
+        if (isAway || hadStreamFailure) {
+          notifyTaskCompletion({
+            title: hadStreamFailure ? 'AI 对话任务异常结束' : 'AI 对话回复已完成',
+            body: `${detail.project.name}：请返回 RPA 工作台查看最新输出`,
+            kind: hadStreamFailure ? 'error' : 'success',
+            tag: `rpa-chat-${targetProjectId}`,
+          });
+        }
+      }
 
       if (
         !hadStreamFailure &&

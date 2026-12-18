@@ -4,6 +4,7 @@
 import base64
 import datetime
 import json
+import re
 import time
 import urllib.parse
 import uuid
@@ -74,6 +75,7 @@ from app.rpa.schemas import (
     UpsertConfigRequest,
     UpsertModuleRequest,
     UpsertUiElementRequest,
+    VerifyRequirementsRequest,
 )
 from app.rpa.service_log import log_service_event
 from app.rpa.skeleton import (
@@ -2190,6 +2192,7 @@ async def _resolve_react_model_target(
 def _match_subflow_for_last_step(
     subflows: List[Dict[str, Any]],
     last_step: Optional[Dict[str, Any]],
+    run_info: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     flow_name = str((last_step or {}).get("flow") or "").strip().lower()
     if flow_name and flow_name != "main":
@@ -2199,11 +2202,85 @@ def _match_subflow_for_last_step(
         for sf in subflows:
             if flow_name in str(sf.get("name") or "").strip().lower():
                 return sf
+
+    # 结合 traceback / codes/Main.py / stderr 定位具体子流程或调用模块所属子流程
+    hint_blob = "\n".join(
+        str((run_info or {}).get(k) or "")
+        for k in ("traceback", "main_py_excerpt", "stderr", "stdout")
+    )
+    if hint_blob.strip():
+        sf_by_lower = {
+            str(sf.get("name") or "").strip().lower(): sf
+            for sf in subflows
+            if str(sf.get("name") or "").strip()
+        }
+        for m in re.finditer(r"\b(sf_[A-Za-z0-9_]+)\b", hint_blob):
+            matched_sf = sf_by_lower.get(m.group(1).lower())
+            if matched_sf:
+                return matched_sf
+
+        mod_hints = set()
+        for m in re.finditer(r"modules[./\\]([A-Za-z0-9_]+)", hint_blob):
+            mod_hints.add(m.group(1).lower())
+        if mod_hints:
+            for sf in subflows:
+                nodes = ((sf.get("flow_ir") or {}).get("nodes") or []) if isinstance(sf.get("flow_ir"), dict) else []
+                for n in nodes:
+                    if not isinstance(n, dict):
+                        continue
+                    params = n.get("params") if isinstance(n.get("params"), dict) else {}
+                    blob_n = (str(params.get("module_name") or "") + " " + str(params.get("code") or "")).lower()
+                    if any(mh in blob_n for mh in mod_hints):
+                        return sf
+
     for sf in subflows:
         nodes = ((sf.get("flow_ir") or {}).get("nodes") or []) if isinstance(sf.get("flow_ir"), dict) else []
         if any(isinstance(n, dict) and str(n.get("type") or "").lower() != "start" for n in nodes):
             return sf
     return subflows[0] if subflows else None
+
+
+def _insert_react_chat_message(
+    project_id: str,
+    user_id: str,
+    content: str,
+    meta_obj: Optional[Dict[str, Any]] = None,
+    stage: str = "debugging",
+) -> str:
+    """将 ReAct 每轮修复、最终汇总或需求对标验收报告持久化写入 rpa_messages 对话流。"""
+    msg_id = f"rpa_msg_{uuid.uuid4().hex[:12]}"
+    conn = get_db()
+    try:
+        next_seq = int(
+            (
+                conn.execute(
+                    "SELECT COALESCE(MAX(seq_no), 0) FROM rpa_messages WHERE project_id = ?",
+                    (project_id,),
+                ).fetchone()[0]
+                or 0
+            )
+        ) + 1
+        conn.execute(
+            """
+            INSERT INTO rpa_messages (
+                id, project_id, user_id, stage, role, content, meta_json, seq_no
+            )
+            VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?)
+            """,
+            (
+                msg_id,
+                project_id,
+                user_id,
+                stage or "debugging",
+                content,
+                json.dumps(meta_obj or {}, ensure_ascii=False),
+                next_seq,
+            ),
+        )
+        conn.commit()
+        return msg_id
+    finally:
+        conn.close()
 
 
 def _build_react_diagnostic_prompt(
@@ -2222,21 +2299,35 @@ def _build_react_diagnostic_prompt(
     traceback_txt = str(run_info.get("traceback") or "").strip()
     stderr_txt = str(run_info.get("stderr") or "").strip()[-2000:]
     stdout_txt = str(run_info.get("stdout") or "").strip()[-2500:]
+    main_py_excerpt = str(run_info.get("main_py_excerpt") or "").strip()
     visible_wins = run_info.get("visible_windows") or []
 
     sliced_block = ""
     if target_subflow and isinstance(target_subflow.get("flow_ir"), dict):
-        sliced = slice_debug_context(
-            flow_ir=target_subflow["flow_ir"],
-            error_node_id=str(last_step.get("node_id") or ""),
-            error_traceback=traceback_txt or stderr_txt,
-            python_modules=modules,
-            configs=configs,
-            upstream_hops=2,
-            downstream_hops=1,
-            max_tokens_budget=2000,
-        )
-        sliced_block = json.dumps(sliced, ensure_ascii=False, indent=2)
+        combined_tb = "\n".join(p for p in (traceback_txt, stderr_txt, main_py_excerpt[:2000]) if p)
+        try:
+            sliced = slice_debug_context(
+                flow_ir=target_subflow["flow_ir"],
+                error_node_id=str(last_step.get("node_id") or ""),
+                error_traceback=combined_tb,
+                python_modules=modules,
+                configs=configs,
+                upstream_hops=2,
+                downstream_hops=1,
+                max_tokens_budget=2000,
+                error_node_title=str(last_step.get("title") or ""),
+                allow_fallback=True,
+            )
+            sliced_block = json.dumps(sliced, ensure_ascii=False, indent=2)
+        except Exception as slice_exc:
+            log_service_event(
+                service="react_loop",
+                action="slice_debug_context_fallback_error",
+                status="warn",
+                detail={"error": str(slice_exc), "node_id": str(last_step.get("node_id") or "")},
+                project_id=str(proj.get("id") or ""),
+            )
+            sliced_block = ""
 
     diag_msg = (
         f"【客户机实机试跑第 {round_no} 轮报错 — 请定位根因并直接输出修复补丁】\n"
@@ -2247,7 +2338,6 @@ def _build_react_diagnostic_prompt(
         f"### 标准错误输出 (stderr 末尾)\n```text\n{stderr_txt or '(空)'}\n```\n\n"
         f"### 标准输出 (stdout 末尾)\n```text\n{stdout_txt or '(空)'}\n```\n\n"
     )
-    main_py_excerpt = str(run_info.get("main_py_excerpt") or "").strip()
     if main_py_excerpt:
         diag_msg += f"### 设计器/客户机编译生成的 codes/Main.py 报错上下文\n```python\n{main_py_excerpt[:6000]}\n```\n\n"
     if sliced_block:
@@ -2295,13 +2385,26 @@ async def stream_react_auto_fix_loop(
     max_rounds = max(1, min(5, int(req.max_rounds or 3)))
     entry_flow = (req.entry_flow or "Main").strip() or "Main"
     autonomy_mode = str(proj_dict.get("autonomy_mode") or "segmented")
+    eff_engine_label = (req.run_engine or str(proj_dict.get("run_engine") or "studio")).strip().lower()
+    engine_cn = "设计器原生试跑" if eff_engine_label == "studio" else "pythons 无头试跑"
 
     def _sse(payload: Dict[str, Any]) -> str:
         return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+    def _compact_sse_record(rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(rec, dict):
+            return rec
+        cloned = dict(rec)
+        has_shot = bool(cloned.get("screenshot_b64"))
+        cloned["screenshot_b64"] = ""
+        cloned["has_screenshot"] = has_shot
+        return cloned
+
     async def event_generator():
         uid_str = str(current_user.get("id") or "")
         conv_id: Optional[str] = str(proj_dict.get("agy_conversation_id") or "") or None
+        round_history: List[str] = []
+        current_round = 0
 
         yield _sse(
             {
@@ -2314,294 +2417,528 @@ async def stream_react_auto_fix_loop(
             }
         )
 
-        for round_no in range(1, max_rounds + 1):
-            yield _sse(
-                {
-                    "type": "round_start",
-                    "round_no": round_no,
-                    "max_rounds": max_rounds,
-                    "status_text": f"第 {round_no}/{max_rounds} 轮：正在同步工程并触发客户机无头试跑...",
-                }
-            )
-
-            eff_draft_react = req.require_draft_mail if req.enforce_mail_draft is None else bool(req.enforce_mail_draft)
-            try:
-                run_res = await _sync_and_run_once(
-                    project_id=project_id,
-                    current_user=current_user,
-                    agent_id_opt=req.agent_id,
-                    target_dir_opt=req.target_dir,
-                    entry_flow=entry_flow,
-                    timeout_seconds=req.timeout_seconds,
-                    preserve_config=req.preserve_config,
-                    force_when_studio_running=req.force_when_studio_running,
-                    require_draft_mail=eff_draft_react,
-                    round_no=round_no,
-                    run_engine_opt=req.run_engine,
-                    studio_run_mode=req.studio_run_mode,
-                    auto_reload_studio_opt=req.auto_reload_studio,
-                )
-            except HTTPException as exc:
-                yield _sse({"type": "react_error", "round_no": round_no, "message": str(exc.detail)})
-                return
-
-            yield _sse(
-                {
-                    "type": "run_result",
-                    "round_no": round_no,
-                    "ok": bool(run_res.get("ok")),
-                    "phase": run_res.get("phase"),
-                    "code": run_res.get("code"),
-                    "message": run_res.get("message"),
-                    "record": run_res.get("record"),
-                }
-            )
-
-            if not run_res.get("ok") and (
-                run_res.get("phase") == "sync"
-                or run_res.get("code") in ("MAIL_SEND_MODE_BLOCKED", "MAIL_DRAFT_SAFETY_BLOCKED")
-            ):
+        try:
+            for round_no in range(1, max_rounds + 1):
+                current_round = round_no
                 yield _sse(
                     {
-                        "type": "react_blocked",
+                        "type": "round_start",
                         "round_no": round_no,
+                        "max_rounds": max_rounds,
+                        "status_text": f"第 {round_no}/{max_rounds} 轮：正在同步工程并触发客户机{engine_cn}...",
+                    }
+                )
+
+                eff_draft_react = req.require_draft_mail if req.enforce_mail_draft is None else bool(req.enforce_mail_draft)
+                try:
+                    run_res = await _sync_and_run_once(
+                        project_id=project_id,
+                        current_user=current_user,
+                        agent_id_opt=req.agent_id,
+                        target_dir_opt=req.target_dir,
+                        entry_flow=entry_flow,
+                        timeout_seconds=req.timeout_seconds,
+                        preserve_config=req.preserve_config,
+                        force_when_studio_running=req.force_when_studio_running,
+                        require_draft_mail=eff_draft_react,
+                        round_no=round_no,
+                        run_engine_opt=req.run_engine,
+                        studio_run_mode=req.studio_run_mode,
+                        auto_reload_studio_opt=req.auto_reload_studio,
+                    )
+                except HTTPException as exc:
+                    err_msg = str(exc.detail)
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        f"### ⚠️ ReAct 第 {round_no}/{max_rounds} 轮调度失败\n\n- 入口：`{entry_flow}`\n- 原因：{err_msg}",
+                        {
+                            "react_summary": True,
+                            "react_status": "ERROR",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_error",
+                            "round_no": round_no,
+                            "message": err_msg,
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                rec_obj = run_res.get("record") if isinstance(run_res.get("record"), dict) else None
+                yield _sse(
+                    {
+                        "type": "run_result",
+                        "round_no": round_no,
+                        "ok": bool(run_res.get("ok")),
+                        "phase": run_res.get("phase"),
                         "code": run_res.get("code"),
-                        "message": run_res.get("message") or "运行前检查未通过，已中断自动修复循环",
+                        "message": run_res.get("message"),
+                        "record": _compact_sse_record(rec_obj),
                     }
                 )
-                return
 
-            if run_res.get("ok"):
+                if str(run_res.get("code") or "") == "CANCELLED" or str((rec_obj or {}).get("status") or "") == "cancelled":
+                    round_history.append(f"- 第 {round_no} 轮：用户强制停止")
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        "\n".join(
+                            [
+                                f"### ⏹️ ReAct 自动修复已强制停止（第 {round_no}/{max_rounds} 轮）",
+                                f"- 入口流程：`{entry_flow}`",
+                                *round_history,
+                            ]
+                        ),
+                        {
+                            "react_summary": True,
+                            "react_status": "CANCELLED",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "record_id": (rec_obj or {}).get("id"),
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_done",
+                            "status": "CANCELLED",
+                            "round_no": round_no,
+                            "message": "已收到强制停止指令，ReAct 自动修复已终止",
+                            "record": _compact_sse_record(rec_obj),
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                if not run_res.get("ok") and (
+                    run_res.get("phase") == "sync"
+                    or run_res.get("code") in ("MAIL_SEND_MODE_BLOCKED", "MAIL_DRAFT_SAFETY_BLOCKED")
+                ):
+                    blk_msg = str(run_res.get("message") or "运行前检查未通过，已中断自动修复循环")
+                    round_history.append(f"- 第 {round_no} 轮：前置阻断（{run_res.get('code') or 'BLOCKED'}）— {blk_msg}")
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        "\n".join(
+                            [
+                                f"### ⛔ ReAct 自动修复被安全/同步门控阻断（第 {round_no}/{max_rounds} 轮）",
+                                f"- 入口流程：`{entry_flow}` | 阻断码：`{run_res.get('code') or 'BLOCKED'}`",
+                                f"- 详情：{blk_msg}",
+                                *round_history,
+                            ]
+                        ),
+                        {
+                            "react_summary": True,
+                            "react_status": "BLOCKED",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "record_id": (rec_obj or {}).get("id"),
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_blocked",
+                            "round_no": round_no,
+                            "code": run_res.get("code"),
+                            "message": blk_msg,
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                if run_res.get("ok"):
+                    round_history.append(f"- 第 {round_no} 轮：实机试跑通过（returncode=0）")
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        "\n".join(
+                            [
+                                f"### ✅ ReAct 自动修复完成（第 {round_no}/{max_rounds} 轮验证通过）",
+                                f"- 入口流程：`{entry_flow}` | 引擎：`{engine_cn}` | 修复模型：`{target.get('label') or '-'}`",
+                                "",
+                                "**执行与修复记录：**",
+                                *round_history,
+                            ]
+                        ),
+                        {
+                            "react_summary": True,
+                            "react_status": "SUCCESS",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "record_id": (rec_obj or {}).get("id"),
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_done",
+                            "status": "SUCCESS",
+                            "round_no": round_no,
+                            "message": f"第 {round_no} 轮客户机实机试跑通过（returncode=0）！",
+                            "record": _compact_sse_record(rec_obj),
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                run_payload = run_res.get("run") or {}
+                rc_val = run_payload.get("returncode", (rec_obj or {}).get("returncode", -1))
+                err_headline = (
+                    str(run_payload.get("traceback") or "").strip().splitlines()[-1:]
+                    or str(run_payload.get("stderr") or "").strip().splitlines()[-1:]
+                    or [str(run_res.get("message") or "运行失败")]
+                )[0][:180]
+
+                if round_no >= max_rounds:
+                    round_history.append(f"- 第 {round_no} 轮：试跑仍报错（rc={rc_val}）：{err_headline}")
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        "\n".join(
+                            [
+                                f"### ⚠️ ReAct 自动修复结束（已达最大自愈轮次 {max_rounds} 轮）",
+                                f"- 入口流程：`{entry_flow}` | 引擎：`{engine_cn}` | 最后退出码：`{rc_val}`",
+                                f"- 最新报错摘要：`{err_headline}`",
+                                "",
+                                "**各轮记录：**",
+                                *round_history,
+                                "",
+                                "可在运行记录面板查看详细 Traceback / `codes/Main.py` 上下文与失败截图，或使用「历史还原」回退。",
+                            ]
+                        ),
+                        {
+                            "react_summary": True,
+                            "react_status": "MAX_ROUNDS",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "record_id": (rec_obj or {}).get("id"),
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_done",
+                            "status": "MAX_ROUNDS",
+                            "round_no": round_no,
+                            "message": f"已完成 {max_rounds} 轮试跑仍存在报错，请查看对话修复记录或运行日志。",
+                            "record": _compact_sse_record(rec_obj),
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                # 重新加载最新工程实体（包含上一轮改动），构建切片诊断 Prompt
+                latest_entities = _load_project_export_entities(project_id, current_user)
+                last_step = run_payload.get("last_step") if isinstance(run_payload.get("last_step"), dict) else None
+                target_sf = _match_subflow_for_last_step(
+                    latest_entities["subflows"],
+                    last_step,
+                    run_info=run_payload,
+                )
+
                 yield _sse(
                     {
-                        "type": "react_done",
-                        "status": "SUCCESS",
+                        "type": "diagnosing",
                         "round_no": round_no,
-                        "message": f"第 {round_no} 轮客户机实机试跑通过（returncode=0）！",
-                        "record": run_res.get("record"),
+                        "target_subflow": target_sf.get("name") if target_sf else "Main",
+                        "last_step": last_step,
+                        "message": f"正在使用 {target.get('label')} 诊断失败节点并生成修复补丁...",
                     }
                 )
-                return
 
-            if round_no >= max_rounds:
-                yield _sse(
-                    {
-                        "type": "react_done",
-                        "status": "MAX_ROUNDS",
-                        "round_no": round_no,
-                        "message": f"已完成 {max_rounds} 轮试跑仍存在报错，请查看运行日志或使用历史快照回滚。",
-                        "record": run_res.get("record"),
-                    }
-                )
-                return
-
-            # 重新加载最新工程实体（包含上一轮改动），构建切片诊断 Prompt
-            latest_entities = _load_project_export_entities(project_id, current_user)
-            run_payload = run_res.get("run") or {}
-            last_step = run_payload.get("last_step") if isinstance(run_payload.get("last_step"), dict) else None
-            target_sf = _match_subflow_for_last_step(latest_entities["subflows"], last_step)
-
-            yield _sse(
-                {
-                    "type": "diagnosing",
-                    "round_no": round_no,
-                    "target_subflow": target_sf.get("name") if target_sf else "Main",
-                    "last_step": last_step,
-                    "message": f"正在使用 {target.get('label')} 诊断失败节点并生成修复补丁...",
-                }
-            )
-
-            diag_prompt = _build_react_diagnostic_prompt(
-                entities=latest_entities,
-                run_result=run_res,
-                round_no=round_no,
-                target_subflow=target_sf,
-            )
-
-            img_payloads: List[Dict[str, str]] = []
-            shot_b64 = str(
-                run_payload.get("screenshot_b64")
-                or (run_payload.get("screenshot") or {}).get("image_base64")
-                or ""
-            ).strip()
-            if shot_b64 and target["kind"] in ("api", "fallback"):
-                img_payloads.append({"mime_type": "image/jpeg", "content_base64": shot_b64})
-
-            if target["kind"] == "api":
-                ai_iter = stream_custom_provider(
-                    provider=target["provider"],
-                    prompt=diag_prompt,
-                    images=img_payloads or None,
-                )
-            elif target["kind"] == "agy":
-                ai_iter = bridge_hub.dispatch_and_stream(
-                    prompt=diag_prompt,
-                    user_id=uid_str,
-                    conversation_id=conv_id,
-                    json_schema=None,
-                    timeout_seconds=310,
-                    attachments=None,
-                    model=target.get("model"),
-                    cancel_on_disconnect=False,
-                )
-            else:
-                fb_msgs: List[Dict[str, Any]] = [{"role": "user", "content": diag_prompt}]
-                ai_iter = bridge_hub.stream_openai_fallback(
-                    messages=fb_msgs,
-                    model=target.get("model"),
+                diag_prompt = _build_react_diagnostic_prompt(
+                    entities=latest_entities,
+                    run_result=run_res,
+                    round_no=round_no,
+                    target_subflow=target_sf,
                 )
 
-            chunks: List[str] = []
-            raw_resp = ""
-            flow_ir_obj: Optional[Dict[str, Any]] = None
-            ai_error = ""
+                img_payloads: List[Dict[str, str]] = []
+                shot_b64 = str(
+                    run_payload.get("screenshot_b64")
+                    or (run_payload.get("screenshot") or {}).get("image_base64")
+                    or ""
+                ).strip()
+                if shot_b64 and target["kind"] in ("api", "fallback"):
+                    img_payloads.append({"mime_type": "image/jpeg", "content_base64": shot_b64})
 
-            async for evt in ai_iter:
-                etype = evt.get("type")
-                if evt.get("conversation_id"):
-                    conv_id = str(evt["conversation_id"])
-                if etype == "keepalive":
-                    yield ": keepalive\n\n"
-                elif etype == "delta":
-                    dt = str(evt.get("content") or "")
-                    chunks.append(dt)
-                    yield _sse({"type": "ai_delta", "round_no": round_no, "content": dt})
-                elif etype == "error":
-                    ai_error = str(evt.get("message") or "AI 修复调用失败")
-                    break
-                elif etype == "done":
-                    raw_resp = str(evt.get("response") or "")
-                    if isinstance(evt.get("flow_ir"), dict):
-                        flow_ir_obj = evt["flow_ir"]
+                if target["kind"] == "api":
+                    ai_iter = stream_custom_provider(
+                        provider=target["provider"],
+                        prompt=diag_prompt,
+                        images=img_payloads or None,
+                    )
+                elif target["kind"] == "agy":
+                    ai_iter = bridge_hub.dispatch_and_stream(
+                        prompt=diag_prompt,
+                        user_id=uid_str,
+                        conversation_id=conv_id,
+                        json_schema=None,
+                        timeout_seconds=310,
+                        attachments=None,
+                        model=target.get("model"),
+                        cancel_on_disconnect=False,
+                    )
+                else:
+                    fb_msgs: List[Dict[str, Any]] = [{"role": "user", "content": diag_prompt}]
+                    ai_iter = bridge_hub.stream_openai_fallback(
+                        messages=fb_msgs,
+                        model=target.get("model"),
+                    )
 
-            if ai_error:
-                yield _sse({"type": "react_error", "round_no": round_no, "message": ai_error})
-                return
+                chunks: List[str] = []
+                raw_resp = ""
+                flow_ir_obj: Optional[Dict[str, Any]] = None
+                ai_error = ""
 
-            full_text = raw_resp or "".join(chunks)
-            if flow_ir_obj is None:
-                flow_ir_obj = extract_json_from_response(full_text)
-            if flow_ir_obj is None:
-                fallback_mods = extract_python_modules_from_response(full_text)
-                if fallback_mods:
-                    flow_ir_obj = {"python_modules": fallback_mods}
+                async for evt in ai_iter:
+                    etype = evt.get("type")
+                    if evt.get("conversation_id"):
+                        conv_id = str(evt["conversation_id"])
+                    if etype == "keepalive":
+                        yield ": keepalive\n\n"
+                    elif etype == "delta":
+                        dt = str(evt.get("content") or "")
+                        chunks.append(dt)
+                        yield _sse({"type": "ai_delta", "round_no": round_no, "content": dt})
+                    elif etype == "error":
+                        ai_error = str(evt.get("message") or "AI 修复调用失败")
+                        break
+                    elif etype == "done":
+                        raw_resp = str(evt.get("response") or "")
+                        if isinstance(evt.get("flow_ir"), dict):
+                            flow_ir_obj = evt["flow_ir"]
 
-            if not isinstance(flow_ir_obj, dict):
-                yield _sse(
-                    {
-                        "type": "react_done",
-                        "status": "NO_PATCH",
-                        "round_no": round_no,
-                        "message": "AI 未返回可落库的 JSON 补丁，自动修复已停止。",
-                    }
-                )
-                return
+                if ai_error:
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        f"### ⚠️ ReAct 第 {round_no}/{max_rounds} 轮 AI 诊断调用失败\n\n- 模型：`{target.get('label') or '-'}`\n- 错误：{ai_error}",
+                        {
+                            "react_summary": True,
+                            "react_status": "ERROR",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_error",
+                            "round_no": round_no,
+                            "message": ai_error,
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
 
-            # 写入快照并应用补丁到数据库
-            conn_a = get_db()
-            try:
-                before_snap = capture_project_snapshot(conn_a, project_id)
-                assistant_msg_id = f"rpa_msg_{uuid.uuid4().hex[:12]}"
-                snap_id = save_project_snapshot(
-                    conn_a,
-                    project_id,
-                    before_snap,
-                    message_id=assistant_msg_id,
-                    kind="before_ai_apply",
-                    label=f"ReAct 第 {round_no} 轮自动修复前",
-                )
-                applied = _apply_flow_ir_updates(
-                    conn=conn_a,
-                    project_id=project_id,
-                    target_subflow_id=(target_sf.get("id") if target_sf else None),
-                    flow_ir_payload=flow_ir_obj,
-                    raw_response=full_text,
-                )
-                after_snap = capture_project_snapshot(conn_a, project_id)
-                sync_manifest = compute_sync_manifest(before_snap, after_snap)
+                full_text = raw_resp or "".join(chunks)
+                if flow_ir_obj is None:
+                    flow_ir_obj = extract_json_from_response(full_text)
+                if flow_ir_obj is None:
+                    fallback_mods = extract_python_modules_from_response(full_text)
+                    if fallback_mods:
+                        flow_ir_obj = {"python_modules": fallback_mods}
 
-                # 自检（若改动了某个子流程）
-                q_report: Optional[Dict[str, Any]] = None
-                chk_sf_id = applied.get("subflow_id") or (target_sf.get("id") if target_sf else None)
-                if chk_sf_id:
-                    sf_after_row = conn_a.execute(
-                        "SELECT * FROM rpa_subflows WHERE id = ?", (chk_sf_id,)
-                    ).fetchone()
+                if not isinstance(flow_ir_obj, dict):
+                    round_history.append(f"- 第 {round_no} 轮：AI 未输出可落库 JSON 补丁，自动停止")
+                    summary_msg_id = _insert_react_chat_message(
+                        project_id,
+                        uid_str,
+                        "\n".join(
+                            [
+                                f"### ⚠️ ReAct 第 {round_no}/{max_rounds} 轮未提取到可执行 JSON 补丁",
+                                f"- 入口流程：`{entry_flow}` | 模型：`{target.get('label') or '-'}`",
+                                "",
+                                "**AI 分析摘录：**",
+                                full_text[:1200] or "(模型返回内容为空)",
+                            ]
+                        ),
+                        {
+                            "react_summary": True,
+                            "react_status": "NO_PATCH",
+                            "react_round": round_no,
+                            "entry_flow": entry_flow,
+                            "model_label": target.get("label") or "",
+                        },
+                    )
+                    yield _sse(
+                        {
+                            "type": "react_done",
+                            "status": "NO_PATCH",
+                            "round_no": round_no,
+                            "message": "AI 未返回可落库的 JSON 补丁，自动修复已停止。",
+                            "summary_message_id": summary_msg_id,
+                        }
+                    )
+                    return
+
+                # 写入快照并应用补丁到数据库
+                conn_a = get_db()
+                try:
+                    before_snap = capture_project_snapshot(conn_a, project_id)
+                    assistant_msg_id = f"rpa_msg_{uuid.uuid4().hex[:12]}"
+                    snap_id = save_project_snapshot(
+                        conn_a,
+                        project_id,
+                        before_snap,
+                        message_id=assistant_msg_id,
+                        kind="before_ai_apply",
+                        label=f"ReAct 第 {round_no} 轮自动修复前",
+                    )
+                    applied = _apply_flow_ir_updates(
+                        conn=conn_a,
+                        project_id=project_id,
+                        target_subflow_id=(target_sf.get("id") if target_sf else None),
+                        flow_ir_payload=flow_ir_obj,
+                        raw_response=full_text,
+                    )
+                    after_snap = capture_project_snapshot(conn_a, project_id)
+                    sync_manifest = compute_sync_manifest(before_snap, after_snap)
+
+                    # 0-Token 预编译与静态自检
+                    q_report: Optional[Dict[str, Any]] = None
+                    chk_sf_id = applied.get("subflow_id") or (target_sf.get("id") if target_sf else None)
+                    sf_rows_after = conn_a.execute(
+                        "SELECT * FROM rpa_subflows WHERE project_id = ?", (project_id,)
+                    ).fetchall()
+                    all_sf_after = [_row_to_subflow(r) for r in sf_rows_after]
                     mod_rows = conn_a.execute(
                         "SELECT * FROM rpa_modules WHERE project_id = ?", (project_id,)
                     ).fetchall()
+                    cfg_rows = conn_a.execute(
+                        "SELECT * FROM rpa_configs WHERE project_id = ?", (project_id,)
+                    ).fetchall()
                     proj_after_row = conn_a.execute(
-                        "SELECT main_flow_json FROM rpa_projects WHERE id = ?", (project_id,)
+                        "SELECT * FROM rpa_projects WHERE id = ?", (project_id,)
                     ).fetchone()
-                    if sf_after_row:
-                        sf_after = _row_to_subflow(sf_after_row)
+                    if proj_after_row:
+                        proj_after_dict = _row_to_project(proj_after_row)
                         mf_after = _ensure_main_flow(
-                            json.loads((proj_after_row["main_flow_json"] if proj_after_row else "{}") or "{}"),
-                            [_row_to_subflow(r) for r in conn_a.execute(
-                                "SELECT * FROM rpa_subflows WHERE project_id = ?", (project_id,)
-                            ).fetchall()],
+                            proj_after_dict.get("main_flow") or {},
+                            all_sf_after,
                         )
+                        proj_after_dict["main_flow"] = mf_after
+                        chk_sf_ir = None
+                        if chk_sf_id:
+                            for sf_item in all_sf_after:
+                                if sf_item.get("id") == chk_sf_id:
+                                    chk_sf_ir = sf_item.get("flow_ir") or {}
+                                    break
                         q_report = run_post_apply_quality_check(
-                            subflow_ir=sf_after.get("flow_ir") or {},
+                            subflow_ir=chk_sf_ir,
                             modules=[_row_to_module(r) for r in mod_rows],
                             updated_module_names=applied.get("modules") or [],
                             main_flow=mf_after,
-                            check_topology=False,
+                            subflows=all_sf_after,
+                            check_topology=True,
+                            project=proj_after_dict,
+                            configs=[_row_to_config(r) for r in cfg_rows],
+                            run_precompile=True,
                         )
 
-                display_txt = format_assistant_display_text(full_text, flow_ir_obj)
-                next_seq = int(
-                    (
-                        conn_a.execute(
-                            "SELECT COALESCE(MAX(seq_no), 0) FROM rpa_messages WHERE project_id = ?",
-                            (project_id,),
-                        ).fetchone()[0]
-                        or 0
+                    target_sf_name = str((target_sf or {}).get("name") or "Main")
+                    display_body = format_assistant_display_text(full_text, flow_ir_obj)
+                    display_txt = (
+                        f"> **🔧 ReAct 第 {round_no}/{max_rounds} 轮自动修复** · 入口 `{entry_flow}` · 目标子流程 `{target_sf_name}` · 退出码 `{rc_val}`\n"
+                        f"> 报错摘要：{err_headline}\n\n"
+                        f"{display_body}"
                     )
-                ) + 1
-                meta_obj = {
-                    "flow_ir_applied": True,
-                    "applied_summary": applied,
-                    "subflow_id": target_sf.get("id") if target_sf else None,
-                    "react_round": round_no,
-                    "snapshot_id": snap_id,
-                    "sync_manifest": sync_manifest,
-                    "quality_check": q_report,
-                    "model_label": target.get("label") or "",
-                }
-                conn_a.execute(
-                    """
-                    INSERT INTO rpa_messages (
-                        id, project_id, user_id, stage, role, content, meta_json, seq_no
+                    next_seq = int(
+                        (
+                            conn_a.execute(
+                                "SELECT COALESCE(MAX(seq_no), 0) FROM rpa_messages WHERE project_id = ?",
+                                (project_id,),
+                            ).fetchone()[0]
+                            or 0
+                        )
+                    ) + 1
+                    meta_obj = {
+                        "flow_ir_applied": True,
+                        "applied_summary": applied,
+                        "subflow_id": target_sf.get("id") if target_sf else None,
+                        "react_round": round_no,
+                        "entry_flow": entry_flow,
+                        "snapshot_id": snap_id,
+                        "sync_manifest": sync_manifest,
+                        "quality_check": q_report,
+                        "model_label": target.get("label") or "",
+                    }
+                    conn_a.execute(
+                        """
+                        INSERT INTO rpa_messages (
+                            id, project_id, user_id, stage, role, content, meta_json, seq_no
+                        )
+                        VALUES (?, ?, ?, 'debugging', 'assistant', ?, ?, ?)
+                        """,
+                        (
+                            assistant_msg_id,
+                            project_id,
+                            uid_str,
+                            display_txt,
+                            json.dumps(meta_obj, ensure_ascii=False),
+                            next_seq,
+                        ),
                     )
-                    VALUES (?, ?, ?, 'debugging', 'assistant', ?, ?, ?)
-                    """,
-                    (
-                        assistant_msg_id,
-                        project_id,
-                        uid_str,
-                        display_txt,
-                        json.dumps(meta_obj, ensure_ascii=False),
-                        next_seq,
-                    ),
-                )
-                conn_a.commit()
-            finally:
-                conn_a.close()
+                    conn_a.commit()
+                finally:
+                    conn_a.close()
 
+                mod_list_str = ", ".join(applied.get("modules") or []) or "无"
+                round_history.append(
+                    f"- 第 {round_no} 轮：试跑失败（rc={rc_val}），已定位 `{target_sf_name}` 并打补丁（子流程: {len(applied.get('updated_subflow_ids') or [])}，模块: {mod_list_str}）"
+                )
+
+                yield _sse(
+                    {
+                        "type": "patched",
+                        "round_no": round_no,
+                        "snapshot_id": snap_id,
+                        "applied": applied,
+                        "sync_manifest": sync_manifest,
+                        "quality_check": q_report,
+                        "message_id": assistant_msg_id,
+                        "message": (
+                            f"第 {round_no} 轮修复补丁已应用（子流程: {len(applied.get('updated_subflow_ids') or [])}, "
+                            f"模块: {mod_list_str}），准备进入下一轮复测..."
+                        ),
+                    }
+                )
+        except Exception as exc:
+            err_detail = f"ReAct 自动修复内部异常: {exc}"
+            log_service_event(
+                service="react_loop",
+                action="react_unhandled_error",
+                status="error",
+                detail={"round_no": current_round, "error": str(exc)},
+                project_id=project_id,
+                user_id=uid_str,
+            )
+            summary_msg_id = _insert_react_chat_message(
+                project_id,
+                uid_str,
+                f"### ❌ ReAct 自动修复异常中断（第 {current_round or 1}/{max_rounds} 轮）\n\n- 错误：{exc}",
+                {
+                    "react_summary": True,
+                    "react_status": "ERROR",
+                    "react_round": current_round or 1,
+                    "entry_flow": entry_flow,
+                    "model_label": target.get("label") or "",
+                },
+            )
             yield _sse(
                 {
-                    "type": "patched",
-                    "round_no": round_no,
-                    "snapshot_id": snap_id,
-                    "applied": applied,
-                    "sync_manifest": sync_manifest,
-                    "quality_check": q_report,
-                    "message_id": assistant_msg_id,
-                    "message": (
-                        f"第 {round_no} 轮修复补丁已应用（子流程: {len(applied.get('updated_subflow_ids') or [])}, "
-                        f"模块: {', '.join(applied.get('modules') or []) or '无'}），准备进入下一轮复测..."
-                    ),
+                    "type": "react_error",
+                    "round_no": current_round or 1,
+                    "message": err_detail,
+                    "summary_message_id": summary_msg_id,
                 }
             )
 
@@ -3076,4 +3413,328 @@ async def fetch_project_latest_studio_log(
         "agent_id": agent_id,
         "log": res,
         "record": record,
+    }
+
+
+def _collect_requirements_baseline(
+    conn: Any,
+    project_id: str,
+    proj_dict: Dict[str, Any],
+    user_note: str = "",
+) -> str:
+    """聚合需求台账、需求对齐阶段确认对话与附件文档摘要作为验收基线。"""
+    parts: List[str] = []
+    pname = str(proj_dict.get("name") or "").strip()
+    pdesc = str(proj_dict.get("description") or "").strip()
+    if pname:
+        parts.append(f"工程名称：{pname}")
+    if pdesc:
+        parts.append(f"工程概述：{pdesc}")
+
+    ledger = proj_dict.get("requirements_ledger")
+    if isinstance(ledger, dict) and ledger:
+        parts.append(
+            "### 需求台账 (requirements_ledger)\n```json\n"
+            + json.dumps(ledger, ensure_ascii=False, indent=2)[:2000]
+            + "\n```"
+        )
+
+    rows = conn.execute(
+        """
+        SELECT stage, role, content, meta_json FROM rpa_messages
+        WHERE project_id = ? AND stage = 'requirements'
+        ORDER BY seq_no ASC
+        LIMIT 12
+        """,
+        (project_id,),
+    ).fetchall()
+    if not rows:
+        rows = conn.execute(
+            """
+            SELECT stage, role, content, meta_json FROM rpa_messages
+            WHERE project_id = ?
+            ORDER BY seq_no ASC
+            LIMIT 8
+            """,
+            (project_id,),
+        ).fetchall()
+
+    msg_lines: List[str] = []
+    for r in rows:
+        role_lbl = "用户" if str(r["role"]) == "user" else "AI"
+        txt = str(r["content"] or "").strip()
+        if len(txt) > 600:
+            txt = txt[:600] + "..."
+        att_info = ""
+        try:
+            meta = json.loads(str(r["meta_json"] or "{}"))
+            atts = meta.get("attachments") or []
+            if isinstance(atts, list) and atts:
+                names = [str(a.get("name") or "") for a in atts if isinstance(a, dict) and a.get("name")]
+                if names:
+                    att_info = f" [附件: {', '.join(names)}]"
+        except Exception:
+            pass
+        if txt or att_info:
+            msg_lines.append(f"- [{role_lbl}]{att_info}: {txt}")
+
+    if msg_lines:
+        parts.append("### 需求对齐对话与附件要点\n" + "\n".join(msg_lines))
+
+    if user_note and user_note.strip():
+        parts.append(f"### 用户本次补充验收要求\n{user_note.strip()}")
+
+    combined = "\n\n".join(parts)
+    if len(combined) > 5500:
+        combined = combined[:5500] + "\n... [已按长度截断]"
+    return combined
+
+
+def _build_requirement_audit_prompt(
+    entities: Dict[str, Any],
+    baseline_text: str,
+    latest_run: Optional[Dict[str, Any]],
+    latest_sit: Optional[Dict[str, Any]],
+    user_note: str,
+    attempt: int,
+) -> str:
+    """构建实机运行结果对比需求基线的核对 Prompt。"""
+    subflows = entities.get("subflows") or []
+    modules = entities.get("modules") or []
+    sf_summary: List[str] = []
+    for sf in subflows:
+        nodes = ((sf.get("flow_ir") or {}).get("nodes") or []) if isinstance(sf.get("flow_ir"), dict) else []
+        non_start = [str(n.get("title") or n.get("type") or "") for n in nodes if isinstance(n, dict) and str(n.get("type") or "").lower() != "start"]
+        sf_summary.append(
+            f"- {sf.get('name')} ([{sf.get('layer_code')}] {sf.get('description') or ''}): {len(non_start)} 个业务节点 ({', '.join(non_start[:6])})"
+        )
+    mod_summary = [f"- {m.get('filename')}: {m.get('summary') or ''}" for m in modules[:20]]
+
+    run_block = "(暂无客户机试跑记录)"
+    if isinstance(latest_run, dict) and latest_run:
+        run_block = (
+            f"- 状态: {latest_run.get('status')} | 退出码: {latest_run.get('returncode')} | 入口: {latest_run.get('entry_flow')} | 耗时: {round(float(latest_run.get('duration_ms') or 0))}ms\n"
+            f"- 证据文件: {json.dumps(latest_run.get('evidence_files') or [], ensure_ascii=False)}\n"
+            f"- stdout 末尾:\n```text\n{str(latest_run.get('stdout_text') or '')[-2500:] or '(空)'}\n```\n"
+            f"- stderr 末尾:\n```text\n{str(latest_run.get('stderr_text') or '')[-1000:] or '(空)'}\n```"
+        )
+
+    sit_block = ""
+    if isinstance(latest_sit, dict) and latest_sit:
+        sit_block = (
+            f"\n### 最近 SIT 测试记录\n"
+            f"- 状态: {latest_sit.get('status')} | 通过: {latest_sit.get('passed_cases')}/{latest_sit.get('total_cases')}\n"
+        )
+
+    return (
+        f"你是资深 RPA 业务验收评审专家。请对比【需求基线】与【当前工程实现及客户机实机试跑输出】，完成第 {attempt} 轮《需求满足度核对》：\n\n"
+        f"## 1. 需求基线\n{baseline_text}\n\n"
+        f"## 2. 当前工程子流程与模块实现\n"
+        + ("\n".join(sf_summary) or "(无子流程)")
+        + "\n\nPython 模块：\n"
+        + ("\n".join(mod_summary) or "(无模块)")
+        + f"\n\n## 3. 最新客户机实机试跑结果\n{run_block}{sit_block}\n\n"
+        + (f"## 4. 本轮重点检查\n{user_note.strip()}\n\n" if user_note and user_note.strip() else "")
+        + "## 输出要求\n"
+        "1. 先用简洁清晰的 Markdown 逐条输出核对结论（每条标明 ✅满足 / ⚠️部分满足 / ❌缺失 及实测证据）。\n"
+        "2. 并在回复末尾附上严格的 ```json ... ``` 块，格式如下：\n"
+        "```json\n"
+        "{\n"
+        '  "overall_passed": true,\n'
+        '  "summary": "一句话验收总结",\n'
+        '  "items": [\n'
+        '    {"req": "需求点", "status": "pass", "evidence": "依据或日志摘要", "fix_suggestion": ""}\n'
+        "  ],\n"
+        '  "gap_fix_prompt": "若 overall_passed 为 false，给出明确可执行的定向补改指令；若通过则留空"\n'
+        "}\n"
+        "```\n"
+        "注意：`status` 仅允许 `pass` / `partial` / `gap`；若存在任何核心需求未落实到画布/模块或运行未体现，必须置 `overall_passed: false`。"
+    )
+
+
+def _parse_requirement_audit_result(full_text: str) -> Dict[str, Any]:
+    """解析需求满足度核对响应，返回规范化结构与缺口统计。"""
+    parsed = extract_json_from_response(full_text)
+    items_out: List[Dict[str, str]] = []
+    summary = ""
+    gap_fix_prompt = ""
+    raw_passed: Optional[bool] = None
+
+    if isinstance(parsed, dict):
+        summary = str(parsed.get("summary") or "").strip()
+        gap_fix_prompt = str(parsed.get("gap_fix_prompt") or "").strip()
+        if "overall_passed" in parsed:
+            raw_passed = bool(parsed.get("overall_passed"))
+        raw_items = parsed.get("items")
+        if isinstance(raw_items, list):
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                st = str(it.get("status") or "pass").strip().lower()
+                if st not in ("pass", "partial", "gap"):
+                    st = "gap" if ("缺" in st or "fail" in st or "no" in st) else "partial"
+                items_out.append(
+                    {
+                        "req": str(it.get("req") or it.get("requirement") or "需求项"),
+                        "status": st,
+                        "evidence": str(it.get("evidence") or ""),
+                        "fix_suggestion": str(it.get("fix_suggestion") or ""),
+                    }
+                )
+
+    gap_count = sum(1 for it in items_out if it["status"] != "pass")
+    if raw_passed is not None:
+        overall_passed = bool(raw_passed) and gap_count == 0
+    elif items_out:
+        overall_passed = gap_count == 0
+    else:
+        overall_passed = ("❌" not in (full_text or "") and "未满足" not in (full_text or "") and "缺口" not in (full_text or ""))
+
+    if not summary:
+        summary = "需求核对全部通过" if overall_passed else f"发现 {gap_count or 1} 项需求缺口待补改"
+
+    return {
+        "overall_passed": overall_passed,
+        "summary": summary,
+        "items": items_out,
+        "gap_count": gap_count if items_out else (0 if overall_passed else 1),
+        "gap_fix_prompt": gap_fix_prompt,
+    }
+
+
+@projects_router.post("/projects/{project_id}/verify-requirements")
+async def verify_project_requirements(
+    project_id: str,
+    req: VerifyRequirementsRequest,
+    current_user: Dict[str, Any] = Depends(require_member),
+) -> Dict[str, Any]:
+    """对比需求台账/对话基线与最新实机试跑结果，生成《需求满足度核对报告》并写入对话流。"""
+    t0 = time.monotonic()
+    entities = _load_project_export_entities(project_id, current_user)
+    proj_dict = entities["project"]
+    uid_str = str(current_user.get("id") or "")
+
+    conn = get_db()
+    try:
+        baseline_text = _collect_requirements_baseline(conn, project_id, proj_dict, req.user_note)
+        if req.run_record_id:
+            run_row = conn.execute(
+                "SELECT * FROM rpa_run_records WHERE project_id = ? AND id = ?",
+                (project_id, req.run_record_id),
+            ).fetchone()
+        else:
+            run_row = conn.execute(
+                "SELECT * FROM rpa_run_records WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+        latest_run = _row_to_run_record(run_row) if run_row else None
+
+        sit_row = conn.execute(
+            "SELECT * FROM rpa_sit_executions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        latest_sit = _row_to_sit_execution(sit_row) if sit_row else None
+    finally:
+        conn.close()
+
+    target = await _resolve_react_model_target(req.model, req.engine, current_user)
+    if target["kind"] == "api" and not target.get("provider"):
+        raise HTTPException(status_code=400, detail=f"未找到或已禁用自定义模型 API：{target.get('provider_id')}")
+
+    audit_prompt = _build_requirement_audit_prompt(
+        entities=entities,
+        baseline_text=baseline_text,
+        latest_run=latest_run,
+        latest_sit=latest_sit,
+        user_note=req.user_note,
+        attempt=req.attempt,
+    )
+
+    conv_id: Optional[str] = str(proj_dict.get("agy_conversation_id") or "") or None
+    if target["kind"] == "api":
+        ai_iter = stream_custom_provider(provider=target["provider"], prompt=audit_prompt, images=None)
+    elif target["kind"] == "agy":
+        ai_iter = bridge_hub.dispatch_and_stream(
+            prompt=audit_prompt,
+            user_id=uid_str,
+            conversation_id=conv_id,
+            json_schema=None,
+            timeout_seconds=240,
+            attachments=None,
+            model=target.get("model"),
+            cancel_on_disconnect=False,
+        )
+    else:
+        ai_iter = bridge_hub.stream_openai_fallback(
+            messages=[{"role": "user", "content": audit_prompt}],
+            model=target.get("model"),
+        )
+
+    chunks: List[str] = []
+    raw_resp = ""
+    ai_err = ""
+    async for evt in ai_iter:
+        etype = evt.get("type")
+        if etype == "delta":
+            chunks.append(str(evt.get("content") or ""))
+        elif etype == "error":
+            ai_err = str(evt.get("message") or "需求核对 AI 调用失败")
+            break
+        elif etype == "done":
+            raw_resp = str(evt.get("response") or "")
+
+    if ai_err:
+        raise HTTPException(status_code=502, detail=ai_err)
+
+    full_text = raw_resp or "".join(chunks)
+    parsed = _parse_requirement_audit_result(full_text)
+    clean_md = re.sub(r"```json\s*[\s\S]*?```", "", full_text, flags=re.IGNORECASE).strip()
+    if not clean_md and parsed["items"]:
+        lines = [
+            f"{'✅' if it['status'] == 'pass' else '⚠️' if it['status'] == 'partial' else '❌'} **{it['req']}** — {it['evidence']}"
+            for it in parsed["items"]
+        ]
+        clean_md = "\n".join(lines)
+
+    status_icon = "✅" if parsed["overall_passed"] else "⚠️"
+    report_md = (
+        f"### {status_icon} 《需求满足度核对报告》（第 {req.attempt} 轮验收）\n"
+        f"- 总结：{parsed['summary']}\n"
+        f"- 评审模型：`{target.get('label') or '-'}` | 缺口数：`{parsed['gap_count']}`\n\n"
+        f"{clean_md}"
+    )
+    msg_id = _insert_react_chat_message(
+        project_id,
+        uid_str,
+        report_md,
+        {
+            "requirement_audit": True,
+            "audit_passed": parsed["overall_passed"],
+            "audit_attempt": req.attempt,
+            "audit_summary": parsed["summary"],
+            "gap_count": parsed["gap_count"],
+            "record_id": (latest_run or {}).get("id"),
+            "model_label": target.get("label") or "",
+        },
+        stage="delivery",
+    )
+
+    log_service_event(
+        service="autopilot",
+        action="verify_requirements",
+        status="ok" if parsed["overall_passed"] else "warn",
+        duration_ms=(time.monotonic() - t0) * 1000.0,
+        detail={"attempt": req.attempt, "overall_passed": parsed["overall_passed"], "gap_count": parsed["gap_count"]},
+        project_id=project_id,
+        user_id=uid_str,
+    )
+    return {
+        "ok": True,
+        "overall_passed": parsed["overall_passed"],
+        "summary": parsed["summary"],
+        "items": parsed["items"],
+        "gap_count": parsed["gap_count"],
+        "gap_fix_prompt": parsed["gap_fix_prompt"],
+        "report_markdown": report_md,
+        "message_id": msg_id,
     }

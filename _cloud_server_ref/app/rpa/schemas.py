@@ -364,6 +364,14 @@ class StopAgentRunRequest(BaseModel):
     force_kill_executor: bool = Field(default=True)
 
 
+class VerifyRequirementsRequest(BaseModel):
+    user_note: str = Field(default="", max_length=4000)
+    engine: str = Field(default="auto", max_length=32)
+    model: Optional[str] = Field(default=None, max_length=128)
+    run_record_id: Optional[str] = Field(default=None, max_length=64)
+    attempt: int = Field(default=1, ge=1, le=3)
+
+
 __all__ = [
     "CompileRequest",
     "DecompileRequest",
@@ -398,5 +406,6 @@ __all__ = [
     "ImportRefDocRequest",
     "FetchStudioLogRequest",
     "StopAgentRunRequest",
+    "VerifyRequirementsRequest",
     "export_flow_ir_json_schema",
 ]

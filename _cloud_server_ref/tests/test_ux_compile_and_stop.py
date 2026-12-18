@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """针对试跑强制停止、设计器防双开、Main.py 提取、确定性预编译校验与交互式需求表单的单元测试。"""
 
+import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -17,12 +20,106 @@ for _p in (str(_CLOUD_ROOT), str(_TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+
+def _ensure_fastapi_stub() -> None:
+    if "fastapi" in sys.modules:
+        return
+    try:
+        import fastapi  # type: ignore  # noqa: F401
+        return
+    except Exception:
+        pass
+    fa = types.ModuleType("fastapi")
+
+    class _DummyRouter:
+        def get(self, *a, **kw):
+            return lambda fn: fn
+
+        def post(self, *a, **kw):
+            return lambda fn: fn
+
+        def put(self, *a, **kw):
+            return lambda fn: fn
+
+        def delete(self, *a, **kw):
+            return lambda fn: fn
+
+        def patch(self, *a, **kw):
+            return lambda fn: fn
+
+    class _HTTPException(Exception):
+        def __init__(self, status_code: int = 400, detail: str = ""):
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
+
+    fa.APIRouter = _DummyRouter  # type: ignore[attr-defined]
+    fa.Depends = lambda fn=None: fn  # type: ignore[attr-defined]
+    fa.HTTPException = _HTTPException  # type: ignore[attr-defined]
+    fa.Header = lambda *a, **kw: None  # type: ignore[attr-defined]
+    fa.Query = lambda *a, **kw: None  # type: ignore[attr-defined]
+    fa.WebSocket = object  # type: ignore[attr-defined]
+    fa.WebSocketDisconnect = Exception  # type: ignore[attr-defined]
+
+    fa_resp = types.ModuleType("fastapi.responses")
+    fa_resp.Response = object  # type: ignore[attr-defined]
+    fa_resp.StreamingResponse = object  # type: ignore[attr-defined]
+
+    sys.modules["fastapi"] = fa
+    sys.modules["fastapi.responses"] = fa_resp
+
+    try:
+        import jose  # type: ignore  # noqa: F401
+    except Exception:
+        jose_mod = types.ModuleType("jose")
+        jose_mod.JWTError = Exception  # type: ignore[attr-defined]
+        jose_mod.jwt = types.SimpleNamespace(encode=lambda *a, **kw: "", decode=lambda *a, **kw: {})  # type: ignore[attr-defined]
+        sys.modules["jose"] = jose_mod
+
+        sec_mod = types.ModuleType("app.utils.security")
+        sec_mod.require_member = lambda *a, **kw: {"id": "u1", "role": "member"}  # type: ignore[attr-defined]
+        sec_mod.require_admin = lambda *a, **kw: {"id": "u1", "role": "admin"}  # type: ignore[attr-defined]
+        sec_mod.get_current_user = lambda *a, **kw: {"id": "u1", "role": "member"}  # type: ignore[attr-defined]
+        sec_mod.decode_access_token = lambda *a, **kw: {}  # type: ignore[attr-defined]
+        sec_mod.is_any_admin = lambda *a, **kw: True  # type: ignore[attr-defined]
+        sys.modules["app.utils.security"] = sec_mod
+
+        audit_mod = types.ModuleType("app.routers.audit")
+        audit_mod.record_audit_log = lambda *a, **kw: None  # type: ignore[attr-defined]
+        sys.modules["app.routers.audit"] = audit_mod
+
+    try:
+        import pydantic  # type: ignore  # noqa: F401
+    except Exception:
+        pyd_mod = types.ModuleType("pydantic")
+
+        class _BaseModel:
+            def __init__(self, **kw):
+                for k, v in kw.items():
+                    setattr(self, k, v)
+
+        pyd_mod.BaseModel = _BaseModel  # type: ignore[attr-defined]
+        pyd_mod.Field = lambda default=None, **kw: default  # type: ignore[attr-defined]
+        sys.modules["pydantic"] = pyd_mod
+
+
+_ensure_fastapi_stub()
+
 import dcm_client_agent  # noqa: E402
 from app.rpa.agy_parser import (  # noqa: E402
     extract_clarification_form_from_response,
     strip_clarification_form_blocks,
 )
+from app.rpa.db import init_rpa_tables  # noqa: E402
+from app.rpa.debug_slicer import slice_debug_context  # noqa: E402
 from app.rpa.isearch_project_io import precompile_and_validate_project  # noqa: E402
+from app.rpa.routers.projects import (  # noqa: E402
+    _build_react_diagnostic_prompt,
+    _collect_requirements_baseline,
+    _insert_react_chat_message,
+    _match_subflow_for_last_step,
+    _parse_requirement_audit_result,
+)
 
 
 class TestUxCompileAndStop(unittest.TestCase):
@@ -207,6 +304,194 @@ class TestUxCompileAndStop(unittest.TestCase):
         stripped = strip_clarification_form_blocks(raw)
         self.assertNotIn("clarification-form", stripped)
         self.assertIn("需求梳理", stripped)
+
+    def test_debug_slicer_handles_studio_sntag_with_fallback_and_module_match(self) -> None:
+        flow_ir = {
+            "nodes": [
+                {"id": "start", "type": "start", "title": "开始", "params": {}},
+                {"id": "n_cfg", "type": "module_call", "title": "读取配置", "params": {"module_name": "modules.config_loader"}},
+                {"id": "n_mail", "type": "module_call", "title": "读取邮件", "params": {"module_name": "modules.mail_reader"}},
+            ],
+            "edges": [
+                {"source": "start", "target": "n_cfg"},
+                {"source": "n_cfg", "target": "n_mail"},
+            ],
+        }
+        modules = [
+            {"filename": "modules/config_loader.py", "summary": "cfg", "code": "def start_task(p): return p"},
+            {"filename": "modules/mail_reader.py", "summary": "mail", "code": "def start_task(p): raise RuntimeError('bad')"},
+        ]
+
+        # 1) 不匹配的 Studio SNTag 通过 traceback 中的 modules.mail_reader 精准定位到 n_mail
+        res_mod = slice_debug_context(
+            flow_ir=flow_ir,
+            error_node_id="20261217214116100087",
+            error_traceback='File "codes/modules/mail_reader.py", line 10\nRuntimeError: bad',
+            python_modules=modules,
+            error_node_title="",
+            allow_fallback=True,
+        )
+        self.assertEqual(res_mod["error_node_id"], "n_mail")
+        self.assertFalse(res_mod.get("fallback_used", False))
+
+        # 2) 完全未知 SNTag + 无模块线索时，allow_fallback=True 不抛 ValueError 并返回子流程切片
+        res_fb = slice_debug_context(
+            flow_ir=flow_ir,
+            error_node_id="20261217214116100087",
+            error_traceback="Unknown studio runtime failure",
+            python_modules=modules,
+            error_node_title="未知设计器标题",
+            allow_fallback=True,
+        )
+        self.assertTrue(res_fb.get("fallback_used"))
+        self.assertEqual({n["id"] for n in res_fb["sliced_nodes"]}, {"n_cfg", "n_mail"})
+
+        # 3) allow_fallback=False 保持向后兼容抛 ValueError
+        with self.assertRaises(ValueError):
+            slice_debug_context(
+                flow_ir=flow_ir,
+                error_node_id="20261217214116100087",
+                error_traceback="Unknown studio runtime failure",
+                allow_fallback=False,
+            )
+
+    def test_match_subflow_for_last_step_uses_traceback_and_main_py_hints(self) -> None:
+        subflows = [
+            {
+                "id": "sf_0",
+                "name": "sf_00_init_env",
+                "flow_ir": {"nodes": [{"id": "n0", "type": "module_call", "params": {"module_name": "modules.config_loader"}}]},
+            },
+            {
+                "id": "sf_2",
+                "name": "sf_02_core_business",
+                "flow_ir": {"nodes": [{"id": "n2", "type": "module_call", "params": {"module_name": "modules.mail_forwarder"}}]},
+            },
+        ]
+        # last_step.flow 为空或 Main 时，通过 traceback / Main.py 中的模块名匹配到 sf_02_core_business
+        matched = _match_subflow_for_last_step(
+            subflows,
+            {"flow": "Main", "node_id": "20261217214116100087"},
+            run_info={"main_py_excerpt": "self.mod = importlib.import_module('modules.mail_forwarder')"},
+        )
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["id"], "sf_2")
+
+    def test_build_react_diagnostic_prompt_never_crashes_on_studio_sntag(self) -> None:
+        entities = {
+            "project": {"id": "p1", "name": "DemoBot", "pro_dir": "D:/RPA/DemoBot", "main_flow": {}},
+            "subflows": [
+                {
+                    "id": "sf_1",
+                    "name": "sf_02_core",
+                    "layer_code": "02",
+                    "flow_ir": {
+                        "nodes": [
+                            {"id": "start", "type": "start", "title": "开始", "params": {}},
+                            {"id": "n1", "type": "code", "title": "执行核心", "params": {"code": "x = 1"}},
+                        ],
+                        "edges": [{"source": "start", "target": "n1"}],
+                    },
+                }
+            ],
+            "modules": [],
+            "configs": [],
+        }
+        run_res = {
+            "run": {
+                "entry_flow": "Main",
+                "returncode": -1,
+                "last_step": {"flow": "Main", "node_id": "20261217214116100087", "title": "不存在的SNTag"},
+                "traceback": "RuntimeError: studio boom",
+                "stderr": "",
+                "stdout": "",
+                "main_py_excerpt": "10: raise RuntimeError('studio boom')",
+            }
+        }
+        prompt = _build_react_diagnostic_prompt(entities, run_res, round_no=1, target_subflow=entities["subflows"][0])
+        self.assertIn("20261217214116100087", prompt)
+        self.assertIn("sf_02_core", prompt)
+
+    def test_insert_react_chat_message_persists_summary_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test_react.db"
+
+            def _open_conn() -> sqlite3.Connection:
+                c = sqlite3.connect(str(db_path))
+                c.row_factory = sqlite3.Row
+                return c
+
+            conn0 = _open_conn()
+            conn0.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY)")
+            conn0.execute("INSERT INTO users (id) VALUES ('u1')")
+            conn0.commit()
+            init_rpa_tables(conn0)
+            conn0.execute(
+                "INSERT INTO rpa_projects (id, owner_user_id, name, pro_dir) VALUES ('p1', 'u1', 'Demo', 'D:/RPA/Demo')"
+            )
+            conn0.commit()
+            conn0.close()
+
+            with mock.patch("app.rpa.routers.projects.get_db", side_effect=_open_conn):
+                msg_id = _insert_react_chat_message(
+                    "p1",
+                    "u1",
+                    "### ✅ ReAct 自动修复完成",
+                    {"react_summary": True, "react_status": "SUCCESS", "react_round": 2},
+                )
+                self.assertTrue(msg_id.startswith("rpa_msg_"))
+
+            conn1 = _open_conn()
+            row = conn1.execute("SELECT * FROM rpa_messages WHERE id = ?", (msg_id,)).fetchone()
+            conn1.close()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["stage"], "debugging")
+            meta = json.loads(row["meta_json"])
+            self.assertTrue(meta["react_summary"])
+            self.assertEqual(meta["react_status"], "SUCCESS")
+
+    def test_collect_requirements_baseline_aggregates_ledger_and_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test_req_base.db"
+            conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            conn.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO users (id) VALUES ('u1')")
+            init_rpa_tables(conn)
+            conn.execute(
+                "INSERT INTO rpa_projects (id, owner_user_id, name, description, pro_dir) VALUES ('p1', 'u1', 'MailBot', '自动转发邮件', 'D:/RPA/MailBot')"
+            )
+            conn.execute(
+                "INSERT INTO rpa_messages (id, project_id, user_id, stage, role, content, meta_json, seq_no) VALUES ('m1', 'p1', 'u1', 'requirements', 'user', '必须仅存草稿并跳过已读', '{\"attachments\":[{\"name\":\"需求规格.docx\"}]}', 1)"
+            )
+            conn.commit()
+            proj_dict = {
+                "name": "MailBot",
+                "description": "自动转发邮件",
+                "requirements_ledger": {"checklist": [{"label": "C2: send_mode=draft", "checked": True}]},
+            }
+            baseline = _collect_requirements_baseline(conn, "p1", proj_dict, user_note="额外核对附件数量")
+            conn.close()
+            self.assertIn("MailBot", baseline)
+            self.assertIn("send_mode=draft", baseline)
+            self.assertIn("需求规格.docx", baseline)
+            self.assertIn("额外核对附件数量", baseline)
+
+    def test_parse_requirement_audit_result_handles_json_and_fallback(self) -> None:
+        raw_gap = (
+            "### 核对明细\n- ❌ 缺少草稿校验\n\n"
+            "```json\n"
+            '{"overall_passed": true, "summary": "有缺口", "items": [{"req": "草稿模式", "status": "gap", "evidence": "未调用", "fix_suggestion": "改为draft"}], "gap_fix_prompt": "请修复send_mode"}\n'
+            "```\n"
+        )
+        parsed = _parse_requirement_audit_result(raw_gap)
+        self.assertFalse(parsed["overall_passed"])
+        self.assertEqual(parsed["gap_count"], 1)
+        self.assertEqual(parsed["gap_fix_prompt"], "请修复send_mode")
+
+        fallback_ok = _parse_requirement_audit_result("✅ 所有需求均已满足并实测通过。")
+        self.assertTrue(fallback_ok["overall_passed"])
+        self.assertEqual(fallback_ok["gap_count"], 0)
 
 
 if __name__ == "__main__":

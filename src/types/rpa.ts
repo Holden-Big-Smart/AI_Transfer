@@ -249,6 +249,54 @@ export interface RpaReactLoopEvent {
   sync_manifest?: Record<string, unknown>;
   quality_check?: RpaQualityCheckResult | null;
   record?: RpaRunRecord | null;
+  summary_message_id?: string;
+  has_screenshot?: boolean;
+}
+
+export type RpaChatSendMode = 'chat' | 'auto_dev' | 'autopilot';
+
+export type RpaAutopilotPhase =
+  | 'analyze'
+  | 'env_probe'
+  | 'dev_subflows'
+  | 'precompile'
+  | 'react_fix'
+  | 'verify_reqs'
+  | 'sit_test'
+  | 'done'
+  | 'failed'
+  | 'stopped';
+
+export interface RpaRequirementAuditItem {
+  req: string;
+  status: 'pass' | 'partial' | 'gap' | string;
+  evidence: string;
+  fix_suggestion?: string;
+}
+
+export interface RpaRequirementAuditResponse {
+  ok: boolean;
+  overall_passed: boolean;
+  summary: string;
+  items: RpaRequirementAuditItem[];
+  gap_count: number;
+  gap_fix_prompt: string;
+  report_markdown: string;
+  message_id: string;
+}
+
+export interface RpaAutopilotStep {
+  phase: RpaAutopilotPhase;
+  label: string;
+  detail?: string;
+}
+
+export interface RpaAutopilotLogEntry {
+  id: string;
+  time: string;
+  phase: RpaAutopilotPhase;
+  status: 'info' | 'ok' | 'warn' | 'err';
+  text: string;
 }
 
 export interface RpaSitCaseResult {
@@ -602,6 +650,18 @@ export interface RpaChatMessage {
     pending_plan_brief?: string;
     planner_skipped_approved?: boolean;
     kb_matches?: RpaKbMatchSummary[];
+    react_round?: number;
+    react_summary?: boolean;
+    react_status?: string;
+    entry_flow?: string;
+    record_id?: string;
+    model_label?: string;
+    snapshot_id?: string;
+    requirement_audit?: boolean;
+    audit_passed?: boolean;
+    audit_attempt?: number;
+    audit_summary?: string;
+    gap_count?: number;
   };
   seq_no: number;
   created_at?: string;

@@ -2,6 +2,8 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   BookOpen,
   Bot,
   Bug,
@@ -13,14 +15,18 @@ import {
   FolderSync,
   History,
   Loader2,
+  MessageSquare,
   Monitor,
   Play,
   Radar,
   RefreshCw,
+  Rocket,
   Send,
   ShieldCheck,
   Square,
   Terminal,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
 } from 'lucide-react';
@@ -74,6 +80,15 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
     downloadClientAgentPackage,
     sendChat,
     showToast,
+    desktopNotifyEnabled,
+    notifySoundEnabled,
+    desktopNotifyPermission,
+    toggleDesktopNotify,
+    toggleNotifySound,
+    testDesktopNotify,
+    autopilotRunning,
+    startAutopilotPipeline,
+    stopAutopilotPipeline,
   } = useRpaStore();
 
   const [targetAppsInput, setTargetAppsInput] = useState('OUTLOOK.EXE, EXCEL.EXE, ADSR');
@@ -786,12 +801,39 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                   ) : (
                     <button
                       type="button"
-                      disabled={!activeAgent || isRunningOnAgent}
+                      disabled={!activeAgent || isRunningOnAgent || autopilotRunning}
                       onClick={() => void handleStartReactLoop()}
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white text-[11px] font-medium"
                     >
                       <Wrench size={12} />
                       <span>启动 ReAct 自动修复</span>
+                    </button>
+                  )}
+                  {autopilotRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => void stopAutopilotPipeline()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium"
+                    >
+                      <Square size={11} />
+                      <span>停止一条龙闭环</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!activeAgent || isRunningOnAgent || isReactLoopRunning}
+                      onClick={() =>
+                        void startAutopilotPipeline({
+                          includeSit: true,
+                          maxReactRounds,
+                          entryFlow,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-[11px] font-medium"
+                      title="智能分析当前阶段 → 补齐未完成开发(如有) → 预编译 → 同步本地试跑/ReAct → 对标需求验收 → SIT"
+                    >
+                      <Rocket size={11} />
+                      <span>一条龙自主闭环</span>
                     </button>
                   )}
                   <button
@@ -911,6 +953,11 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                       全自动闭环 (simple)
                     </button>
                   </div>
+                  <div style={{ color: 'var(--text-subtle)' }} className="text-[10px] mt-1">
+                    {autonomyMode === 'full_auto'
+                      ? '后台开发完成后自动衔接：预编译 → 同步 → ReAct 修复 → SIT 验收'
+                      : '每个子流程开发后暂停，由人工确认或手动触发试跑与修复'}
+                  </div>
                 </div>
 
                 <div>
@@ -973,42 +1020,121 @@ export default function ClientAgentModal({ open, onClose }: ClientAgentModalProp
                 </div>
               </div>
 
+              {/* 桌面右下角通知与提示音开关 */}
+              <div
+                style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}
+                className="rounded-lg border px-3 py-2 flex items-center justify-between gap-3 flex-wrap text-[11px]"
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span style={{ color: 'var(--text-muted)' }} className="font-medium">
+                    任务完成提醒：
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void toggleDesktopNotify()}
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border text-[10.5px] font-medium ${
+                      desktopNotifyEnabled
+                        ? 'bg-amber-600 border-amber-500 text-white'
+                        : 'border-gray-600 opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    {desktopNotifyEnabled ? <Bell size={11} /> : <BellOff size={11} />}
+                    <span>电脑右下角通知：{desktopNotifyEnabled ? '已开启' : '已关闭'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleNotifySound()}
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border text-[10.5px] font-medium ${
+                      notifySoundEnabled
+                        ? 'bg-sky-600 border-sky-500 text-white'
+                        : 'border-gray-600 opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    {notifySoundEnabled ? <Volume2 size={11} /> : <VolumeX size={11} />}
+                    <span>完成提示音：{notifySoundEnabled ? '已开启' : '已关闭'}</span>
+                  </button>
+                  {desktopNotifyPermission === 'denied' && (
+                    <span className="text-[10px] text-rose-400">
+                      浏览器已拦截通知权限（请点地址栏左侧图标允许通知）
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void testDesktopNotify()}
+                  style={{ borderColor: 'var(--border-main)', backgroundColor: 'var(--bg-panel)' }}
+                  className="px-2 py-0.5 rounded border text-[10.5px] hover:border-sky-500"
+                >
+                  测试通知
+                </button>
+              </div>
+
               {/* 实时 ReAct 事件流 */}
               {reactLoopEvents.length > 0 && (
                 <div
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-main)' }}
                   className="rounded-lg border p-2.5 space-y-1.5 max-h-48 overflow-y-auto"
                 >
-                  <div className="text-[11px] font-semibold text-violet-300 flex items-center justify-between">
+                  <div className="text-[11px] font-semibold text-violet-300 flex items-center justify-between gap-2">
                     <span>ReAct 自动修复实时时间轴</span>
-                    {isReactLoopRunning && (
-                      <span className="inline-flex items-center gap-1 text-emerald-400 text-[10px]">
-                        <Loader2 size={10} className="animate-spin" />
-                        闭环执行中...
-                      </span>
-                    )}
-                  </div>
-                  {reactLoopEvents.map((ev, idx) => (
-                    <div
-                      key={`${ev.type}_${ev.round_no || 0}_${idx}`}
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                      className="border-l-2 pl-2 py-0.5 text-[11px]"
-                    >
-                      <div className="font-medium flex items-center gap-1.5">
-                        <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
-                          {ev.round_no ? `R${ev.round_no}` : 'INIT'} · {ev.type}
+                    <div className="flex items-center gap-2">
+                      {isReactLoopRunning && (
+                        <span className="inline-flex items-center gap-1 text-emerald-400 text-[10px]">
+                          <Loader2 size={10} className="animate-spin" />
+                          闭环执行中...
                         </span>
-                        <span className="truncate">
-                          {ev.status_text || ev.message || (ev.type === 'ai_delta' ? 'AI 修复输出：' : '')}
-                        </span>
-                      </div>
-                      {ev.type === 'ai_delta' && ev.content && (
-                        <pre className="mt-1 whitespace-pre-wrap text-[10px] font-mono opacity-80 max-h-24 overflow-y-auto">
-                          {ev.content.slice(-800)}
-                        </pre>
+                      )}
+                      {!isReactLoopRunning && (
+                        <button
+                          type="button"
+                          onClick={() => onClose()}
+                          className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:underline"
+                        >
+                          <MessageSquare size={10} />
+                          <span>查看对话修复记录</span>
+                        </button>
                       )}
                     </div>
-                  ))}
+                  </div>
+                  {reactLoopEvents.map((ev, idx) => {
+                    const isErrEvt =
+                      ev.type === 'react_error' ||
+                      ev.type === 'react_blocked' ||
+                      (ev.type === 'run_result' && ev.ok === false) ||
+                      (ev.type === 'react_done' && ev.status !== 'SUCCESS');
+                    const isOkEvt =
+                      ev.type === 'patched' ||
+                      (ev.type === 'run_result' && ev.ok === true) ||
+                      (ev.type === 'react_done' && ev.status === 'SUCCESS');
+                    const badgeCls = isOkEvt
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : isErrEvt
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : ev.type === 'diagnosing'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-violet-500/20 text-violet-300';
+                    return (
+                      <div
+                        key={`${ev.type}_${ev.round_no || 0}_${idx}`}
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                        className="border-l-2 pl-2 py-0.5 text-[11px]"
+                      >
+                        <div className="font-medium flex items-center gap-1.5">
+                          <span className={`px-1 py-0.2 rounded font-mono text-[10px] ${badgeCls}`}>
+                            {ev.round_no ? `R${ev.round_no}` : 'INIT'} · {ev.type}
+                          </span>
+                          <span className={`truncate ${isErrEvt ? 'text-rose-300' : isOkEvt ? 'text-emerald-300' : ''}`}>
+                            {ev.status_text || ev.message || (ev.type === 'ai_delta' ? 'AI 修复输出：' : '')}
+                          </span>
+                        </div>
+                        {ev.type === 'ai_delta' && ev.content && (
+                          <pre className="mt-1 whitespace-pre-wrap text-[10px] font-mono opacity-80 max-h-24 overflow-y-auto">
+                            {ev.content.slice(-800)}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 

@@ -37,6 +37,7 @@ import type {
   RpaReactLoopEvent,
   RpaRefChunkHit,
   RpaRefDocItem,
+  RpaRequirementAuditResponse,
   RpaRequirementsLedger,
   RpaRunEngine,
   RpaRunOnAgentResponse,
@@ -1152,6 +1153,25 @@ export const rpaApi = {
         body: JSON.stringify(payload),
       }
     ).then((res) => parseJsonResponse<RpaFetchStudioLogResponse>(res)),
+
+  verifyProjectRequirements: (
+    projectId: string,
+    payload: {
+      user_note?: string;
+      engine?: RpaEngineMode;
+      model?: string;
+      run_record_id?: string;
+      attempt?: number;
+    }
+  ): Promise<RpaRequirementAuditResponse> =>
+    fetch(
+      `${API_BASE_URL}/api/rpa/projects/${encodeURIComponent(projectId)}/verify-requirements`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      }
+    ).then((res) => parseJsonResponse<RpaRequirementAuditResponse>(res)),
 
   // ---------- M5 官方参考手册 & ubpa SDK 扩展知识库 ----------
 

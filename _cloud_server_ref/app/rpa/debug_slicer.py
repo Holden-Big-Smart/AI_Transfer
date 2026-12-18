@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 _IMPORT_MOD_RE = re.compile(r"import_module\(\s*['\"]([A-Za-z0-9_.]+)['\"]\s*\)")
 _FROM_MOD_RE = re.compile(r"from\s+(modules\.[A-Za-z0-9_]+)\s+import")
+_TB_MODULE_DOT_RE = re.compile(r"modules\.([A-Za-z0-9_]+)")
+_TB_MODULE_PATH_RE = re.compile(r"modules[/\\]([A-Za-z0-9_]+)\.py")
 _SELF_VAR_RE = re.compile(r"\bself\.([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
@@ -73,6 +75,8 @@ def slice_debug_context(
     upstream_hops: int = 2,
     downstream_hops: int = 1,
     max_tokens_budget: int = 2000,
+    error_node_title: str = "",
+    allow_fallback: bool = False,
 ) -> Dict[str, Any]:
     """切取报错节点上游 2 跳 + 下游 1 跳子图与关联代码/配置，组装精准排错包。"""
     subflow = flow_ir.get("subflow") if isinstance(flow_ir.get("subflow"), dict) else flow_ir
@@ -81,6 +85,7 @@ def slice_debug_context(
 
     node_by_id: Dict[str, Dict[str, Any]] = {}
     tag_to_id: Dict[str, str] = {}
+    title_to_id: Dict[str, str] = {}
     for n in nodes:
         if not isinstance(n, dict):
             continue
@@ -91,67 +96,120 @@ def slice_debug_context(
         orig_tag = str(n.get("original_tag") or "")
         if orig_tag:
             tag_to_id[orig_tag] = nid
+        ntitle = str(n.get("title") or "").strip().lower()
+        if ntitle and ntitle not in title_to_id:
+            title_to_id[ntitle] = nid
+
+    tb_mod_names: Set[str] = set()
+    for m in _TB_MODULE_DOT_RE.finditer(error_traceback or ""):
+        tb_mod_names.add(m.group(1))
+    for m in _TB_MODULE_PATH_RE.finditer(error_traceback or ""):
+        tb_mod_names.add(m.group(1))
 
     target_id = str(error_node_id or "").strip()
     if target_id not in node_by_id and target_id in tag_to_id:
         target_id = tag_to_id[target_id]
+    if target_id not in node_by_id and error_node_title:
+        clean_title = str(error_node_title).strip().lower()
+        if clean_title in title_to_id:
+            target_id = title_to_id[clean_title]
+    if target_id not in node_by_id and tb_mod_names:
+        for n in nodes:
+            if not isinstance(n, dict):
+                continue
+            nid = str(n.get("id") or "")
+            if not nid:
+                continue
+            if _extract_module_names_from_node(n) & tb_mod_names:
+                target_id = nid
+                break
+
+    fallback_used = False
+    fallback_reason = ""
     if target_id not in node_by_id:
-        raise ValueError(f"未在流程 IR 中找到报错节点: {error_node_id}")
+        if not allow_fallback:
+            raise ValueError(f"未在流程 IR 中找到报错节点: {error_node_id}")
+        fallback_used = True
+        fallback_reason = f"未在 IR 中直接匹配节点 {error_node_id or '(空)'}，已回退为当前子流程上下文切片"
+        target_id = ""
 
-    # 构建正反邻接表
-    in_adj: Dict[str, List[str]] = {nid: [] for nid in node_by_id}
-    out_adj: Dict[str, List[str]] = {nid: [] for nid in node_by_id}
-    for e in edges:
-        if not isinstance(e, dict):
-            continue
-        src = str(e.get("source") or "")
-        dst = str(e.get("target") or "")
-        if src in node_by_id and dst in node_by_id:
-            out_adj[src].append(dst)
-            in_adj[dst].append(src)
+    if not fallback_used:
+        # 构建正反邻接表
+        in_adj: Dict[str, List[str]] = {nid: [] for nid in node_by_id}
+        out_adj: Dict[str, List[str]] = {nid: [] for nid in node_by_id}
+        for e in edges:
+            if not isinstance(e, dict):
+                continue
+            src = str(e.get("source") or "")
+            dst = str(e.get("target") or "")
+            if src in node_by_id and dst in node_by_id:
+                out_adj[src].append(dst)
+                in_adj[dst].append(src)
 
-    hop_map: Dict[str, int] = {target_id: 0}
+        hop_map: Dict[str, int] = {target_id: 0}
 
-    # 上游 BFS（负跳数）
-    q_up: deque = deque([(target_id, 0)])
-    while q_up:
-        curr, dist = q_up.popleft()
-        if dist >= upstream_hops:
-            continue
-        for prev_id in in_adj.get(curr, []):
-            if prev_id not in hop_map:
-                hop_map[prev_id] = -(dist + 1)
-                q_up.append((prev_id, dist + 1))
+        # 上游 BFS（负跳数）
+        q_up: deque = deque([(target_id, 0)])
+        while q_up:
+            curr, dist = q_up.popleft()
+            if dist >= upstream_hops:
+                continue
+            for prev_id in in_adj.get(curr, []):
+                if prev_id not in hop_map:
+                    hop_map[prev_id] = -(dist + 1)
+                    q_up.append((prev_id, dist + 1))
 
-    # 下游 BFS（正跳数）
-    q_down: deque = deque([(target_id, 0)])
-    while q_down:
-        curr, dist = q_down.popleft()
-        if dist >= downstream_hops:
-            continue
-        for next_id in out_adj.get(curr, []):
-            if next_id not in hop_map:
-                hop_map[next_id] = dist + 1
-                q_down.append((next_id, dist + 1))
+        # 下游 BFS（正跳数）
+        q_down: deque = deque([(target_id, 0)])
+        while q_down:
+            curr, dist = q_down.popleft()
+            if dist >= downstream_hops:
+                continue
+            for next_id in out_adj.get(curr, []):
+                if next_id not in hop_map:
+                    hop_map[next_id] = dist + 1
+                    q_down.append((next_id, dist + 1))
 
-    sliced_ids = set(hop_map.keys())
-    sliced_nodes: List[Dict[str, Any]] = []
-    for n in nodes:
-        nid = str(n.get("id") or "")
-        if nid in sliced_ids:
-            sliced_nodes.append(
-                {
-                    "id": nid,
-                    "original_tag": n.get("original_tag"),
-                    "type": n.get("type"),
-                    "title": n.get("title"),
-                    "note": n.get("note", ""),
-                    "params": n.get("params") or {},
-                    "hop_distance": hop_map[nid],
-                    "is_error_node": nid == target_id,
-                }
-            )
-    sliced_nodes.sort(key=lambda item: (abs(int(item["hop_distance"])), int(item["hop_distance"])))
+        sliced_ids = set(hop_map.keys())
+        sliced_nodes: List[Dict[str, Any]] = []
+        for n in nodes:
+            if not isinstance(n, dict):
+                continue
+            nid = str(n.get("id") or "")
+            if nid in sliced_ids:
+                sliced_nodes.append(
+                    {
+                        "id": nid,
+                        "original_tag": n.get("original_tag"),
+                        "type": n.get("type"),
+                        "title": n.get("title"),
+                        "note": n.get("note", ""),
+                        "params": n.get("params") or {},
+                        "hop_distance": hop_map[nid],
+                        "is_error_node": nid == target_id,
+                    }
+                )
+        sliced_nodes.sort(key=lambda item: (abs(int(item["hop_distance"])), int(item["hop_distance"])))
+    else:
+        non_start = [
+            n for n in nodes
+            if isinstance(n, dict) and str(n.get("id") or "") and str(n.get("type") or "").lower() != "start"
+        ]
+        chosen_nodes = non_start if non_start else [n for n in nodes if isinstance(n, dict) and str(n.get("id") or "")]
+        sliced_ids = {str(n.get("id") or "") for n in chosen_nodes}
+        sliced_nodes = [
+            {
+                "id": str(n.get("id") or ""),
+                "original_tag": n.get("original_tag"),
+                "type": n.get("type"),
+                "title": n.get("title"),
+                "note": n.get("note", ""),
+                "params": n.get("params") or {},
+                "hop_distance": 0,
+                "is_error_node": False,
+            }
+            for n in chosen_nodes
+        ]
 
     sliced_edges = [
         e
@@ -161,9 +219,13 @@ def slice_debug_context(
         and str(e.get("target") or "") in sliced_ids
     ]
 
-    # 关联 Python 模块提取（优先报错节点直接引用）
-    error_mod_names = _extract_module_names_from_node(node_by_id[target_id])
-    all_mod_names: Set[str] = set()
+    # 关联 Python 模块提取（优先报错节点直接引用，回退时包含堆栈引用模块）
+    error_mod_names = (
+        _extract_module_names_from_node(node_by_id[target_id])
+        if target_id and target_id in node_by_id
+        else set(tb_mod_names)
+    )
+    all_mod_names: Set[str] = set(tb_mod_names)
     for sn in sliced_nodes:
         all_mod_names.update(_extract_module_names_from_node(sn))
 
@@ -209,9 +271,14 @@ def slice_debug_context(
     trimmed_tb = _trim_traceback(error_traceback, max_chars=1200)
 
     def _render_prompt(mods: List[Dict[str, Any]], tb_text: str) -> str:
+        node_label = (
+            f"{target_id} ({node_by_id[target_id].get('title', '')})"
+            if target_id and target_id in node_by_id
+            else f"{error_node_id or '(未知)'} (子流程回退切片)"
+        )
         sections = [
             "【RPA 故障局部切片诊断包】",
-            f"报错节点ID: {target_id} ({node_by_id[target_id].get('title', '')})",
+            f"报错节点ID: {node_label}",
             f"报错堆栈:\n{tb_text or '(未提供堆栈)'}",
             f"局部流程节点 (上游{upstream_hops}跳 / 下游{downstream_hops}跳, 共{len(sliced_nodes)}个):\n"
             + json.dumps(sliced_nodes, ensure_ascii=False, indent=2),
@@ -259,8 +326,8 @@ def slice_debug_context(
         for m in related_modules
     ]
 
-    return {
-        "error_node_id": target_id,
+    result_payload: Dict[str, Any] = {
+        "error_node_id": target_id or str(error_node_id or ""),
         "sliced_nodes": sliced_nodes,
         "sliced_edges": sliced_edges,
         "related_modules": cleaned_mods,
@@ -269,3 +336,7 @@ def slice_debug_context(
         "estimated_tokens": estimate_tokens(prompt),
         "diagnostic_prompt": prompt,
     }
+    if fallback_used:
+        result_payload["fallback_used"] = True
+        result_payload["fallback_reason"] = fallback_reason
+    return result_payload
